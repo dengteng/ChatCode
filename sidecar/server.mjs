@@ -1950,6 +1950,31 @@ function makeInputQueue() {
 // ---------- session 管理 ----------
 const sessions = new Map(); // id -> { queue, q, sdkSessionId, pendingPerms: Map }
 
+// 空闲回收:每个会话一个常驻 CLI 进程,空闲时也会周期性吃满一个核(9 个挂一天 ≈ 一整核满载,机身发烫)。
+// 空闲满 10 分钟就移出内存并结束输入流,CLI 随之退出;前端照旧显示空闲,不提示断开。
+// 下一条消息走 deliverUserMessage 的自动 resume;下面 REVIVE_TYPES 里那些要活进程的操作先静默拉起。
+// 有活没了结的不收:在跑 / 待审批 / 后台任务 / 待发(含定时) / SSH 已连 / 起过定时任务(CLI 进程内的 cron 会跟着死)。
+const IDLE_REAP_MS = Number(process.env.CHATCODE_IDLE_REAP_MS) || 10 * 60_000;
+const reaped = new Map(); // id -> 回收时的 termCwd(! 终端 cd 过的目录,拉起后接着用)
+const CRON_TOOLS = new Set(["CronCreate", "ScheduleWakeup"]);
+setInterval(() => {
+  for (const [id, s] of sessions) {
+    if (s.running || s.compacting || s.bgCompact || s.keepAlive || s.activePermission || s.pendingPerms.size
+      || s.bgTasks?.length || s.msgQueue.length || s.ssh?.status === "connected") continue;
+    if (Date.now() - (s.lastActive ?? 0) < IDLE_REAP_MS) continue;
+    sessions.delete(id); // 先摘掉:queue.end 到进程退出之间来的消息走 resume,不会塞进已关的队列
+    s.generation++;      // 旧循环当作被取代:不广播 session_closed,也不去删同 id 的新会话
+    reaped.set(id, s.termCwd);
+    s.queue.end();
+  }
+}, 60_000).unref();
+const REVIVE_TYPES = new Set(["terminal_command", "btw", "context_usage", "clear_context", "ssh_reconnect", "ssh_configure", "ssh_close"]);
+function reviveReaped(ws, id) {
+  if (!reaped.has(id) || sessions.has(id)) return;
+  const entry = loadIndex().find((e) => e.id === id);
+  if (entry) startSession(ws, { id, cwd: entry.cwd, resume: entry.sdkSessionId ?? undefined });
+}
+
 // 定时待发(额度续跑 / 手机的「⏱」)落盘:msgQueue 只在内存,sidecar 一重启「到点继续」就丢了。
 // 只存纯文本项(图片 base64 太大);超 12h 的当过期。会话不在内存时(重启后 / 会话进程死了)
 // 条目留在 timedOrphans,到点由下面的 interval 直接送(deliverUserMessage 会按 index 把会话拉起来),
@@ -2007,7 +2032,10 @@ function startSession(ws, { id, cwd, resume, compactFirst }) {
     bgTasks: [],        // SDK 报的后台任务清单(见 background_tasks_changed);进程面板的权威来源
     bgTrack: createBgTracker(), // 后台任务详情(标题/命令/输出路径),给手机的「后台任务」入口用,见 bgtasks.mjs
     ssh: null,          // SSH 连接 { target, port, status, cwd }
+    lastActive: Date.now(), // 空闲回收的计时起点,每轮收尾刷新
   };
+  if (reaped.get(id)) sess.termCwd = reaped.get(id);
+  reaped.delete(id);
   // 恢复上次的 SSH 连接信息(状态先置 disconnected,由用户点重连)
   const entry = loadIndex().find((e) => e.id === id);
   if (entry?.ssh?.target) sess.ssh = { target: entry.ssh.target, port: entry.ssh.port, keyPath: entry.ssh.keyPath, status: "disconnected", cwd: "" };
@@ -2244,6 +2272,7 @@ function spawnAgent(ws, sess, { id, resume }) {
         // 登录失效:记下来,下一条消息先重启 CLI(见 user_message)。常驻的 CLI 进程这时手里是过期令牌,
         // 用户去终端重新登录后,新会话能用、这个会话却不一定肯重读钥匙串 —— 重启换进程最稳,resume 上下文不丢。
         if (msg.type === "assistant" && msg.error === "authentication_failed") sess.authFailed = true;
+        if (msg.type === "assistant" && msg.message?.content?.some?.((b) => b.type === "tool_use" && CRON_TOOLS.has(b.name))) sess.keepAlive = true;
         // 额度被拒:SDK 明说本轮被限流挡回来并给了恢复时刻。记一笔,等本轮真以错误收尾(result)再排续跑 ——
         // rejected 之后 SDK 自己重试成功的情况也有。
         if (msg.type === "rate_limit_event" && msg.rate_limit_info?.status === "rejected")
@@ -2259,6 +2288,7 @@ function spawnAgent(ws, sess, { id, resume }) {
           if (gen !== sess.generation) break;
           if (changes) msg = { ...msg, changes };
           sess.running = false;
+          sess.lastActive = Date.now();
           sess.freshDone = !msg.aborted; // 完成过一轮(非中断)→ 列表绿✅
           sess.userInterrupted = false;
           if (sess.quotaBlockedAt) {
@@ -2311,6 +2341,7 @@ function spawnAgent(ws, sess, { id, resume }) {
 function endTurn(id, sess) {
   clearTimeout(sess.interruptWatch); // 轮次收尾了,撤掉打断看门狗
   sess.running = false;
+  sess.lastActive = Date.now();
   sess.userInterrupted = false;
   broadcastIndex();
   broadcast({ type: "turn_ended", sessionId: id });
@@ -2846,6 +2877,7 @@ wss.on("connection", (ws) => {
   ws.on("message", (raw) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
+    if (REVIVE_TYPES.has(m.type)) reviveReaped(ws, m.sessionId);
 
     switch (m.type) {
       case "history_older": {
