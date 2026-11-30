@@ -2273,6 +2273,11 @@ function spawnAgent(ws, sess, { id, resume }) {
         // 用户去终端重新登录后,新会话能用、这个会话却不一定肯重读钥匙串 —— 重启换进程最稳,resume 上下文不丢。
         if (msg.type === "assistant" && msg.error === "authentication_failed") sess.authFailed = true;
         if (msg.type === "assistant" && msg.message?.content?.some?.((b) => b.type === "tool_use" && CRON_TOOLS.has(b.name))) sess.keepAlive = true;
+        // 后台任务跑完,CLI 自己起一轮续跑,不经过 user_message,running 没人置 —— 空闲回收会把它当闲着,
+        // 在半轮里结束输入流,前端永远等不到 result、卡在运行中(打断按钮也只回 turn_ended)。
+        // 所以:有输出就算活动;冒出 assistant 而 running 是假的,就是 CLI 自起的轮,补上 running,result 照常收尾。
+        sess.lastActive = Date.now();
+        if (msg.type === "assistant" && !sess.running) sess.running = true;
         // 额度被拒:SDK 明说本轮被限流挡回来并给了恢复时刻。记一笔,等本轮真以错误收尾(result)再排续跑 ——
         // rejected 之后 SDK 自己重试成功的情况也有。
         if (msg.type === "rate_limit_event" && msg.rate_limit_info?.status === "rejected")
