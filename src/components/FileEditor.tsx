@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import Markdown from "react-markdown";
@@ -186,9 +186,17 @@ export function FileEditor({ path, name, onClose, windowed, remote }: { path: st
   // 让入场元素先 opacity:0,再由外部脚本滚动时点亮 —— 脚本取不到,正文就永远停在透明,
   // 表现是"预览只剩背景"。sandbox 仅 allow-scripts:脚本能跑,但处于独立源,碰不到宿主。
   const dir = useMemo(() => path.replace(/[^/\\]*$/, ""), [path]);
-  // 预览用 deferred 值:图片是 base64 内联的,一份文档可能上兆,每敲一个键重建 + iframe 整页重载会卡。
-  // useDeferredValue 让打字优先,空下来再刷预览。
-  const previewText = useDeferredValue(text);
+  // 预览防抖:停手 800ms 才刷;输入法拼写中(拼音字母还在文档里)不刷,上屏后再算。
+  // 每次刷新都是 iframe 整页重载(图片 base64 内联、页面自带 WebGL/视频),原先的 useDeferredValue
+  // 只降优先级不合并,打中文每个拼音字母都重载一遍:输入卡、预览抖,还会闪出半截拼音。
+  const [previewText, setPreviewText] = useState<string | null>(null);
+  useEffect(() => {
+    if (text === null || previewText === null) { setPreviewText(text); return; } // 刚打开:立刻出
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => { if (cmViewRef.current?.composing) timer = setTimeout(tick, 200); else setPreviewText(text); };
+    timer = setTimeout(tick, 800);
+    return () => clearTimeout(timer);
+  }, [text]); // eslint-disable-line react-hooks/exhaustive-deps
   const refs = useMemo(() => {
     // 关了预览就别扫了:下面那个 effect 会照着 refs 挨个读盘,内联上兆 base64 全是白干
     if (!preview || !previewText) return [] as string[];
