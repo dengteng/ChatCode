@@ -1416,6 +1416,87 @@ function dedupeModels(list) {
 // 也用在读缓存上:上一版把脏数据存进 settings.claudeModels 的机器,升级后第一次读就自动洗掉。
 const isClaudeModel = (m) => /^(claude-|default$|opus|sonnet|haiku|fable)/.test(String(m?.resolvedModel || m?.model || m?.value || ""));
 let lastClaudeModels = (loadSettings().claudeModels ?? []).filter(isClaudeModel);
+
+// ---------- CLI 调试日志 + claude.ai 连接器工具刷新 ----------
+// 每个会话的 CLI 调试日志落盘(~/.ChatCode/cli-debug/<会话id>.log),连接器出问题时直接看。
+const CLI_DEBUG_DIR = path.join(DATA_DIR, "cli-debug");
+const CLI_DEBUG_MAX = 20 * 1024 * 1024;
+function cliDebugFile(id) {
+  const f = path.join(CLI_DEBUG_DIR, `${id}.log`);
+  try {
+    fs.mkdirSync(CLI_DEBUG_DIR, { recursive: true });
+    // ponytail: 超 20MB 整个清掉重来,只为排查用,不留历史
+    if ((fs.statSync(f, { throwIfNoEntry: false })?.size ?? 0) > CLI_DEBUG_MAX) fs.truncateSync(f, 0);
+  } catch {}
+  return f;
+}
+const debugNote = (f, line) => { try { fs.appendFileSync(f, `${new Date().toISOString()} [chatcode] ${line}\n`); } catch {} };
+
+// claude.ai 连接器(TT Center 等)的工具列表跟 CLI 会话 ID 绑死(2026-12-01 实测):同一个 ID resume
+// 永远拿到建会话时那份,reconnectMcpServer 也一样;换新 ID(forkSession)才拿到新列表。所以:
+//   latestAiTools  全新 ID 的进程(新会话、fork 出来的、用量探针)看到的列表,落盘
+//   entry.aiTools  这个会话上次看到的列表
+// resume 前对比:最新列表里有这个会话没见过的工具 → 这次 fork,换新 ID,上下文照旧。
+const AI_TOOLS_FILE = path.join(DATA_DIR, "claudeai-tools.json");
+let latestAiTools = (() => { try { return JSON.parse(fs.readFileSync(AI_TOOLS_FILE, "utf8")); } catch { return null; } })();
+
+// 只取已连上且有工具的连接器;还有 pending 的返回 null(列表不全,别拿去比)
+function aiToolMap(list) {
+  const ai = list.filter((s) => s.name.startsWith("claude.ai "));
+  if (ai.some((s) => s.status === "pending")) return null;
+  return Object.fromEntries(ai.filter((s) => s.status === "connected" && s.tools?.length).map((s) => [s.name, s.tools.map((t) => t.name).sort()]));
+}
+function setLatestAiTools(map) {
+  if (!map || !Object.keys(map).length || JSON.stringify(map) === JSON.stringify(latestAiTools)) return;
+  latestAiTools = map;
+  try { fs.writeFileSync(AI_TOOLS_FILE, JSON.stringify(map)); } catch {}
+}
+// 没记录过的老会话当它旧(fork 一次就有记录了);还不知道最新列表时不 fork
+function aiToolsStale(entry) {
+  if (!latestAiTools) return false;
+  const seen = entry?.aiTools;
+  if (!seen) return true;
+  return Object.entries(latestAiTools).some(([srv, names]) => names.some((n) => !seen[srv]?.includes(n)));
+}
+// fork 成功后删掉旧会话的 jsonl,不然每次 fork 磁盘多一份全量记录。旁边的 <旧id>/ 目录(tool-results、subagents)
+// 留着:新记录里引用的大段工具输出、截图还是那里的路径,删了模型回头读会读不到。
+// 还有别的条目或进程指着旧 ID(ChatCode 里「从这里分叉」出来的子会话直接 resume 母会话 ID)就不删。
+function dropForkedTranscript(oldId, newId, self) {
+  if ([...loadIndex(), ...loadClosed()].some((e) => e.sdkSessionId === oldId)) return "还有条目在用";
+  if ([...sessions.values()].some((s) => s !== self && s.sdkSessionId === oldId)) return "还有进程在用";
+  const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects");
+  // 只删新记录所在目录里的那份:同一个 ID 可能在别的项目目录也有一份(手动拷过),那份不归这次 fork 管
+  for (const d of fs.readdirSync(root)) {
+    if (!(fs.statSync(path.join(root, d, `${newId}.jsonl`), { throwIfNoEntry: false })?.size > 0)) continue;
+    const oldF = path.join(root, d, `${oldId}.jsonl`);
+    if (!fs.existsSync(oldF)) return "旧记录不存在";
+    fs.rmSync(oldF);
+    return "已删";
+  }
+  return "新记录还没写好";
+}
+const mcpStatus = (q) => Promise.race([q.mcpServerStatus(), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 10000))]);
+
+// 连接器是异步连的,起进程后分几次查,全部连完那次记下:会话自己的列表(按连接器覆盖,没连上的保留旧记录),
+// 全新 ID 的进程再顺手更新最新列表。
+async function recordAiTools(sess, q, gen, logFile, id, fresh) {
+  for (const wait of [5000, 15000, 40000]) {
+    await new Promise((r) => setTimeout(r, wait));
+    if (gen !== sess.generation || sess.q !== q) return;
+    let list;
+    try { list = await mcpStatus(q); } catch (e) { debugNote(logFile, `mcpServerStatus 失败: ${e.message}`); continue; }
+    const ai = list.filter((s) => s.name.startsWith("claude.ai "));
+    debugNote(logFile, `mcp: ${ai.map((s) => `${s.name}=${s.status}/${s.tools?.length ?? "?"}`).join(", ") || "无 claude.ai 连接器"}`);
+    const map = aiToolMap(list);
+    if (!map) continue;
+    const idx = loadIndex();
+    const e = idx.find((x) => x.id === id);
+    if (e) { e.aiTools = { ...e.aiTools, ...map }; saveIndex(idx); }
+    if (fresh) setLatestAiTools(map);
+    return;
+  }
+}
+
 async function reportModels(ws, sessionId, q) {
   let claude = [];
   // 超时兜底:端点不实现 supportedModels 时别把菜单卡住
@@ -1627,6 +1708,8 @@ function ensureUsageProbe() {
     });
     const probe = { q, queue, ready: false };
     usageProbe = probe;
+    // 探针每次起都是全新会话 ID,顺手拿一份最新的 claude.ai 工具列表(见 aiToolsStale)
+    setTimeout(() => mcpStatus(q).then((l) => setLatestAiTools(aiToolMap(l))).catch(() => {}), 15000);
     // 必须消费迭代器,SDK 才会真正拉起 CLI 子进程。以前把 ready 挂在"收到第一条消息"上 —— 但无 prompt 的
     // query 可能一条消息都不发(没配 hook 时连 hook_started 都没有),ready 就永远 false,探针形同虚设,
     // usageSources 永远落到空闲会话的低快照(这正是打包版用量卡在错值的根因)。改成:只管消费迭代器把子
@@ -2180,6 +2263,9 @@ function spawnAgent(ws, sess, { id, resume }) {
   // env 会整体替换 process.env(SDK 不自动合并),必须自己摊平。model 传去掉前缀的真实 id。
   const provEnv = envForModel(savedModel, loadSettings());
   const collab = collabOpts(savedModel, loadSettings());
+  const debugFile = cliDebugFile(id);
+  const fork = !!resume && aiToolsStale(idxEntry); // 见 aiToolsStale
+  debugNote(debugFile, `起进程 resume=${resume || "-"}${fork ? " fork(连接器工具有更新)" : ""} cwd=${sess.agentCwd}`);
   const q = query({
     prompt: queue,
     options: {
@@ -2189,7 +2275,8 @@ function spawnAgent(ws, sess, { id, resume }) {
       systemPrompt: { type: "preset", preset: "claude_code", append: sysAppend },
       ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}), // 打包版必须显式给
       env: agentEnv({ ...provEnv, ...collab.env }), // 始终显式给:不给的话 SDK 用整份 process.env,ChatCode 自己的令牌就漏给 agent 了
-      ...(resume ? { resume } : {}),
+      ...(resume ? { resume, ...(fork ? { forkSession: true } : {}) } : {}),
+      debugFile, // 见 cliDebugFile
       ...(collab.main ? { model: collab.main } : savedModel && savedModel !== "default" ? { model: modelArg(savedModel) } : {}),
       ...(collab.settings ? { settings: collab.settings } : {}),
       // 权限模式跟模型同理:进 options 才能"启动即生效"。启动后补 setPermissionMode 会在 CLI
@@ -2226,6 +2313,7 @@ function spawnAgent(ws, sess, { id, resume }) {
   // 上报可用模型(/model 选择器用)。注意:init 消息要等第一条用户输入才发,不能挂在 init 上,
   // 否则新会话没发消息前列表一直空。supportedModels 是控制请求,空队列即可 resolve。
   reportModels(ws, id, q);
+  recordAiTools(sess, q, gen, debugFile, id, !resume || fork).catch(() => {});
   syncEffort(sess, id, false); // 只读回实际档位(options 已带上),不重复推
 
   sess.loopDone = (async () => {
@@ -2238,6 +2326,7 @@ function spawnAgent(ws, sess, { id, resume }) {
           // 只有换进程才清后台任务清单。续跑轮也清的话,还有子 agent 在跑,那轮 result 照样被当成全部完成。
           msg = { ...msg, freshProcess: firstInit };
           firstInit = false;
+          if (fork && msg.session_id !== resume && !sess.forkedFrom) sess.forkedFrom = resume; // 见 dropForkedTranscript
           sess.sdkSessionId = msg.session_id;
           const idx = loadIndex();
           const entry = idx.find((e) => e.id === id);
@@ -2283,6 +2372,18 @@ function spawnAgent(ws, sess, { id, resume }) {
         if (msg.type === "rate_limit_event" && msg.rate_limit_info?.status === "rejected")
           sess.quotaBlockedAt = msg.rate_limit_info.resetsAt ?? msg.rate_limit_info.overageResetsAt ?? null;
         if (msg.type === "result") {
+          // fork 出来的新记录已经写下第一轮,旧的那份可以删了
+          if (sess.forkedFrom && gen === sess.generation) {
+            const old = sess.forkedFrom, newId = sess.sdkSessionId;
+            sess.forkedFrom = null;
+            // CLI 写记录是异步的,result 到了新文件可能还没落盘:等一会儿再删,没写好就再等
+            const tryDrop = (n) => setTimeout(() => {
+              let r; try { r = dropForkedTranscript(old, newId, sess); } catch (e) { r = e.message; }
+              if (r === "新记录还没写好" && n > 1) return tryDrop(n - 1);
+              debugNote(debugFile, `删旧记录 ${old} → ${newId}: ${r}`);
+            }, 5000);
+            tryDrop(6);
+          }
           if (sess.userInterrupted) msg = { ...msg, aborted: true };
           else if (sess.quietTurn) msg = { ...msg, quiet: true }; // 自动压缩收尾:不推,前端也认这个标记不响
           else { const title = loadIndex().find((e) => e.id === id)?.title || tr("会话"); pushOverlay(tr("任务完成"), tr("{{title}} 已完成", { title })); } // 用户主动中断不推
