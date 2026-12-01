@@ -1054,7 +1054,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // 一处覆盖所有入口(各按钮自己盯 busy 标志的老做法总有漏的,而且失败也会谎报成功)。
             const opRaw = gitOpLabel(m.command);
             const op = opRaw ? i18n.t(opRaw) : "";
-            const tail = (m.output || "").trim().split("\n").pop() || m.command;
+            // 失败取第一条关键行:git 的根因在前(Permission denied / [rejected] / CONFLICT),
+            // 末行常是「…and the repository exists.」这类套话
+            const lines: string[] = (m.output || "").trim().split("\n");
+            const tail = (m.exitCode !== 0 && lines.find(l => /denied|rejected|CONFLICT|^\s*(fatal|error):/i.test(l))?.trim()) || lines.pop() || m.command;
             // 成功的这句压后到流光跑完再说(分支页那条线从发命令起最短亮 COMMIT_HOLD_MS / FLOW_HOLD_MS)——
             // 命令常常几百毫秒就完事,提示先弹、线还在跑,读起来像"说完成了但还没完"。
             // 慢命令(推几秒)早过了最短时长,wait ≤ 0 立刻弹。失败不压:错误要立刻见人。
