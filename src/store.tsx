@@ -10,6 +10,7 @@ import { PERMISSION_PRESETS, type PermissionMode } from "./permissions";
 import { COMMIT_HOLD_MS, FLOW_HOLD_MS } from "./lib/gitcmd";
 import { pickAutoModel } from "./lib/automodel";
 import { recheckOf } from "./lib/timeline";
+import { loadFavorites, FAV_EVT } from "./lib/favorites";
 
 // 把顶级会话 sessionId 移动到 groupId(null=移出分组),插到 beforeId 之前(null=该组末尾)。
 // 前端乐观更新与后端持久化用同一套语义,保证拖拽后立即到位、广播回来不跳动。
@@ -909,6 +910,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         resync.current = true; // 见下面 index 分支:重连后拿 sidecar 的真状态校一次
         dismissToast(WS_DOWN);
         send({ type: "set_lang", lang: getLang() }); // 让 sidecar 一上来就按当前语言出消息
+        syncFavorites(); // 断线期间改过的收藏补一份给 sidecar
       };
       ws.onerror = () => console.warn("[ws] 出错 readyState=", ws.readyState); // 紧跟着必有 onclose,这里只留个痕
       ws.onclose = (ev) => {
@@ -1230,6 +1232,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return true;
   };
   blobSend = send; // 给 fetchBlob 用(ImgTag 在 context 外调)
+
+  // 收藏夹整份抄给 sidecar(~/.ChatCode/favorites.json),手机端经 relay 只读这份。真身仍是 localStorage。
+  const syncFavorites = () => send({ type: "favorites_sync", list: loadFavorites() });
+  useEffect(() => {
+    window.addEventListener(FAV_EVT, syncFavorites);
+    return () => window.removeEventListener(FAV_EVT, syncFavorites);
+  }, []);
 
   // 后台会话每 3 分钟刷一次 git 状态,顺带触发 sidecar 的节流 fetch —— 否则后台会话的「领先/落后」
   // 只在启动时刷一次,要切过去才更新。前台会话 Chat.tsx 已 15s 一轮,跳过。闭包里的 send 只读 wsRef,捕获首帧无妨。

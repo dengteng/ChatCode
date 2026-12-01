@@ -1,4 +1,6 @@
 // 收藏夹:气泡下方点星标,把这条消息存一份到本机 localStorage。设置 →「收藏夹」查看/复制/删除/跳回原消息。
+// 真身在 localStorage;每次变动(和连上 sidecar 时)整份抄一份给 sidecar 存 ~/.ChatCode/favorites.json,
+// 手机端经 relay 读那份副本(只读)。见 store.tsx 的 favorites_sync。
 // ponytail: 只存本机,不做云同步;要跨电脑时再挪到 ~/.ChatCode 或同步盘。
 import { useEffect, useState } from "react";
 
@@ -14,14 +16,14 @@ export type Favorite = {
 };
 
 const KEY = "ChatCode-favorites";
-const EVT = "cc-favorites-changed";
+export const FAV_EVT = "cc-favorites-changed";
 
 export function loadFavorites(): Favorite[] {
   try { return JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { return []; }
 }
 
 // 存完广播一下:气泡上的星标(实心/空心)跟着变
-const save = (list: Favorite[]) => { localStorage.setItem(KEY, JSON.stringify(list)); window.dispatchEvent(new Event(EVT)); };
+const save = (list: Favorite[]) => { localStorage.setItem(KEY, JSON.stringify(list)); window.dispatchEvent(new Event(FAV_EVT)); };
 
 export const favId = (sessionId: string, msgTs: number) => `${sessionId}:${msgTs}`;
 export const favSessionId = (f: Favorite) => f.sessionId ?? f.id.slice(0, f.id.lastIndexOf(":"));
@@ -47,8 +49,8 @@ export function useFavoriteIds(): Set<string> {
   const [ids, setIds] = useState(read);
   useEffect(() => {
     const on = () => setIds(read());
-    window.addEventListener(EVT, on);
-    return () => window.removeEventListener(EVT, on);
+    window.addEventListener(FAV_EVT, on);
+    return () => window.removeEventListener(FAV_EVT, on);
   }, []);
   return ids;
 }

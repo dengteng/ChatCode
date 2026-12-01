@@ -40,6 +40,7 @@ const INDEX = path.join(DATA_DIR, "index.json");
 const GROUPS = path.join(DATA_DIR, "groups.json"); // 会话分组定义(顺序=数组顺序)
 const CLOSED = path.join(DATA_DIR, "closed.json"); // 关闭会话的回收站(见 CLOSED_LIMIT)
 const SETTINGS = path.join(DATA_DIR, "settings.json");
+const FAVORITES = path.join(DATA_DIR, "favorites.json"); // 桌面收藏夹的副本(真身在桌面 localStorage),给手机端看
 fs.mkdirSync(SESS_DIR, { recursive: true });
 fs.mkdirSync(SSH_DIR, { recursive: true });
 
@@ -3008,6 +3009,16 @@ wss.on("connection", (ws) => {
         const texts = (msg) => { const c = msg?.message?.content; return typeof c === "string" ? [c] : searchText(msg).map((p) => p.text); };
         const exists = !probe || readLog(m.sessionId).some((msg) => texts(msg).some((t) => norm(t).includes(probe)));
         send(ws, { type: "fav_exists", rid: m.rid, exists });
+        break;
+      }
+      case "favorites_sync": { // 桌面收藏夹每次变动整份推过来
+        if (Array.isArray(m.list)) try { fs.writeFileSync(FAVORITES, JSON.stringify(m.list)); } catch {}
+        break;
+      }
+      case "list_favorites": { // 手机端收藏夹页:只读副本,桌面从没同步过就是空
+        let list = [];
+        try { list = JSON.parse(fs.readFileSync(FAVORITES, "utf8")); } catch {}
+        send(ws, { type: "favorites", list });
         break;
       }
       case "context_usage": { // 底栏「上下文」点开的构成面板。summary 档按上一轮 usage + 本地估算出数,不调模型、不花钱

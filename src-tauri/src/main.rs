@@ -368,36 +368,16 @@ fn resolve_path(path: &str, cwd: Option<&str>) -> String {
     let Some(c) = cwd else { return expanded };
     let base = std::path::Path::new(c.trim_end_matches('/'));
     let direct = base.join(&expanded);
-    // agent 常在多仓工作区里 cd 到兄弟仓再干活,回话里写的相对路径是相对那边的根
-    // (cwd=…/workspace/repo-a,却写 repo-b/docs/x.md,实际在 …/workspace/repo-b/docs/x.md)。
-    // 直接拼不存在时往上找几级,谁存在用谁。只对多段路径这么找 —— 光一个文件名太容易撞上同名文件。
-    if !direct.exists() && expanded.contains('/') {
-        for anc in base.ancestors().skip(1).take(3) {
-            let p = anc.join(&expanded);
-            if p.exists() {
-                return p.to_string_lossy().into_owned();
-            }
-            // agent 回话也常省略仓名(在 openmeter 干活,却写 docs/x.md 而不是 openmeter/docs/x.md),
-            // 光拼祖先找不到 → 再试 anc 下的每个兄弟仓目录。多段路径足够具体,撞名风险低。
-            if let Ok(rd) = std::fs::read_dir(anc) {
-                for entry in rd.flatten() {
-                    let p = entry.path().join(&expanded);
-                    if p.exists() {
-                        return p.to_string_lossy().into_owned();
-                    }
-                }
-            }
-        }
-    }
-    // 裸文件名(无斜杠)且 cwd 根下没有:agent 常省略目录前缀(文件实际在子目录里,如 server/x.py),
-    // 不找的话"打开/打开目录"只能落在 cwd 根,文不对题。往下 BFS 找同名文件,取最浅的一个。
-    // 只在 cwd 根直下没有时找(根下有就用根下的,同名以近为准);噪音目录跳过,总量封顶防巨树卡死。
-    if !direct.exists() && !expanded.contains('/') {
+    if !direct.exists() {
+        // agent 常省略目录前缀:裸文件名(实际在 server/x.py),或从深层目录起写的相对路径
+        // (dt-sites 里写 deliver/copy.md,实际在 design-demos/…/promo/deliver/copy.md)。
+        // 先在 cwd 里往下 BFS,取最浅的一处 —— 本项目优先,免得撞上兄弟仓里同名的路径。
         if let Some(found) = find_file_down(base, &expanded) {
             return found;
         }
-        // BFS 没找到:再往祖先和兄弟目录找 —— agent 可能在工作区外的目录生成了文件
-        // (如 cwd 在 .chat-code/casual/…,文件实际在 ~/pixel2motion/下)。
+        // 再往祖先和兄弟目录找:agent 常 cd 到兄弟仓干活,回话里的相对路径相对那边的根
+        // (cwd=…/workspace/repo-a,却写 repo-b/docs/x.md 或省略仓名写 docs/x.md),
+        // 也可能在工作区外生成了文件(cwd 在 .chat-code/casual/…,文件在 ~/pixel2motion/ 下)。
         for anc in base.ancestors().skip(1).take(3) {
             let p = anc.join(&expanded);
             if p.exists() {
@@ -416,20 +396,22 @@ fn resolve_path(path: &str, cwd: Option<&str>) -> String {
     direct.to_string_lossy().into_owned()
 }
 
-/// 在 root 下按 BFS 找第一个(=最浅)名为 target 的条目。规则同 walk_project:跳隐藏/噪音目录,限量防卡。
+/// 在 root 下按 BFS 找第一个(=最浅)含 target(文件名或多段相对路径)的目录,返回拼好的路径。
+/// 规则同 walk_project:跳隐藏/噪音目录,限量防卡。
 fn find_file_down(root: &std::path::Path, target: &str) -> Option<String> {
     const SKIP: [&str; 17] = ["node_modules", "target", "dist", "build", "out", "coverage", "__pycache__", "venv", ".venv", "vendor", "Pods", ".next", ".git", ".svn", ".hg", ".DS_Store", ".fleet"];
     let mut visited = 0usize;
     let mut queue: std::collections::VecDeque<(PathBuf, usize)> = std::collections::VecDeque::from([(root.to_path_buf(), 0)]);
     while let Some((dir, depth)) = queue.pop_front() {
-        if depth > 10 || visited >= 20000 { break; }
+        let p = dir.join(target);
+        if p.exists() { return Some(p.to_string_lossy().into_owned()); }
+        if depth >= 10 || visited >= 20000 { continue; }
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             visited += 1;
             if visited >= 20000 { break; }
             let name = e.file_name().to_string_lossy().into_owned();
             if SKIP.contains(&name.as_str()) { continue; }
-            if name == target { return Some(e.path().to_string_lossy().into_owned()); }
             if e.file_type().map(|t| t.is_dir()).unwrap_or(false) { queue.push_back((e.path(), depth + 1)); }
         }
     }
@@ -1141,6 +1123,17 @@ mod tests {
         assert!(home.join(".chat-code").exists());
 
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    // agent 从深层目录起写相对路径时(cwd=项目根,写 deliver/copy.md),往下找到 a/b/deliver/copy.md
+    #[test]
+    fn resolves_deep_relative_path() {
+        let ws = std::env::temp_dir().join(format!("chatcode-test-deep-{}", std::process::id()));
+        let target = ws.join("a/b/deliver/copy.md");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"x").unwrap();
+        assert_eq!(resolve_path("deliver/copy.md", Some(ws.to_str().unwrap())), target.to_string_lossy());
+        std::fs::remove_dir_all(&ws).unwrap();
     }
 
     // agent 省略仓名时(cwd=…/ws/repo-a,路径是相对兄弟仓 repo-b 的),resolve_path 应能找到 repo-b 下的文件
