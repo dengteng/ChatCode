@@ -7,7 +7,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { rawHtml, isImg, dataUrl } from "../lib/mdhtml";
 import { rehypeProsePaths } from "../lib/prosepath";
-import { selectionClip } from "../lib/selclip";
+import { selectionClip, clipText, clipHtml, type Clip } from "../lib/selclip";
 import { invoke } from "@tauri-apps/api/core";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { openPath, openUrl, revealPath } from "../native";
@@ -352,7 +352,12 @@ export async function copyRich(node: HTMLElement | null | undefined, text: strin
 async function copySelection(fallback: string): Promise<boolean> {
   const sel = window.getSelection();
   const clip = sel?.rangeCount ? selectionClip(sel.getRangeAt(0)) : null;
-  if (!clip || typeof ClipboardItem === "undefined") return copyText(clip?.text ?? fallback);
+  return clip ? writeClip(clip) : copyText(fallback);
+}
+
+// {text, html} 一起写进剪贴板;写不成退回纯文本
+async function writeClip(clip: Clip): Promise<boolean> {
+  if (typeof ClipboardItem === "undefined") return copyText(clip.text);
   try {
     await navigator.clipboard.write([new ClipboardItem({
       "text/html": new Blob([clip.html], { type: "text/html" }),
@@ -580,6 +585,29 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   );
 }
 
+// 引用块(> 开头的段落,agent 常拿它包邮件正文):右上角挂复制按钮,复制的是块里的内容。
+// 走划选复制同一套转换(lib/selclip):HTML 去掉引用竖线、保留列表;纯文本带 1. / - 和缩进。
+function QuoteBlock({ children }: { children?: ReactNode }) {
+  const { t } = useTranslation();
+  const ref = useRef<HTMLQuoteElement>(null);
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    if (!ref.current) return;
+    const c = ref.current.cloneNode(true) as HTMLElement;
+    const text = clipText(c);
+    writeClip({ text, html: clipHtml(c) }).then((ok) => { if (ok) { setCopied(true); window.setTimeout(() => setCopied(false), 1500); } });
+  };
+  return (
+    <div className="md-quote-wrap">
+      {/* mousedown 而非 click:窗口未聚焦时首次 click 不派发,要点两次 */}
+      <button className="code-copy" title={t("复制")} onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); copy(); }}>
+        {copied ? <><Check size={12} /> {t("已复制")}</> : <><Copy size={12} /> {t("复制")}</>}
+      </button>
+      <blockquote ref={ref}>{children}</blockquote>
+    </div>
+  );
+}
+
 // 表格:右上角挂一个复制按钮,单独复制这一张表。
 // text/html 给飞书/Word/Excel(粘过去还是表格),text/plain 用 TSV —— 没有 HTML 通道时
 // (纯文本编辑器)也还能按列对齐;Markdown 管道表在那些地方反而更难读。
@@ -646,6 +674,7 @@ function makeMdComponents(cwd: string) {
       return <code><Linkify text={text} cwd={cwd} /></code>;
     },
     pre: ({ children }: { children?: ReactNode }) => <CodeBlock>{children}</CodeBlock>,
+    blockquote: ({ children }: { children?: ReactNode }) => <QuoteBlock>{children}</QuoteBlock>,
     img: ({ src, alt }: { src?: string; alt?: string }) => <LocalImg src={src} alt={alt} cwd={cwd} />,
   };
 }
