@@ -7,6 +7,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { rawHtml, isImg, dataUrl } from "../lib/mdhtml";
 import { rehypeProsePaths } from "../lib/prosepath";
+import { selectionClip } from "../lib/selclip";
 import { invoke } from "@tauri-apps/api/core";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { openPath, openUrl, revealPath } from "../native";
@@ -347,6 +348,20 @@ export async function copyRich(node: HTMLElement | null | undefined, text: strin
   return copyText(text);
 }
 
+// 划选工具条的「复制」:和 ⌘C 同一套转换(lib/selclip);选区不在正文块内就按原样复制纯文本
+async function copySelection(fallback: string): Promise<boolean> {
+  const sel = window.getSelection();
+  const clip = sel?.rangeCount ? selectionClip(sel.getRangeAt(0)) : null;
+  if (!clip || typeof ClipboardItem === "undefined") return copyText(clip?.text ?? fallback);
+  try {
+    await navigator.clipboard.write([new ClipboardItem({
+      "text/html": new Blob([clip.html], { type: "text/html" }),
+      "text/plain": new Blob([clip.text], { type: "text/plain" }),
+    })]);
+    return true;
+  } catch { return copyText(clip.text); }
+}
+
 // DOM 片段 → 可粘贴的 HTML。两件事:
 // ① 剥掉界面自己的按钮(代码块、表格右上角那些"复制"),否则粘出来平白多几个"复制"二字;
 // ② 把表格边框内联到元素上 —— 粘贴目标几乎都不认外部 CSS,不内联粘过去就是没框的一坨字。
@@ -503,16 +518,27 @@ function SelectionActions({ containerRef }: { containerRef: React.RefObject<HTML
     // capture 阶段:scroll 不冒泡到 document,只有捕获才收得到消息区那个滚动容器的。
     // 划到边缘触发自动滚动时它也会关掉,但那一下 mouseup 还没发生,box 本来就是 null,没影响。
     const onScroll = () => setBox(null);
+    // ⌘C 也走 selectionClip:默认复制的纯文本丢列表符号和缩进,HTML 带着引用块外壳(见 lib/selclip)
+    const onCopy = (e: ClipboardEvent) => {
+      const sel = window.getSelection(), cont = containerRef.current;
+      if (!e.clipboardData || !sel?.rangeCount || !cont?.contains(sel.anchorNode)) return;
+      const clip = selectionClip(sel.getRangeAt(0));
+      if (!clip) return;
+      e.preventDefault();
+      e.clipboardData.setData("text/plain", clip.text);
+      e.clipboardData.setData("text/html", clip.html);
+    };
+    document.addEventListener("copy", onCopy);
     document.addEventListener("mouseup", onUp);
     document.addEventListener("mousedown", onDown);
     document.addEventListener("selectionchange", onSelChange);
     document.addEventListener("scroll", onScroll, true);
-    return () => { document.removeEventListener("mouseup", onUp); document.removeEventListener("mousedown", onDown); document.removeEventListener("selectionchange", onSelChange); document.removeEventListener("scroll", onScroll, true); };
+    return () => { document.removeEventListener("copy", onCopy); document.removeEventListener("mouseup", onUp); document.removeEventListener("mousedown", onDown); document.removeEventListener("selectionchange", onSelChange); document.removeEventListener("scroll", onScroll, true); };
   }, [containerRef]);
   if (!box) return null;
   return createPortal(
     <div className="selection-toolbar" style={{ left: box.x, top: box.y }}>
-      <button onMouseDown={(e) => { e.preventDefault(); copyText(box.text); setBox(null); }}><Copy size={12} /> {t("复制")}</button>
+      <button onMouseDown={(e) => { e.preventDefault(); copySelection(box.text); setBox(null); }}><Copy size={12} /> {t("复制")}</button>
       <button onMouseDown={(e) => { e.preventDefault(); window.dispatchEvent(new CustomEvent("cc-insert-snippet", { detail: { text: box.text } }));
         window.getSelection()?.removeAllRanges(); repaintSelection(containerRef.current); setBox(null); }}>{t("贴到输入框")}</button>
       {/* 顺便问问:选中的话不进主线输入框,而是塞进抽屉的 btw tab —— 那边走 side_question,任务跑着也能问 */}
