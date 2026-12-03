@@ -8,6 +8,7 @@ import { startProxy } from "./openai-proxy.mjs";
 import { capToolResults } from "./logcap.mjs";
 import { blobGet, isBlobRef, isInlineImg, externalizeImages, inlineImages } from "./blobs.mjs";
 import { createBgTracker, serviceTaskIds } from "./bgtasks.mjs";
+import { listDir, sendFile } from "./workfiles.mjs";
 import { snapTree as snapTreeWith, turnChanges as turnChangesWith } from "./turnsnap.mjs";
 import { HIST_ROUNDS, historyChunk, mobileBubbles, usageBase } from "./histpage.mjs";
 import fs from "node:fs";
@@ -3048,6 +3049,20 @@ wss.on("connection", (ws) => {
         const s = sessions.get(m.sessionId);
         const r = s ? s.bgTrack.tail(m.taskId) : { error: "会话没在运行" };
         send(ws, { type: "task_output", sessionId: m.sessionId, taskId: m.taskId, ...r });
+        break;
+      }
+      case "fs_list": // 手机「工作目录文件」页:列目录 / 把文件经 relay 中转给手机(见 workfiles.mjs)
+      case "fs_send": {
+        const reply = (r) => send(ws, { type: m.type, reqId: m.reqId, ...r });
+        try {
+          // 用会话的项目目录(不用 resolveCwd:它认终端 cd 过的位置,会话不存在还退回家目录)
+          const root = loadIndex().find((e) => e.id === m.sessionId)?.cwd || sessions.get(m.sessionId)?.agentCwd;
+          if (!root) { reply({ ok: false, error: "会话不存在" }); break; }
+          if (m.type === "fs_list") { reply({ ok: true, ...listDir(root, m.path) }); break; }
+          const { CHAT_CODE_RELAY_URL: relayUrl, CHAT_CODE_HOST_TOKEN: hostToken } = process.env;
+          if (!relayUrl || !hostToken) { reply({ ok: false, error: "本机没连 relay" }); break; }
+          sendFile(root, m.path, { relayUrl, hostToken }).then((r) => reply({ ok: true, ...r }), (e) => reply({ ok: false, error: e.message }));
+        } catch (e) { reply({ ok: false, error: e.code === "ENOENT" ? "文件不存在" : e.message }); }
         break;
       }
       case "git_info": {
