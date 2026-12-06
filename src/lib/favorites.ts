@@ -1,6 +1,7 @@
 // 收藏夹:气泡下方点星标,把这条消息存一份到本机 localStorage。设置 →「收藏夹」查看/复制/删除/跳回原消息。
 // 真身在 localStorage;每次变动(和连上 sidecar 时)整份抄一份给 sidecar 存 ~/.ChatCode/favorites.json,
-// 手机端经 relay 读那份副本(只读)。见 store.tsx 的 favorites_sync。
+// 手机端经 relay 读那份副本;手机长按收藏/取消发 fav_set,sidecar 转成 fav_changed 回到这里落进 localStorage。
+// 见 store.tsx 的 favorites_sync / fav_changed。
 // ponytail: 只存本机,不做云同步;要跨电脑时再挪到 ~/.ChatCode 或同步盘。
 import { useEffect, useState } from "react";
 
@@ -41,6 +42,12 @@ export function removeFavorite(id: string): Favorite[] {
   const list = loadFavorites().filter((x) => x.id !== id);
   save(list);
   return list;
+}
+
+// 手机端改的收藏(sidecar 转来的 fav_changed):整条照收,id/savedAt 用手机那边给的
+export function applyRemoteFavorite(fav: Favorite | undefined, id: string, on: boolean) {
+  const list = loadFavorites().filter((x) => x.id !== id);
+  save(on && fav ? [fav, ...list] : list);
 }
 
 // 已收藏的 id 集合,收藏/取消后自动刷新

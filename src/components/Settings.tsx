@@ -15,7 +15,7 @@ import { EXT_NOTE_ZH } from "../extNotesZh";
 import { openEditorWindow } from "../popout";
 import { MEMORY_ROOT_KEY, VAULT_MEMORY_DIR, getMemoryRoot, applyMemoryRoot, detectObsidianVaults } from "../memory";
 import { btnPress } from "../lib/utils";
-import { loadFavorites, removeFavorite, favSessionId, favPreview, type Favorite } from "../lib/favorites";
+import { loadFavorites, removeFavorite, favSessionId, favPreview, FAV_EVT, type Favorite } from "../lib/favorites";
 import { createPortal } from "react-dom";
 import { copyText, focusMessage } from "./Chat";
 import { modelLogo } from "./Avatar";
@@ -257,6 +257,8 @@ function FavoritesTab({ onClose }: { onClose: () => void }) {
   const { state, dispatch } = useStore();
   const { reopenSession, restoreSession, favExists } = useApi();
   const [list, setList] = useState(loadFavorites);
+  // 手机端长按收藏/取消也会改 localStorage,开着这页时跟着刷新
+  useEffect(() => { const on = () => setList(loadFavorites()); window.addEventListener(FAV_EVT, on); return () => window.removeEventListener(FAV_EVT, on); }, []);
   const [viewing, setViewing] = useState<Favorite | null>(null);
   const fmt = (ts: number) => new Date(ts).toLocaleString();
   // 会话已打开 → 切过去;在列表里没打开 → reopen;已关闭(首页「最近历史」)→ 先恢复回列表再打开。

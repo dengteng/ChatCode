@@ -42,6 +42,7 @@ const GROUPS = path.join(DATA_DIR, "groups.json"); // 会话分组定义(顺序=
 const CLOSED = path.join(DATA_DIR, "closed.json"); // 关闭会话的回收站(见 CLOSED_LIMIT)
 const SETTINGS = path.join(DATA_DIR, "settings.json");
 const FAVORITES = path.join(DATA_DIR, "favorites.json"); // 桌面收藏夹的副本(真身在桌面 localStorage),给手机端看
+const readFavorites = () => { try { const l = JSON.parse(fs.readFileSync(FAVORITES, "utf8")); return Array.isArray(l) ? l : []; } catch { return []; } };
 fs.mkdirSync(SESS_DIR, { recursive: true });
 fs.mkdirSync(SSH_DIR, { recursive: true });
 
@@ -3035,14 +3036,26 @@ wss.on("connection", (ws) => {
         send(ws, { type: "fav_exists", rid: m.rid, exists });
         break;
       }
-      case "favorites_sync": { // 桌面收藏夹每次变动整份推过来
-        if (Array.isArray(m.list)) try { fs.writeFileSync(FAVORITES, JSON.stringify(m.list)); } catch {}
+      case "favorites_sync": { // 桌面收藏夹每次变动整份推过来;转给手机,气泡星标和收藏页跟着变
+        if (!Array.isArray(m.list)) break;
+        try { fs.writeFileSync(FAVORITES, JSON.stringify(m.list)); } catch {}
+        broadcastExcept(ws, { type: "favorites", list: m.list });
         break;
       }
-      case "list_favorites": { // 手机端收藏夹页:只读副本,桌面从没同步过就是空
-        let list = [];
-        try { list = JSON.parse(fs.readFileSync(FAVORITES, "utf8")); } catch {}
-        send(ws, { type: "favorites", list });
+      case "list_favorites": { // 手机端收藏夹页 / 会话页星标:读副本,桌面从没同步过就是空
+        send(ws, { type: "favorites", list: readFavorites() });
+        break;
+      }
+      case "fav_set": { // 手机长按收藏/取消:先改副本(手机立刻看到),再让桌面改真身(localStorage)
+        if (typeof m.id !== "string" || !m.id) break;
+        const fav = m.on && m.fav && typeof m.fav === "object" ? { ...m.fav, id: m.id } : undefined;
+        if (m.on && !fav) break;
+        const list = readFavorites().filter((x) => x.id !== m.id);
+        const next = fav ? [fav, ...list] : list;
+        try { fs.writeFileSync(FAVORITES, JSON.stringify(next)); } catch {}
+        // ponytail: 桌面这会儿断着线,重连时它整份推 favorites_sync 会盖掉这次改动;桌面和 sidecar 同进程起落,只在重连那一两秒里会撞上
+        broadcast({ type: "fav_changed", id: m.id, on: !!fav, fav });
+        broadcast({ type: "favorites", list: next });
         break;
       }
       case "context_usage": { // 底栏「上下文」点开的构成面板。summary 档按上一轮 usage + 本地估算出数,不调模型、不花钱

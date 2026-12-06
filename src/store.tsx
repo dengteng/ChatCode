@@ -10,7 +10,7 @@ import { PERMISSION_PRESETS, type PermissionMode } from "./permissions";
 import { COMMIT_HOLD_MS, FLOW_HOLD_MS } from "./lib/gitcmd";
 import { pickAutoModel } from "./lib/automodel";
 import { recheckOf } from "./lib/timeline";
-import { loadFavorites, FAV_EVT } from "./lib/favorites";
+import { loadFavorites, applyRemoteFavorite, FAV_EVT } from "./lib/favorites";
 
 // 把顶级会话 sessionId 移动到 groupId(null=移出分组),插到 beforeId 之前(null=该组末尾)。
 // 前端乐观更新与后端持久化用同一套语义,保证拖拽后立即到位、广播回来不跳动。
@@ -931,6 +931,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ws.onmessage = (ev) => {
         const m = JSON.parse(ev.data);
         switch (m.type) {
+          case "fav_changed": // 手机长按收藏/取消。存完照常触发 favorites_sync,sidecar 那份跟着对齐
+            applyRemoteFavorite(m.fav, m.id, !!m.on);
+            break;
           case "index": {
             const act: Action = { type: "index", index: m.sessions, groups: m.groups, closed: m.closed };
             // 顺手同步进 ref,别只 dispatch:紧跟其后的 session_restored 要在新 index 里找刚恢复的那条,
@@ -1233,7 +1236,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
   blobSend = send; // 给 fetchBlob 用(ImgTag 在 context 外调)
 
-  // 收藏夹整份抄给 sidecar(~/.ChatCode/favorites.json),手机端经 relay 只读这份。真身仍是 localStorage。
+  // 收藏夹整份抄给 sidecar(~/.ChatCode/favorites.json),手机端经 relay 读这份。真身仍是 localStorage。
   const syncFavorites = () => send({ type: "favorites_sync", list: loadFavorites() });
   useEffect(() => {
     window.addEventListener(FAV_EVT, syncFavorites);
