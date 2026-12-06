@@ -679,6 +679,23 @@ function resolveCwd(sessionId) {
   const sess = sessions.get(sessionId);
   return sess?.termCwd || loadIndex().find((e) => e.id === sessionId)?.cwd || os.homedir();
 }
+// 远端仓库的公开/私有。只认 github.com;按 url 缓存 1 小时 —— 面板 15s 轮询一次,不能每轮都打网络。
+// 先走 gh(登录后私有仓也查得到),gh 不可用再匿名打 API:匿名对私有仓回 404,和"仓库不存在"分不开,
+// 这时给 null 不显示标签,不瞎猜成私有。查失败也缓存,断网时不让每轮轮询都卡 12s。
+const visCache = new Map();
+async function repoVisibility(url, cwd) {
+  const m = String(url || "").match(/github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/);
+  if (!m) return null;
+  const hit = visCache.get(url);
+  if (hit && Date.now() - hit.at < 3600e3) return hit.v;
+  const r = await execOut("gh", ["api", `repos/${m[1]}/${m[2]}`, "--jq", ".visibility"], cwd,
+    { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN }, 8000);
+  let v = r.ok ? r.stdout.trim() || null : null;
+  if (!v) v = await fetch(`https://api.github.com/repos/${m[1]}/${m[2]}`, { signal: AbortSignal.timeout(8000) })
+    .then((res) => (res.ok ? res.json() : null)).then((j) => j?.visibility || null).catch(() => null);
+  visCache.set(url, { v, at: Date.now() });
+  return v;
+}
 async function gitInfo(cwd, sessionId) {
   const root = await execOut("git", ["rev-parse", "--show-toplevel"], cwd);
   const github = await ghInfo(cwd);
@@ -755,6 +772,9 @@ async function gitInfo(cwd, sessionId) {
     // 每个远端的 url。拓扑区的仓库切换器切到哪个远端,地址行就得跟着换 —— 只给一条 remoteUrl 的话,
     // 切到 private 还挂着 origin 的地址,等于告诉用户这些提交推去了另一个仓库。
     remoteUrls: Object.fromEntries(urlByRemote),
+    // 远端名 → public/private/internal;非 GitHub 或查不到的不给
+    remoteVis: Object.fromEntries((await Promise.all([...urlByRemote].map(async ([n, u]) => [n, await repoVisibility(u, repo)])))
+      .filter(([, v]) => v)),
     remoteUrl: (urlRemote && urlByRemote.get(urlRemote)) || urlByRemote.get("origin") || [...urlByRemote.values()][0], github, runtime };
 }
 // 分支 Tab 的提交拓扑图数据:全部分支的提交(含 parents,供前端画分叉线)+ 各分支头(全长 sha,和 %H 对齐)。

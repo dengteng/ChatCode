@@ -2347,6 +2347,10 @@ svg.lucide { vertical-align: -0.15em; flex-shrink: 0; }
 .branches-subline-remote { margin-right: 6px; padding: 0 4px; border-radius: 3px; font-weight: 700;
   color: var(--text); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .branches-subline:disabled { cursor: default; }
+/* 地址下方的公开/私有标签:私有用琥珀色,和"公开"一眼分开 */
+.brz-vis { align-self: flex-start; margin-top: 4px; padding: 0 6px; border-radius: 999px; font-size: 10.5px; line-height: 17px;
+  color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }
+.brz-vis.private, .brz-vis.internal { color: #b5771f; background: color-mix(in srgb, #d08428 16%, transparent); }
 
 /* 分支页:本地 / 远程 两个分区(不再是两张卡片),中间夹一条同步连接器 */
 .sync-zone { padding: 8px 2px; }

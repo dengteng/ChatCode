@@ -156,7 +156,8 @@ export function BranchesTab({ session, onCommit, committing }: { session: Sessio
   const urlRemote = (repo && git.remotes.includes(repo) ? repo : "")
     || git.local.find((b) => b.name === focusName)?.upstream?.split("/")[0] || remoteName;
   const repoUrl = git.remoteUrls?.[urlRemote] || git.remoteUrl;
-  const repoWeb = webUrl(repoUrl);                // 远程仓库网页地址(ssh/git → https)
+  const repoWeb = webUrl(repoUrl);
+  const vis = git.remoteVis?.[urlRemote];                // 远程仓库网页地址(ssh/git → https)
   const graphRepo = git.remotes.length ? urlRemote : null;
   // 点分支标签:对比拾取中 → 选它当对端;否则开菜单
   const onChip = (ref: string, remote: boolean, e: React.MouseEvent) => {
@@ -336,10 +337,12 @@ export function BranchesTab({ session, onCommit, committing }: { session: Sessio
               onStem={setStemDx}
               // 地址行由外面给、在脊里渲染:它讲的是"上面选中的那个远端在哪",贴着 tab 才读得出这层关系。
               // 传节点而不是 4 个数据 prop —— 拼这行要 repoUrl/repoWeb/multiRemote/urlRemote,全塞进 BranchSpine 是给它塞它不管的事。
-              urlLine={repoUrl ? <div className="brz-url-row">
+              urlLine={repoUrl ? <><div className="brz-url-row">
                 <button className="branches-subline" title={repoWeb ? t("在浏览器打开远程仓库") : repoUrl} disabled={!repoWeb} {...btnPress(() => { if (repoWeb) openUrl(repoWeb); })}>
                   {multiRemote && <b className="branches-subline-remote">{urlRemote}</b>}{repoUrl}</button>
-              </div> : null} />
+              </div>
+                {vis && <span className={`brz-vis ${vis}`}>{vis === "public" ? t("公开") : vis === "private" ? t("私有") : t("内部")}</span>}
+              </> : null} />
           </section>
 
           {/* ③ 提交拓扑:本地 + 远程提交历史。琥珀点跟着上面选中的仓库 tab 走。
