@@ -462,9 +462,12 @@ async fn reveal_path(path: String, cwd: Option<String>) -> Result<(), String> {
 
 /// 进程还在不在。用 ps 而不是 `kill -0`:后者对**别人家的进程**返回 EPERM,
 /// 会被当成"已经没了",于是明明没停掉却报成功 —— 正是这次要修的那种谎。
+/// 僵尸(stat 以 Z 开头)算已死:KILL 生效了,只是父进程(agent 的 shell、nodemon 等)还没 wait 回收,
+/// 不占端口、不跑代码。原来只看 ps 有没有输出,僵尸照样有输出,报成「收了 KILL 仍在运行」。
 fn alive(pid: &str) -> bool {
-    Command::new("ps").args(["-p", pid, "-o", "pid="])
-        .output().map(|o| !o.stdout.trim_ascii().is_empty()).unwrap_or(false)
+    Command::new("ps").args(["-p", pid, "-o", "stat="]).output()
+        .map(|o| { let s = String::from_utf8_lossy(&o.stdout); let s = s.trim(); !s.is_empty() && !s.starts_with('Z') })
+        .unwrap_or(false)
 }
 
 /// TERM → 最多等 2 秒 → 还活着就 KILL。返回"到底停没停"。
@@ -479,8 +482,12 @@ fn stop_pid(pid: &str) -> Result<(), String> {
         if !alive(pid) { return Ok(()); }
     }
     let _ = Command::new("kill").arg("-9").arg(pid).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    if alive(pid) { Err(format!("PID {pid} 收了 KILL 仍在运行")) } else { Ok(()) }
+    // 大进程退出要释放内存/文件,200ms 不一定够;轮询到 1s
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if !alive(pid) { return Ok(()); }
+    }
+    Err(format!("PID {pid} 收了 KILL 仍在运行"))
 }
 
 /// 结束进程。数字 PID → TERM/KILL;非数字(docker 容器 id)→ docker stop。
