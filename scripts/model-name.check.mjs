@@ -145,7 +145,10 @@ assert.equal(modelProvider({ value: "kimi/k3", provider: "kimi" }), "kimi");
 // 规则本体在 sidecar/server.mjs,同样没法直接 import(整个文件一 import 就起服务),照抄一份再断言源码没漂移。
 const SIDECAR = readFileSync("sidecar/server.mjs", "utf8");
 assert.ok(SIDECAR.includes("function dedupeModels"), "server.mjs 的 dedupeModels 已漂移");
-assert.ok(SIDECAR.includes("dedupeModels([...merged"), "去重必须发生在广播前,否则菜单还是重复的");
+// 只认「广播 models 的那一行里调了 dedupeModels(」,不盯变量名:ee27584 把 merged 拆成 claudeRows + extraModels 后,
+// 死盯 "dedupeModels([...merged" 的老断言一直误报
+assert.ok(SIDECAR.split("\n").some((l) => l.includes('broadcast({ type: "models"') && l.includes("dedupeModels(")),
+  "去重必须发生在广播前,否则菜单还是重复的");
 // 别名行的精确 key 对不上手工表,必须按 baseModelId 再查一次,否则 default 行退回英文原名 → 去重后成裸 id
 assert.ok(SIDECAR.includes("manualBy.get(baseModelId(b))"),
   "server.mjs 丢了 baseModelId 兜底:菜单第一行会显示成 claude-opus-5[1m]");
@@ -220,13 +223,15 @@ const CLEAN = dedupeModels([...POLLUTED.slice(0, 1).filter(isClaudeModel), DUP[5
 assert.equal(CLEAN[0].displayName, "DeepSeek V4.1 Flash", "滤干净后留下的是 catalog 那条");
 assert.equal(modelInList(CLEAN, "deepseek/deepseek-flash")?.vision, true, "查得到,vision 才跟得上");
 
-// ---------- 模型菜单:当前模型复制一份钉最前 ----------
+// ---------- 模型菜单:每个模型只出现一次,打开时光标落在当前模型 ----------
+// fb56bbb 起不再把当前模型复制一份钉最前(「默认」「当前」改成挂在行上的标记),老断言还查副本写法,一直误报
 const COMPOSER = readFileSync("src/components/Composer.tsx", "utf8");
-assert.ok(COMPOSER.includes("const menuModels ="), "Composer 的 menuModels 已漂移");
-assert.ok(COMPOSER.includes("cur ? [cur, ...session.models] : session.models"),
-  "原列表必须原样保留在后面 —— 只在最前面加一份副本,不许挪动/删减原有条目");
+assert.ok(COMPOSER.includes("const menuModels = session.models;"),
+  "菜单行就是原列表:不复制、不挪动、不删减,每个模型只出现一次");
+assert.ok(COMPOSER.includes("menuModels.findIndex((m) => m === sessionModel(session))"),
+  "打开菜单时光标要落在当前模型上,否则长列表里第一眼找不到自己在用谁");
 assert.ok(COMPOSER.includes("{menuModels.map("), "菜单要渲染 menuModels,不是 session.models");
 assert.ok(COMPOSER.includes("modelMenu && menuModels.length > 0") && COMPOSER.includes("menuModels[palIdx % n].value"),
   "↑↓/⏎ 必须走同一份 menuModels,否则键盘选中项和眼睛看到的差一行");
 
-console.log("✅ model-name: default 解析 / 非 default 原样 / 自匹配排除 / 无解析兜底 / 菜单单行 / 模型条同名 / 别名家族兜底 / 重复入口去重 / 只收 Claude 行 / 当前模型钉顶 全部通过");
+console.log("✅ model-name: default 解析 / 非 default 原样 / 自匹配排除 / 无解析兜底 / 菜单单行 / 模型条同名 / 别名家族兜底 / 重复入口去重 / 只收 Claude 行 / 菜单不重复且光标落在当前模型 全部通过");
