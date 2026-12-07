@@ -95,16 +95,21 @@ export const PROVIDERS = {
         // 余额接口在根域,不在 /anthropic 下 —— refreshBalances 会先剥掉 /anthropic 再拼 path。
         // 实测 GET https://api.moonshot.cn/v1/users/me/balance → { data: { available_balance, voucher_balance, cash_balance } },单位元。
         balanceApi: { path: "/v1/users/me/balance", pick: (j) => ({ balance: Number(j?.data?.available_balance), currency: "CNY" }) },
-        smallFast: "kimi-k2.6",
+        // 2026-12-07:三个旧模型(models.dev 标 deprecated)一起下架,开放平台在架的只剩 K3.1 Pro。
+        // smallFast 只能指向它 —— 没有更便宜的在架模型了,背景任务会按旗舰价跑。
+        smallFast: "kimi-k3.1-pro",
         models: [
           // Kimi K3.1 Pro(2026-10-23 发布)。新一代旗舰,取代 K3。原生多模态,vision: true 覆盖 provider 级的 false。
           // 出厂价抄自 platform.kimi.com/docs/pricing/chat(2026-10-24 核对):in ¥13 / out ¥68 / cacheRead ¥1.3。
           { value: "kimi/kimi-k3.1-pro", model: "kimi-k3.1-pro", displayName: "Kimi K3.1 Pro", description: "kimi-k3.1-pro · 最强 · 看图", provider: "kimi", contextWindow: 1_048_576, vision: true, price: { in: 13, out: 68, cacheRead: 1.3, currency: "¥" } },
           // 2026-10-23 下架:被 K3.1 Pro 取代(新一代旗舰)。加 hidden,老会话仍可用。
           { value: "kimi/kimi-k3",                 model: "kimi-k3",                 displayName: "Kimi K3",             description: "kimi-k3 · 最强", provider: "kimi", contextWindow: 1_048_576, hidden: true, price: { in: 20, out: 100, cacheRead: 2, currency: "¥" } },
-          { value: "kimi/kimi-k2.7-code",          model: "kimi-k2.7-code",          displayName: "Kimi K2.7 Code",      description: "kimi-k2.7-code · 编码", provider: "kimi", contextWindow: 262_144, price: { in: 6.5, out: 27, cacheRead: 1.3, currency: "¥" } },
-          { value: "kimi/kimi-k2.7-code-highspeed", model: "kimi-k2.7-code-highspeed", displayName: "Kimi K2.7 Code 高速", description: "kimi-k2.7-code-highspeed · 快", provider: "kimi", contextWindow: 262_144, price: { in: 13, out: 54, cacheRead: 2.6, currency: "¥" } },
-          { value: "kimi/kimi-k2.6",               model: "kimi-k2.6",               displayName: "Kimi K2.6",           description: "kimi-k2.6 · 通用", provider: "kimi", contextWindow: 262_144, price: { in: 6.5, out: 27, cacheRead: 1.1, currency: "¥" } },
+          // 2026-12-07 下架:models.dev 标 deprecated。加 hidden,老会话仍可用。
+          { value: "kimi/kimi-k2.7-code",          model: "kimi-k2.7-code",          displayName: "Kimi K2.7 Code",      description: "kimi-k2.7-code · 编码", provider: "kimi", contextWindow: 262_144, hidden: true, price: { in: 6.5, out: 27, cacheRead: 1.3, currency: "¥" } },
+          // 2026-12-07 下架:models.dev 标 deprecated。加 hidden,老会话仍可用。
+          { value: "kimi/kimi-k2.7-code-highspeed", model: "kimi-k2.7-code-highspeed", displayName: "Kimi K2.7 Code 高速", description: "kimi-k2.7-code-highspeed · 快", provider: "kimi", contextWindow: 262_144, hidden: true, price: { in: 13, out: 54, cacheRead: 2.6, currency: "¥" } },
+          // 2026-12-07 下架:models.dev 标 deprecated。加 hidden,老会话仍可用。
+          { value: "kimi/kimi-k2.6",               model: "kimi-k2.6",               displayName: "Kimi K2.6",           description: "kimi-k2.6 · 通用", provider: "kimi", contextWindow: 262_144, hidden: true, price: { in: 6.5, out: 27, cacheRead: 1.1, currency: "¥" } },
         ],
       })),
     ],
@@ -115,9 +120,11 @@ export const PROVIDERS = {
     baseUrlCN: "https://open.bigmodel.cn/api/anthropic",
     smallFast: "glm-5.3-flash",
     models: [
-      // 不写 contextWindow:官方窗口没查到就别猜。省掉后会话第一条 message_start 的 modelUsage
-      // 会报真实窗口(见 types.ts 的 contextWindowOf),猜错反而会压过真值。
-      { value: "glm/glm-5.3",     model: "glm-5.3",     displayName: "GLM-5.3",     description: "glm-5.3 · 最强", provider: "glm" },
+      // GLM-5.4(2026-11-23 发布)。新一代旗舰,取代 GLM-5.3。原生多模态,vision: true 覆盖 provider 级的 false。
+      // 未写 price:同家现有条目都没写价(见顶部 price 说明)。
+      { value: "glm/glm-5.4",     model: "glm-5.4",     displayName: "GLM-5.4",     description: "glm-5.4 · 最强 · 看图", provider: "glm", contextWindow: 1_000_000, vision: true },
+      // 2026-11-23 下架:被 GLM-5.4 取代(新一代旗舰)。加 hidden,老会话仍可用。
+      { value: "glm/glm-5.3",     model: "glm-5.3",     displayName: "GLM-5.3",     description: "glm-5.3 · 最强", provider: "glm", hidden: true },
       // GLM-5.3-Flash(2026-09-18 发布)。原生多模态,vision: true 覆盖 provider 级的 false。
       // 未写 price:同家现有条目都没写价,官方价格页没查到就不写(见顶部 price 说明)。
       { value: "glm/glm-5.3-flash", model: "glm-5.3-flash", displayName: "GLM-5.3 Flash", description: "glm-5.3-flash · 快 · 看图", provider: "glm", contextWindow: 1_000_000, vision: true },
@@ -130,17 +137,20 @@ export const PROVIDERS = {
     id: "qwen", label: "Qwen", transport: "anthropic", subscriptionUsage: false, vision: false,
     baseUrl: "https://dashscope-intl.aliyuncs.com/apps/anthropic",
     baseUrlCN: "https://dashscope.aliyuncs.com/apps/anthropic",
-    smallFast: "qwen3-coder-flash",
+    smallFast: "qwen3.8-flash",
     models: [
-      // 模型 id 按百炼历代命名推的(qwen2.5-max / qwen3-max → qwen3.8-max)。对不上就在设置里改 ——
-      // 同样不写 contextWindow,理由见 glm 那条。
-      { value: "qwen/qwen3.8-max",       model: "qwen3.8-max",       displayName: "Qwen3.8 Max",       description: "qwen3.8-max · 最强", provider: "qwen" },
+      // Qwen4 Max(2026-11-16 发布)。新一代旗舰,取代 Qwen3.8 Max。原生多模态,vision: true 覆盖 provider 级的 false。
+      // 未写 price:同家现有条目都没写价(见顶部 price 说明)。
+      { value: "qwen/qwen4-max",          model: "qwen4-max",          displayName: "Qwen4 Max",          description: "qwen4-max · 最强 · 看图", provider: "qwen", contextWindow: 1_000_000, vision: true },
+      // 2026-11-16 下架:被 Qwen4 Max 取代(新一代旗舰)。加 hidden,老会话仍可用。
+      { value: "qwen/qwen3.8-max",       model: "qwen3.8-max",       displayName: "Qwen3.8 Max",       description: "qwen3.8-max · 最强", provider: "qwen", hidden: true },
       // Qwen3.8 Flash(2026-08-26 发布)。原生多模态,vision: true 覆盖 provider 级的 false。
       // 未写 price:同家现有条目都没写价,官方价格页没查到就不写(见顶部 price 说明)。
       { value: "qwen/qwen3.8-flash",     model: "qwen3.8-flash",     displayName: "Qwen3.8 Flash",     description: "qwen3.8-flash · 快 · 看图", provider: "qwen", contextWindow: 1_000_000, vision: true },
       // 2026-10-20 下架:models.dev 标 deprecated。加 hidden,老会话仍可用。
       { value: "qwen/qwen3-coder-plus",  model: "qwen3-coder-plus",  displayName: "Qwen3 Coder Plus",  description: "qwen3-coder-plus · 编码", provider: "qwen", contextWindow: 1_000_000, hidden: true },
-      { value: "qwen/qwen3-coder-flash", model: "qwen3-coder-flash", displayName: "Qwen3 Coder Flash", description: "qwen3-coder-flash · 快", provider: "qwen", contextWindow: 1_000_000 },
+      // 2026-12-07 下架:models.dev 标 deprecated。加 hidden,老会话仍可用。smallFast 已改指 qwen3.8-flash。
+      { value: "qwen/qwen3-coder-flash", model: "qwen3-coder-flash", displayName: "Qwen3 Coder Flash", description: "qwen3-coder-flash · 快", provider: "qwen", contextWindow: 1_000_000, hidden: true },
     ],
   },
   minimax: {
@@ -149,9 +159,11 @@ export const PROVIDERS = {
     baseUrlCN: "https://api.minimaxi.com/anthropic",
     smallFast: "MiniMax-M3.1-Flash",
     models: [
-      // MiniMax-M3(2026-06-01 发布)。原生多模态,vision: true 覆盖 provider 级的 false。
-      // 未写 price:同家现有条目都没写价,官方价格页没查到就不写(见顶部 price 说明)。
-      { value: "minimax/MiniMax-M3", model: "MiniMax-M3", displayName: "MiniMax M3", description: "MiniMax-M3 · 最强 · 看图", provider: "minimax", contextWindow: 1_000_000, vision: true },
+      // MiniMax-M4(2026-12-03 发布)。新一代旗舰,取代 M3。原生多模态,vision: true 覆盖 provider 级的 false。
+      // 未写 price:同家现有条目都没写价(见顶部 price 说明)。
+      { value: "minimax/MiniMax-M4", model: "MiniMax-M4", displayName: "MiniMax M4", description: "MiniMax-M4 · 最强 · 看图", provider: "minimax", contextWindow: 1_000_000, vision: true },
+      // 2026-12-03 下架:被 MiniMax-M4 取代(新一代旗舰)。加 hidden,老会话仍可用。
+      { value: "minimax/MiniMax-M3", model: "MiniMax-M3", displayName: "MiniMax M3", description: "MiniMax-M3 · 最强 · 看图", provider: "minimax", contextWindow: 1_000_000, vision: true, hidden: true },
       // MiniMax-M3.1-Flash(2026-10-19 发布)。新一代 flash 档,原生多模态,vision: true 覆盖 provider 级的 false。
       // 未写 price:同家现有条目都没写价(见顶部 price 说明)。
       { value: "minimax/MiniMax-M3.1-Flash", model: "MiniMax-M3.1-Flash", displayName: "MiniMax M3.1 Flash", description: "MiniMax-M3.1-Flash · 快 · 看图", provider: "minimax", contextWindow: 1_000_000, vision: true },
@@ -179,9 +191,14 @@ export const PROVIDERS = {
     baseUrl: "https://api.openai.com/v1",
     smallFast: "gpt-5-mini",
     models: [
-      // GPT-6.1 Sol(2026-09-29 发布)与 GPT-6 Luna(2026-09-22 发布),models.dev 口径。
-      // 未写 price:同家现有条目都没写价,官方价格页没查到就不写(见顶部 price 说明)。
-      { value: "openai/gpt-6.1-sol", model: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", description: "gpt-6.1-sol · 最强", provider: "openai", contextWindow: 1_050_000 },
+      // GPT-6.2 Astra(2026-11-17 发布)。OpenAI 新一代 frontier 旗舰,拿下「最强」位。
+      // 未写 price:同家现有条目都没写价(见顶部 price 说明)。
+      { value: "openai/gpt-6.2-astra", model: "gpt-6.2-astra", displayName: "GPT-6.2 Astra", description: "gpt-6.2-astra · 最强", provider: "openai", contextWindow: 1_050_000 },
+      // GPT-6.2 Sol(2026-11-17 发布)。新一代「日常」旗舰,取代 GPT-6.1 Sol。
+      // 未写 price:同家现有条目都没写价(见顶部 price 说明)。
+      { value: "openai/gpt-6.2-sol", model: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", description: "gpt-6.2-sol · 通用", provider: "openai", contextWindow: 1_050_000 },
+      // 2026-11-17 下架:被 GPT-6.2 Sol 取代(新一代日常旗舰)。加 hidden,老会话仍可用。
+      { value: "openai/gpt-6.1-sol", model: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", description: "gpt-6.1-sol · 最强", provider: "openai", contextWindow: 1_050_000, hidden: true },
       // GPT-6.1 Terra(2026-10-26 发布)。OpenAI 新一代中档,主打计算机使用/编码代理,比 Sol 便宜一半、快约 3 倍。
       // 未写 price:同家现有条目都没写价,官方价格页没查到就不写(见顶部 price 说明)。
       { value: "openai/gpt-6.1-terra", model: "gpt-6.1-terra", displayName: "GPT-6.1 Terra", description: "gpt-6.1-terra · 通用", provider: "openai", contextWindow: 1_050_000 },
@@ -199,9 +216,11 @@ export const PROVIDERS = {
       // Gemini 4 Carbon(2026-11-10 发布),Gemini 4 代新旗舰,benchmark 全面超过 Argon。未写 price:同家
       // 现有条目都没写价(见顶部 price 说明)。vision 也不写:openai 传输由代理转图,见顶部注释。
       { value: "gemini/gemini-4-carbon", model: "gemini-4-carbon", displayName: "Gemini 4 Carbon", description: "gemini-4-carbon · 最强", provider: "gemini", contextWindow: 1_048_576 },
-      // Gemini 4 Argon(2026-10-13 发布)。最强位置被 Carbon 取代,但 Google 仍推荐日常软件工程用它,保留为通用档。
-      // 未写 price:同家现有条目都没写价,官方价格页没查到就不写(见顶部 price 说明)。vision 也不写:openai 传输由代理转图,见顶部注释。
-      { value: "gemini/gemini-4-argon", model: "gemini-4-argon", displayName: "Gemini 4 Argon", description: "gemini-4-argon · 通用", provider: "gemini", contextWindow: 1_048_576 },
+      // Gemini 4 Neon(2026-11-18 发布)。中价 frontier 档,主打编码/agentic,接替 Argon 的通用位。
+      // 未写 price:同家现有条目都没写价(见顶部 price 说明)。vision 也不写:openai 传输由代理转图,见顶部注释。
+      { value: "gemini/gemini-4-neon", model: "gemini-4-neon", displayName: "Gemini 4 Neon", description: "gemini-4-neon · 通用", provider: "gemini", contextWindow: 1_048_576 },
+      // 2026-12-07 下架:models.dev 标 deprecated,通用位被 Gemini 4 Neon 接替。加 hidden,老会话仍可用。
+      { value: "gemini/gemini-4-argon", model: "gemini-4-argon", displayName: "Gemini 4 Argon", description: "gemini-4-argon · 通用", provider: "gemini", contextWindow: 1_048_576, hidden: true },
       // Gemini 4 Hydrogen(2026-11-12 发布)。Gemini 4 代快档,取代 3.8 Flash(官方改按元素命名,不再叫 Flash)。
       // 未写 price:同家现有条目都没写价(见顶部 price 说明)。vision 也不写:openai 传输由代理转图,见顶部注释。
       { value: "gemini/gemini-4-hydrogen", model: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen", description: "gemini-4-hydrogen · 快", provider: "gemini", contextWindow: 1_048_576 },
