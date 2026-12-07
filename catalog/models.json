@@ -141,7 +141,8 @@
           "out": 27,
           "cacheRead": 1.3,
           "currency": "¥"
-        }
+        },
+        "hidden": true
       },
       {
         "model": "kimi-k2.7-code-highspeed",
@@ -153,7 +154,8 @@
           "out": 54,
           "cacheRead": 2.6,
           "currency": "¥"
-        }
+        },
+        "hidden": true
       },
       {
         "model": "kimi-k2.6",
@@ -165,14 +167,23 @@
           "out": 27,
           "cacheRead": 1.1,
           "currency": "¥"
-        }
+        },
+        "hidden": true
       }
     ],
     "glm": [
       {
+        "model": "glm-5.4",
+        "displayName": "GLM-5.4",
+        "description": "glm-5.4 · 最强 · 看图",
+        "contextWindow": 1000000,
+        "vision": true
+      },
+      {
         "model": "glm-5.3",
         "displayName": "GLM-5.3",
-        "description": "glm-5.3 · 最强"
+        "description": "glm-5.3 · 最强",
+        "hidden": true
       },
       {
         "model": "glm-5.3-flash",
@@ -197,9 +208,17 @@
     ],
     "qwen": [
       {
+        "model": "qwen4-max",
+        "displayName": "Qwen4 Max",
+        "description": "qwen4-max · 最强 · 看图",
+        "contextWindow": 1000000,
+        "vision": true
+      },
+      {
         "model": "qwen3.8-max",
         "displayName": "Qwen3.8 Max",
-        "description": "qwen3.8-max · 最强"
+        "description": "qwen3.8-max · 最强",
+        "hidden": true
       },
       {
         "model": "qwen3.8-flash",
@@ -219,16 +238,25 @@
         "model": "qwen3-coder-flash",
         "displayName": "Qwen3 Coder Flash",
         "description": "qwen3-coder-flash · 快",
-        "contextWindow": 1000000
+        "contextWindow": 1000000,
+        "hidden": true
       }
     ],
     "minimax": [
+      {
+        "model": "MiniMax-M4",
+        "displayName": "MiniMax M4",
+        "description": "MiniMax-M4 · 最强 · 看图",
+        "contextWindow": 1000000,
+        "vision": true
+      },
       {
         "model": "MiniMax-M3",
         "displayName": "MiniMax M3",
         "description": "MiniMax-M3 · 最强 · 看图",
         "contextWindow": 1000000,
-        "vision": true
+        "vision": true,
+        "hidden": true
       },
       {
         "model": "MiniMax-M3.1-Flash",
@@ -280,10 +308,23 @@
     ],
     "openai": [
       {
+        "model": "gpt-6.2-astra",
+        "displayName": "GPT-6.2 Astra",
+        "description": "gpt-6.2-astra · 最强",
+        "contextWindow": 1050000
+      },
+      {
+        "model": "gpt-6.2-sol",
+        "displayName": "GPT-6.2 Sol",
+        "description": "gpt-6.2-sol · 通用",
+        "contextWindow": 1050000
+      },
+      {
         "model": "gpt-6.1-sol",
         "displayName": "GPT-6.1 Sol",
         "description": "gpt-6.1-sol · 最强",
-        "contextWindow": 1050000
+        "contextWindow": 1050000,
+        "hidden": true
       },
       {
         "model": "gpt-6.1-terra",
@@ -319,10 +360,17 @@
         "contextWindow": 1048576
       },
       {
+        "model": "gemini-4-neon",
+        "displayName": "Gemini 4 Neon",
+        "description": "gemini-4-neon · 通用",
+        "contextWindow": 1048576
+      },
+      {
         "model": "gemini-4-argon",
         "displayName": "Gemini 4 Argon",
         "description": "gemini-4-argon · 通用",
-        "contextWindow": 1048576
+        "contextWindow": 1048576,
+        "hidden": true
       },
       {
         "model": "gemini-4-hydrogen",
