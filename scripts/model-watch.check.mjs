@@ -31,6 +31,24 @@ const again = diff(ours, md, r.seen, "2026-10-05");
 assert.equal(again.added.deepseek, undefined, "报过一次就不再报");
 console.log("✓ model-watch diff");
 
+// 没处理的巡检 PR:没有就照常对比;有就跳过第三方,挂满 3 天报警(2026-11 PR #7 挂 24 天没人发现)
+{
+  const { pendingPr } = await import("./model-watch.mjs");
+  const now = new Date("2026-12-07T01:00:00Z");
+  const pr = (createdAt) => JSON.stringify({ number: 7, url: "https://github.com/x/y/pull/7", createdAt });
+  assert.equal(pendingPr("", now), null, "没有 PR(gh 输出空)→ 照常对比");
+  assert.equal(pendingPr(undefined, now), null);
+  const fresh = pendingPr(pr("2026-12-05T02:00:00Z"), now);
+  assert.equal(fresh.stale, false, "不满 3 天只跳过,不报警");
+  assert.match(fresh.note, /PR #7 还没处理\(1 天\)/);
+  const old = pendingPr(pr("2026-11-13T07:41:17Z"), now);
+  assert.equal(old.stale, true, "挂满 3 天报警");
+  assert.equal(old.days, 23);
+  assert.match(old.note, /⚠ 巡检 PR #7 已 23 天没处理.*pull\/7$/);
+  assert.equal(pendingPr(pr("2026-12-04T01:00:00Z"), now).stale, true, "正好 3 天算报警");
+  console.log("✓ model-watch 待处理 PR");
+}
+
 // Claude 一路:对比对象是后台 claude 组;库里没有 claude 组时不管
 {
   const { CLAUDE_SOURCE, claudeOurs, claudeRow } = await import("./model-watch.mjs");

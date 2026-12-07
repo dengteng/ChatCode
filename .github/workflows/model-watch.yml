@@ -40,18 +40,19 @@ jobs:
             -d '{"slug":"chatcode.model-watch","event":"start","name":"ChatCode 模型巡检","schedule":"0 1 * * *","tz":"UTC","graceMin":240}' \
             "$TT/api/cron/ping" || true
 
-      # 上一个 PR 还没处理,第三方就先不对比(脚本里判):免得把人还没看的改动覆盖掉。Claude 那路照跑
+      # 上一个 PR 还没处理,第三方就先不对比(脚本里判):免得把人还没看的改动覆盖掉。Claude 那路照跑。
+      # 挂满 3 天脚本给 stale=true,最后一步让任务失败,心跳报 fail、推手机,天天提醒直到处理
       - name: 有没有没处理的 PR
         id: open
         env:
           GH_TOKEN: ${{ github.token }}
-        run: echo "count=$(gh pr list --head "$BRANCH" --state open --json number -q length)" >> "$GITHUB_OUTPUT"
+        run: echo "pr=$(gh pr list --head "$BRANCH" --state open --json number,url,createdAt -q '.[0] // empty | tojson')" >> "$GITHUB_OUTPUT"
 
       # Claude 那路有变化会直接 POST 给 tt-center 写进后台 claude 组(TT_KEY 要带 model-catalog scope)
       - name: 对比 models.dev
         id: diff
         env:
-          OPEN_PRS: ${{ steps.open.outputs.count }}
+          OPEN_PR: ${{ steps.open.outputs.pr }}
         run: node scripts/model-watch.mjs model-watch-report.json "$RUNNER_TEMP/seen.json"
 
       # 模型走 DeepSeek 的 Anthropic 兼容端点。key 不存 GitHub,每次从 tt-center 现领
@@ -141,6 +142,13 @@ jobs:
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "模型巡检:更新已见模型表"
           git push -q origin main
+
+      # 放在记已见表之后:Claude 那路照常记账,只是让任务红、心跳报 fail。原因写在 detail 里(⚠ 巡检 PR #n 已 x 天没处理)
+      - name: PR 挂太久就报失败
+        if: steps.diff.outputs.stale == 'true'
+        run: |
+          echo "::error::模型巡检 PR 已挂满 3 天,第三方一直暂停对比。合并或关闭 bot/model-watch 的 PR 后恢复"
+          exit 1
 
       - name: 心跳 ok / fail
         if: always()

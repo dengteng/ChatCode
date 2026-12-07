@@ -120,6 +120,18 @@ export function diff(ours, md, seen, today, sources = SOURCES) {
   return { added, retired, seen: nextSeen };
 }
 
+/** 没处理的巡检 PR 挂了几天、要不要报警。raw = 工作流传来的 JSON({number, url, createdAt}),空 = 没有 */
+export const STALE_DAYS = 3;
+export function pendingPr(raw, now) {
+  if (!raw) return null;
+  const pr = JSON.parse(raw);
+  if (!pr?.number) return null;
+  const days = Math.floor((now - new Date(pr.createdAt)) / 86_400_000);
+  const stale = days >= STALE_DAYS;
+  const head = stale ? `⚠ 巡检 PR #${pr.number} 已 ${days} 天没处理` : `巡检 PR #${pr.number} 还没处理(${days} 天)`;
+  return { days, stale, note: `${head},第三方暂停对比,合并或关闭后自动补齐 ${pr.url}` };
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [reportFile, seenOut] = process.argv.slice(2);
   if (!reportFile || !seenOut) { console.error("用法: node scripts/model-watch.mjs <报告.json> <新的已见表.json>"); process.exit(2); }
@@ -132,9 +144,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const names = (o) => Object.entries(o).map(([id, l]) => `${id}: ${l.map((m) => m.id).join(", ")}`);
   const notes = [];
 
-  // 第三方:上个 PR 还没处理(OPEN_PRS > 0)就不对比,免得把人还没看的改动覆盖掉;已见表原样留着
+  // 第三方:上个 PR 还没处理就不对比,免得把人还没看的改动覆盖掉;已见表原样留着,合并或关闭后下一轮一次补齐。
+  // 挂满 STALE_DAYS 天要报警(stale → 心跳报 fail、推手机):2026-11-13 的 PR #7 挂了 24 天,
+  // 第三方一直跳过,心跳照报「正常」,MiniMax-M4 等 15 处变化全漏了
   let added = {}, retired = {}, next = { ...seen };
-  if (+(process.env.OPEN_PRS || 0) > 0) notes.push("上次的模型巡检 PR 还没处理,第三方本轮跳过对比");
+  const pend = pendingPr(process.env.OPEN_PR, new Date());
+  if (pend) notes.push(pend.note);
   else {
     const d = diff(oursOf(), md, seen, today);
     added = d.added; retired = d.retired; next = { ...seen, ...d.seen }; // d.seen 只有第三方几家,claude 那项在下面另算
@@ -169,5 +184,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // detail 给 tt-center 心跳看(网页、手机的定时任务明细都直接显示它):带上模型名,不用再翻 Actions 日志。
   // summary 仍只是计数,PR 标题用它,不让一长串名字撑爆标题。changed 只看第三方:Claude 已经写完,不走 PR
   const detail = [`新模型 ${n(added)} 个,该下架 ${n(retired)} 个`, ...names(added).map((s) => `+ ${s}`), ...names(retired).map((s) => `- ${s}`), ...notes].join("; ");
-  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `changed=${n(added) + n(retired) > 0}\nsummary=新模型 ${n(added)} 个,该下架 ${n(retired)} 个\ndetail=${detail}\n`);
+  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `changed=${n(added) + n(retired) > 0}\nstale=${!!pend?.stale}\nsummary=新模型 ${n(added)} 个,该下架 ${n(retired)} 个\ndetail=${detail}\n`);
 }
