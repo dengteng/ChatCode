@@ -44,7 +44,11 @@ function blocks(parent: Node): string[] {
 
 function block(el: HTMLElement): string {
   switch (el.tagName) {
-    case "PRE": return (el.textContent ?? "").replace(/\n+$/, "");
+    case "PRE": { // 代码块的复制按钮就在 <pre> 里,取文字前剥掉
+      const c = el.cloneNode(true) as HTMLElement;
+      c.querySelectorAll("button").forEach((b) => b.remove());
+      return (c.textContent ?? "").replace(/\n+$/, "");
+    }
     case "HR": return "---";
     case "TABLE": return [...(el as HTMLTableElement).rows].map((r) => [...r.cells].map((c) => (c.textContent ?? "").replace(/\s+/g, " ").trim()).join("\t")).join("\n");
     case "UL": case "OL": return list(el);

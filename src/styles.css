@@ -649,6 +649,10 @@ kbd { font: 10px Menlo, monospace; color: var(--muted); }
 .code-block-wrap > .code-block { margin: 0; }
 .code-copy { position: absolute; top: 4px; right: 4px; z-index: 1; display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; font-size: 11px; line-height: 1.4; color: var(--muted); background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid var(--border); border-radius: 5px; cursor: pointer; opacity: 0; transition: opacity .12s ease, color .12s ease; }
 .code-block-wrap:hover .code-copy { opacity: 1; }
+/* 代码块 / 表格 / 引用块的复制按钮一律 float 占位、不浮在字上:浮在字上会挡住从行尾起手的拖选。
+   平时透明但位置一直留着,悬停显形时内容不跳;按钮文字不可选,拖选不会带上「复制」二字。 */
+.md .code-copy { position: static; float: right; user-select: none; -webkit-user-select: none; }
+.code-block > .code-copy { margin: 0 -4px 0 8px; }
 .code-copy:hover { color: var(--text); border-color: var(--accent); }
 /* padding 归零不是为了紧凑,是为了选中能连上:WebKit 的 ::selection 只铺**内容盒**,不铺 padding。
    原来左右各 4px、上下各 1px 的 padding 永远露出 code 自己的底色,每个内联 code 两侧都是一道缺口 ——
@@ -664,11 +668,14 @@ kbd { font: 10px Menlo, monospace; color: var(--muted); }
 .md a { color: var(--accent); }
 .md blockquote { border-left: 2px solid var(--border); margin: 4px 0; padding-left: 10px; color: var(--muted); }
 .md table { border-collapse: collapse; margin: 6px 0; display: block; overflow-x: auto; max-width: 100%; }
-/* 表格外层:只做定位锚,不吃滚动 —— 横向滚表格时右上角的复制按钮才不会跟着跑掉(复用 .code-copy 观感) */
-.md-table-wrap { position: relative; }
+/* 表格外层:按钮挂在这层不滚动的壳上,横向滚表格时按钮不跟着跑(复用 .code-copy 观感) */
+/* 表格自己是 BFC(overflow-x),整张表让到按钮左边,按钮在表格右上角外侧 */
+.md-table-wrap { display: flow-root; }
+.md-table-wrap > .code-copy { margin: 6px 0 0 8px; }
 .md-table-wrap:hover .code-copy { opacity: 1; }
-/* 引用块外层:复制按钮的定位锚 */
-.md-quote-wrap { position: relative; }
+/* 引用块:首行文字绕开按钮;flow-root 收住 float */
+.md-quote-wrap { display: flow-root; }
+.md-quote-wrap > .code-copy { margin: 6px 0 0 8px; }
 .md-quote-wrap:hover > .code-copy { opacity: 1; }
 /* min-width:自动布局按「最小内容宽」分配,中文的最小内容宽是 1 个字,短列会被长列挤成一字一行。
    兜底 4 个字宽,超宽了外层 overflow-x 横滚 */
