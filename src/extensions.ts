@@ -13,6 +13,7 @@ export interface Exts {
   plugins: Ext[]; skills: string[]; mcp: string[];
   skillDesc: Record<string, string>; skillPath: Record<string, string>;
   skillOn: Record<string, boolean>; // 停用的 skill(SKILL.md 改名成 .off)也列出来,只是标灰
+  skillSynced: Record<string, true>; // claude.ai 同步下发的 skill(列表里挂 claude.ai 标,不给停用/删除)
   skillProject: Record<string, string>; // 项目级 skill(<cwd>/.claude/skills)→ 项目目录名;用户级/插件的没有这项
   mcpDesc: Record<string, string>; mcpUrl: Record<string, string>;
   // 没这项 = 本地没有配置文件(claude.ai 云端连接器,或配置已被删掉的残影)。
@@ -84,7 +85,21 @@ export async function loadExtensions(cwd: string | string[]): Promise<Exts> {
     plugins.push({ name, desc: manifest.description || "", path: hasReadme ? readmePath : undefined, marketplace, on });
     skills.push(...await skillsIn(`${installPath}/skills`, `${name}:`));
   }
-  skills.push(...await skillsIn(`${home}/.claude/skills`));      // 用户级
+  // claude.ai 同步下发的:不在 installed_plugins.json 里,得单独扫。下次同步会覆盖本地改名,
+  // 所以只取说明、不给路径(列表里按"管不了"处理,没有停用/删除键)。
+  //   插件:plugins/synced/<桶>/<插件名>[~g2]/skills/*  →  插件名:skill
+  //   技能:skills/synced/<桶>/*                         →  anthropic-skills:skill
+  const synced: Ext[] = [];
+  for (const b of await subDirs(`${home}/.claude/plugins/synced`)) {
+    for (const p of await subDirs(`${home}/.claude/plugins/synced/${b}`)) {
+      synced.push(...await skillsIn(`${home}/.claude/plugins/synced/${b}/${p}/skills`, `${p.replace(/~g\d+$/, "")}:`));
+    }
+  }
+  for (const b of await subDirs(`${home}/.claude/skills/synced`)) {
+    synced.push(...await skillsIn(`${home}/.claude/skills/synced/${b}`, "anthropic-skills:"));
+  }
+  // 用户级;synced 是上面那批的同步目录,不是一个 skill
+  skills.push(...(await skillsIn(`${home}/.claude/skills`)).filter((s) => s.name !== "synced"));
   const skillProject: Record<string, string> = {};
   for (const c of cwds) {                                        // 项目级:记下来自哪个项目,列表里打标签
     const proj = c.replace(/\/+$/, "").split("/").pop() || c;
@@ -112,6 +127,12 @@ export async function loadExtensions(cwd: string | string[]): Promise<Exts> {
     if (s.desc) skillDescMap[s.name] = s.desc;
     if (s.path) { skillPathMap[s.name] = s.path; skillOnMap[s.name] = s.on !== false; }
   }
+  const skillSynced: Record<string, true> = {};
+  for (const s of synced) {
+    if (skillPathMap[s.name]) continue; // 同名的本地 skill 优先,那行照常可管理
+    skillSynced[s.name] = true;
+    if (s.desc && !skillDescMap[s.name]) skillDescMap[s.name] = s.desc;
+  }
   const mcpDescMap: Record<string, string> = {};
   const mcpUrlMap: Record<string, string> = {};
   const mcpMeta: Exts["mcpMeta"] = {};
@@ -127,7 +148,7 @@ export async function loadExtensions(cwd: string | string[]): Promise<Exts> {
   // 顺手刷新 # 菜单那份缓存:设置页装完新 skill 不用重启就有说明
   const onNames = skillNames.filter((n) => skillOnMap[n] !== false);
   for (const c of cwds) descCache.set(c, Promise.resolve({ desc: skillDescMap, on: onNames }));
-  return { plugins, skills: skillNames, mcp: Object.keys(mcpMeta), skillDesc: skillDescMap, skillPath: skillPathMap, skillOn: skillOnMap, skillProject, mcpDesc: mcpDescMap, mcpUrl: mcpUrlMap, mcpMeta };
+  return { plugins, skills: skillNames, mcp: Object.keys(mcpMeta), skillDesc: skillDescMap, skillPath: skillPathMap, skillOn: skillOnMap, skillSynced, skillProject, mcpDesc: mcpDescMap, mcpUrl: mcpUrlMap, mcpMeta };
 }
 
 // ---- 备注 ----

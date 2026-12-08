@@ -787,7 +787,7 @@ function AboutTab() {
 
 // mkt:插件所属市场。同名插件可以来自不同市场(如 superpowers@superpowers 与 superpowers@superpowers-dev),
 // 只按 name 找就会把开关点到另一个同名插件上("已经是停用的"报错)。行的身份、React key 都得带上它。
-type ExtRow = { name: string; desc: string; status?: string; path?: string; url?: string; on?: boolean; project?: string; mkt?: string };
+type ExtRow = { name: string; desc: string; status?: string; path?: string; url?: string; on?: boolean; project?: string; mkt?: string; synced?: boolean };
 
 // 项目名标签最多 10 个字符,超长省略号截断(完整名放 title 里)
 const shortProject = (s: string) => (s.length > 10 ? s.slice(0, 10) + "…" : s);
@@ -841,7 +841,10 @@ function ExtGroup({ items, empty, onToggle, onDelete, naTag, naHint }: {
                 {it.project && <span className="ext-tag proj" title={t("项目级 skill,来自 {{project}}", { project: it.project })}>{shortProject(it.project)}</span>}
                 {/* 市场名:同名插件靠它区分(superpowers@superpowers vs superpowers@superpowers-dev) */}
                 {it.mkt && <span className="ext-tag na" title={t("来自市场 {{mkt}}", { mkt: it.mkt })}>{it.mkt}</span>}
-                {it.on === undefined && naTag && <span className="ext-tag na" title={naHint ? t(naHint) : undefined}>{t(naTag)}</span>}
+                {/* claude.ai 同步下发的 skill 也没按钮,但不是内置,单独挂 claude.ai 标 */}
+                {it.on === undefined && it.synced
+                  ? <span className="ext-tag na" title={t("claude.ai 同步下发的技能,请到 claude.ai 里管理;本地停用会被下次同步覆盖")}>claude.ai</span>
+                  : it.on === undefined && naTag && <span className="ext-tag na" title={naHint ? t(naHint) : undefined}>{t(naTag)}</span>}
               </span>
               {editing === it.name ? (
                 <input className="ext-note-input" autoFocus value={draft} placeholder={t("添加备注…")}
@@ -1222,7 +1225,7 @@ function ExtensionsTab() {
               <SkillInstaller onInstalled={reloadExts} />
               <ExtGroup empty={exts ? "未安装 Skills" : "读取中…"}
                 naTag="内置" naHint="Claude Code 内置的技能,本地没有 SKILL.md 文件,所以不能停用或删除"
-                items={skillNames.map((n) => ({ name: n, desc: exts?.skillDesc[n] || "", path: exts?.skillPath[n], on: exts?.skillOn[n], project: exts?.skillProject[n] }))}
+                items={skillNames.map((n) => ({ name: n, desc: exts?.skillDesc[n] || "", path: exts?.skillPath[n], on: exts?.skillOn[n], project: exts?.skillProject[n], synced: !!exts?.skillSynced[n] }))}
                 onToggle={async (it) => { await setSkillOn(it.path!, !it.on); await after(it.on ? t("已停用 {{name}}", { name: it.name }) : t("已启用 {{name}}", { name: it.name })); }}
                 onDelete={async (it) => {
                   await removeSkill(it.path!);

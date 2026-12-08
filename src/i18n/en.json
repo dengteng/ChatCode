@@ -939,5 +939,6 @@
   " · 另有 {{n}} 个常驻服务": " · plus {{n}} long-running service(s)",
   "常驻服务运行中": "Long-running service up",
   "，不影响继续对话": ", you can keep chatting",
-  "常驻服务": "Service"
+  "常驻服务": "Service",
+  "claude.ai 同步下发的技能,请到 claude.ai 里管理;本地停用会被下次同步覆盖": "Skill synced from claude.ai; manage it on claude.ai. Disabling it locally would be overwritten by the next sync"
 }
