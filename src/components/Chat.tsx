@@ -577,7 +577,7 @@ function CodeBlock({ children }: { children?: ReactNode }) {
     // 外层 wrap 只管悬停显形。按钮在 <pre> 里会跟着横向滚走,换来的是不挡字;放外层 float 会让整个代码块窄一截
     <div className="code-block-wrap">
       {/* mousedown(而非 click):窗口未聚焦时首次 click 不派发,要点两次;stopPropagation 防止点复制把详情抽屉一起点开 */}
-      {/* 按钮放进 <pre> 里当第一个子元素、float 到右上角:代码首行绕开它,不再盖住字挡拖选(首行太长放不下就整行让到按钮下面) */}
+      {/* 按钮放进 <pre> 里当第一个子元素、float 到右上角:代码首行绕开它,不再盖住字挡拖选(首行比整块还宽时照样从按钮底下穿过,按钮靠 z-index 压在字上) */}
       <pre ref={ref} className="code-block">
         <button className="code-copy" title={t("复制")} onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); copy(); }}>
           {copied ? <><Check size={12} /> {t("已复制")}</> : <><Copy size={12} /> {t("复制")}</>}

@@ -651,7 +651,9 @@ kbd { font: 10px Menlo, monospace; color: var(--muted); }
 .code-block-wrap:hover .code-copy { opacity: 1; }
 /* 代码块 / 表格 / 引用块的复制按钮一律 float 占位、不浮在字上:浮在字上会挡住从行尾起手的拖选。
    平时透明但位置一直留着,悬停显形时内容不跳;按钮文字不可选,拖选不会带上「复制」二字。 */
-.md .code-copy { position: static; float: right; user-select: none; -webkit-user-select: none; }
+/* position: relative + z-index:首行比整个代码块还宽时,浏览器不会把它挤到按钮下面(挤了也放不下),
+   文字照样从按钮底下穿过;行内文字绘制层级高于 float,按钮会被字盖住。提层让按钮压在字上 */
+.md .code-copy { position: relative; inset: auto; float: right; user-select: none; -webkit-user-select: none; }
 .code-block > .code-copy { margin: 0 -4px 0 8px; }
 .code-copy:hover { color: var(--text); border-color: var(--accent); }
 /* padding 归零不是为了紧凑,是为了选中能连上:WebKit 的 ::selection 只铺**内容盒**,不铺 padding。
