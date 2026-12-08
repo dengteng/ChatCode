@@ -1297,6 +1297,7 @@ const EN_DICT = {
   "没有可用的 agent 进程": "No agent process available",
   "生成失败": "Generation failed",
   "会话未启动,发一条消息后再看": "Session not started; send a message first",
+  "非 Claude 模型跑不了 auto 模式的安全检查,已切到「逐条审批」": "Non-Claude models can't run auto mode's safety check; switched to \"Ask each time\"",
 };
 function tr(s, params) {
   let out = LANG === "en" && EN_DICT[s] ? EN_DICT[s] : s;
@@ -2290,6 +2291,7 @@ function spawnAgent(ws, sess, { id, resume }) {
   // env 会整体替换 process.env(SDK 不自动合并),必须自己摊平。model 传去掉前缀的真实 id。
   const provEnv = envForModel(savedModel, loadSettings());
   const collab = collabOpts(savedModel, loadSettings());
+  const thirdParty = !!provEnv.ANTHROPIC_BASE_URL;
   const debugFile = cliDebugFile(id);
   const fork = !!resume && aiToolsStale(idxEntry); // 见 aiToolsStale
   debugNote(debugFile, `起进程 resume=${resume || "-"}${fork ? " fork(连接器工具有更新)" : ""} cwd=${sess.agentCwd}`);
@@ -2308,7 +2310,9 @@ function spawnAgent(ws, sess, { id, resume }) {
       ...(collab.settings ? { settings: collab.settings } : {}),
       // 权限模式跟模型同理:进 options 才能"启动即生效"。启动后补 setPermissionMode 会在 CLI
       // 就绪前被静默吞掉 —— 重开会话就悄悄退回逐条审批,用户以为档位还在。
-      ...(idxEntry?.permMode && idxEntry.permMode !== "default" ? { permissionMode: idxEntry.permMode } : {}),
+      // "default" 也要显式传:不传时 CLI 按 ~/.claude/settings.json 的 defaultMode 起(如 auto),盖掉用户在 ChatCode 选的档位。
+      // 第三方模型不给 auto(见 init 处 thirdPartyAuto)。
+      ...(idxEntry?.permMode ? { permissionMode: thirdParty && idxEntry.permMode === "auto" ? "default" : idxEntry.permMode } : {}),
       // effort 同理进 options 启动即生效('max' 也只能这么传或走 applyFlagSettings,不进设置文件)
       ...(effortProvider(savedModel) && effortFor(sess) ? { effort: effortFor(sess) } : {}),
       stderr: (m) => { stderrBuf += m; if (stderrBuf.length > 8192) stderrBuf = stderrBuf.slice(-8192); },
@@ -2363,6 +2367,14 @@ function spawnAgent(ws, sess, { id, resume }) {
           if (entry && (resume || sess.hadUserTurn || !entry.sdkSessionId)) { entry.sdkSessionId = msg.session_id; entry.cwd = sess.agentCwd; saveIndex(idx); }
           // CLI 报的权限模式才是真的(我们传进去的它可能拒了/改了),按它对齐并广播,别让界面显示一个假档位。
           // 每次 init 都广播(不只在变化时):这是"CLI 真的以这个模式起来了"的唯一凭据。
+          // auto 模式每条命令先调 Claude 做安全检查,第三方端点上跑不起来 → 工具全被拦。降成逐条审批并告知。
+          if (thirdParty && msg.permissionMode === "auto") {
+            msg = { ...msg, permissionMode: "default" };
+            q.setPermissionMode("default").catch(() => {});
+            const idx2 = loadIndex(), e2 = idx2.find((e) => e.id === id);
+            if (e2) { e2.permMode = "default"; saveIndex(idx2); }
+            broadcast({ type: "system_note", sessionId: id, text: tr("非 Claude 模型跑不了 auto 模式的安全检查,已切到「逐条审批」") });
+          }
           if (msg.permissionMode) {
             const planFlip = (sess.permMode === "plan") !== (msg.permissionMode === "plan");
             sess.permMode = msg.permissionMode;
@@ -3187,9 +3199,11 @@ wss.on("connection", (ws) => {
           ...(m.model && m.model !== "default" ? { model: m.model } : {}), // 首页选的模型:spawnAgent 启动即按此(savedModel)
           ...(["low", "medium", "high", "xhigh", "max"].includes(m.effort) ? { effort: m.effort } : {}), // 设置里的默认 effort
           ...(isCasual ? { casual: true } : {}),
+          permMode: "default", autoApprove: true, // 新会话默认「全部放行」(不分模型)
         });
         saveIndex(idx);
         startSession(ws, { id, cwd, resume: m.resume });
+        broadcast({ type: "auto_approve", sessionId: id, on: true });
         send(ws, { type: "session_created", sessionId: id, cwd, title, resume: m.resume ?? null, inheritFrom: m.inheritFrom ?? null, casual: isCasual || undefined });
         break;
       }
