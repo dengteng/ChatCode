@@ -289,3 +289,19 @@ export async function removeMcp(name: string, scope: McpScope, on: boolean, cwd?
   const stash = await readMcpStash();
   if (stash[name]) { delete stash[name]; await writeMcpStash(stash); }
 }
+
+// 「近30天使用N次」:sidecar 回的是每轮用到的键(s:<skill> / m:<MCP 服务段> / a:<subagent_type>,见 sidecar/extusage.mjs),
+// 这里按列表行的名字数轮数。插件 = 它名下的 skill、agent、MCP 任一用到就算这一轮用了一次,不重复记。
+// MCP 服务段是 Claude Code 把服务名里 [A-Za-z0-9_-] 以外的字符换成 _ 得来的(claude.ai Gmail → claude_ai_Gmail)。
+const mcpSeg = (n: string) => n.replace(/[^a-zA-Z0-9_-]/g, "_");
+export function usageCounter(turns: string[][]) {
+  const count = (hit: (k: string) => boolean) => turns.reduce((n, t) => n + (t.some(hit) ? 1 : 0), 0);
+  return {
+    skill: (n: string) => count((k) => k === `s:${n}`),
+    mcp: (n: string) => { const key = `m:${mcpSeg(n)}`; return count((k) => k === key); },
+    plugin: (p: string) => {
+      const s = `s:${p}:`, a = `a:${p}:`, m = `m:plugin_${mcpSeg(p)}_`;
+      return count((k) => k.startsWith(s) || k.startsWith(a) || k.startsWith(m));
+    },
+  };
+}

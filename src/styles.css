@@ -1209,6 +1209,7 @@ kbd { font: 10px Menlo, monospace; color: var(--muted); }
 .ext-nameline { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ext-tag { flex-shrink: 0; max-width: 96px; padding: 1px 7px; border-radius: 9999px; font-size: 9.5px; line-height: 14px; letter-spacing: .03em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ext-tag.proj { color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.ext-uses { flex-shrink: 0; margin-left: 2px; font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ext-tag.na { color: var(--muted); background: color-mix(in srgb, var(--muted) 15%, transparent); }
 .ext-main .ext-name { flex: 0 1 auto; min-width: 0; }
 .ext-note { font-size: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

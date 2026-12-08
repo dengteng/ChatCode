@@ -16,6 +16,7 @@ import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
+import { extUsage } from "./extusage.mjs";
 
 // Finder / Tauri 拉起的进程通常没有用户 zsh 的 Homebrew PATH。补齐常见目录，
 // 让 sidecar、! 终端命令以及 Claude Code 子进程看到相同的 gh / brew 等可执行文件。
@@ -3022,6 +3023,11 @@ wss.on("connection", (ws) => {
       }
       case "search_messages": {
         send(ws, { type: "search_results", results: findMessages(m.query, m.sessionId, m.kind) });
+        break;
+      }
+      case "ext_usage": { // 设置页 Skills / 插件 / MCP 的「近30天使用N次」:扫 Claude Code 转录,回每轮用到的键(见 extusage.mjs)
+        extUsage().then((turns) => send(ws, { type: "ext_usage", rid: m.rid, turns }),
+          (e) => send(ws, { type: "ext_usage", rid: m.rid, error: String(e?.message || e) }));
         break;
       }
       case "fav_exists": {

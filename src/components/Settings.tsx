@@ -10,7 +10,7 @@ import { rawHtml, useMdImages } from "../lib/mdhtml";
 import { useStore, useApi, DOCK_BOUNCE_KEY, dockBounceOn, SOUND_KEY, soundOn, playDing } from "../store";
 import { toast } from "./Toast";
 import { THEMES, EFFORT_LEVELS, modelName, modelProvider, providerBrand, homeModelRow, isDefaultRow, type EffortLevel, type ResumeMode, type SshHost, type ThemeId, type CustomArt } from "../types";
-import { loadExtensions, loadMarketplace, marketplaceNames, installPlugin, uninstallPlugin, enablePlugin, disablePlugin, addMarketplace, removeMarketplace, installSkillGit, setSkillOn, removeSkill, setMcpOn, removeMcp, loadExtNotes, saveExtNote, SEED_MARKETPLACES, type Exts, type MarketPlugin } from "../extensions";
+import { loadExtensions, loadMarketplace, marketplaceNames, installPlugin, uninstallPlugin, enablePlugin, disablePlugin, addMarketplace, removeMarketplace, installSkillGit, setSkillOn, removeSkill, setMcpOn, removeMcp, loadExtNotes, usageCounter, saveExtNote, SEED_MARKETPLACES, type Exts, type MarketPlugin } from "../extensions";
 import { EXT_NOTE_ZH } from "../extNotesZh";
 import { openEditorWindow } from "../popout";
 import { MEMORY_ROOT_KEY, VAULT_MEMORY_DIR, getMemoryRoot, applyMemoryRoot, detectObsidianVaults } from "../memory";
@@ -787,7 +787,7 @@ function AboutTab() {
 
 // mkt:插件所属市场。同名插件可以来自不同市场(如 superpowers@superpowers 与 superpowers@superpowers-dev),
 // 只按 name 找就会把开关点到另一个同名插件上("已经是停用的"报错)。行的身份、React key 都得带上它。
-type ExtRow = { name: string; desc: string; status?: string; path?: string; url?: string; on?: boolean; project?: string; mkt?: string; synced?: boolean };
+type ExtRow = { name: string; desc: string; status?: string; path?: string; url?: string; on?: boolean; project?: string; mkt?: string; synced?: boolean; uses?: number };
 
 // 项目名标签最多 10 个字符,超长省略号截断(完整名放 title 里)
 const shortProject = (s: string) => (s.length > 10 ? s.slice(0, 10) + "…" : s);
@@ -845,6 +845,7 @@ function ExtGroup({ items, empty, onToggle, onDelete, naTag, naHint }: {
                 {it.on === undefined && it.synced
                   ? <span className="ext-tag na" title={t("claude.ai 同步下发的技能,请到 claude.ai 里管理;本地停用会被下次同步覆盖")}>claude.ai</span>
                   : it.on === undefined && naTag && <span className="ext-tag na" title={naHint ? t(naHint) : undefined}>{t(naTag)}</span>}
+                {it.uses !== undefined && <span className="ext-uses">{t("近30天使用{{count}}次", { count: it.uses })}</span>}
               </span>
               {editing === it.name ? (
                 <input className="ext-note-input" autoFocus value={draft} placeholder={t("添加备注…")}
@@ -1169,6 +1170,10 @@ function ExtensionsTab() {
   const cwdKey = cwds.join("|");
   const [exts, setExts] = useState<Exts | null>(null);
   const [gone, setGone] = useState<string[]>(loadGoneSkills);
+  // 近30天用量:sidecar 扫转录,首次要几秒;没回来之前不显示次数(而不是先显示 0)
+  const { extUsage } = useApi();
+  const [usage, setUsage] = useState<ReturnType<typeof usageCounter> | null>(null);
+  useEffect(() => { let live = true; extUsage().then((turns) => { if (live && turns) setUsage(usageCounter(turns)); }); return () => { live = false; }; }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const reloadExts = async () => {
     const ex = await loadExtensions(cwds).catch(() => null);
     if (!ex) return;
@@ -1225,7 +1230,7 @@ function ExtensionsTab() {
               <SkillInstaller onInstalled={reloadExts} />
               <ExtGroup empty={exts ? "未安装 Skills" : "读取中…"}
                 naTag="内置" naHint="Claude Code 内置的技能,本地没有 SKILL.md 文件,所以不能停用或删除"
-                items={skillNames.map((n) => ({ name: n, desc: exts?.skillDesc[n] || "", path: exts?.skillPath[n], on: exts?.skillOn[n], project: exts?.skillProject[n], synced: !!exts?.skillSynced[n] }))}
+                items={skillNames.map((n) => ({ name: n, desc: exts?.skillDesc[n] || "", path: exts?.skillPath[n], on: exts?.skillOn[n], project: exts?.skillProject[n], synced: !!exts?.skillSynced[n], uses: usage?.skill(n) }))}
                 onToggle={async (it) => { await setSkillOn(it.path!, !it.on); await after(it.on ? t("已停用 {{name}}", { name: it.name }) : t("已启用 {{name}}", { name: it.name })); }}
                 onDelete={async (it) => {
                   await removeSkill(it.path!);
@@ -1235,7 +1240,7 @@ function ExtensionsTab() {
                 }} />
             </>}
             {sub === "plugins" && <ExtGroup empty={exts ? "未安装插件" : "读取中…"}
-              items={(exts?.plugins ?? []).map((p) => ({ name: p.name, desc: p.desc, path: p.path, on: p.on, mkt: p.marketplace }))}
+              items={(exts?.plugins ?? []).map((p) => ({ name: p.name, desc: p.desc, path: p.path, on: p.on, mkt: p.marketplace, uses: usage?.plugin(p.name) }))}
               onToggle={async (it) => {
                 await (it.on ? disablePlugin : enablePlugin)(it.name, it.mkt || "");
                 await after(it.on ? t("已停用 {{name}}", { name: it.name }) : t("已启用 {{name}}", { name: it.name }));
@@ -1246,7 +1251,7 @@ function ExtensionsTab() {
               }} />}
             {sub === "mcp" && <ExtGroup empty={exts ? "未配置 MCP" : "读取中…"}
               naTag="claude.ai" naHint="claude.ai 下发的远程连接器,本地没有配置文件,请到 claude.ai 里管理"
-              items={mcpNames.map((n) => ({ name: n, status: loadedMcp.find((s) => s.name === n)?.status, url: exts?.mcpUrl[n], on: exts?.mcpMeta[n]?.on, desc: exts?.mcpDesc[n] || (isCloudMcp(n) ? t("claude.ai 远程连接器") : "") }))}
+              items={mcpNames.map((n) => ({ name: n, status: loadedMcp.find((s) => s.name === n)?.status, url: exts?.mcpUrl[n], on: exts?.mcpMeta[n]?.on, desc: exts?.mcpDesc[n] || (isCloudMcp(n) ? t("claude.ai 远程连接器") : ""), uses: usage?.mcp(n) }))}
               onToggle={async (it) => {
                 const m = exts?.mcpMeta[it.name]; if (!m) return;
                 await setMcpOn(it.name, m.scope, m.config, !it.on, m.cwd);
