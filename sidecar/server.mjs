@@ -65,7 +65,7 @@ function notifyCfg() {
     topic: process.env.DT_NOTIFY_TOPIC || s.notifyTopic || "chatcode",
   };
 }
-// urgent=true:手机锁屏时点亮屏幕整屏弹出(全屏通知),只给「需要审批」这种等人拍板的用
+// urgent=true:手机锁屏时点亮屏幕整屏弹出(全屏通知),「需要审批」和「任务完成」都用
 async function pushOverlay(title, body, urgent = false) {
   const { url, key, topic } = notifyCfg();
   if (!url || !key) return; // 未配置:静默 no-op
@@ -2425,7 +2425,7 @@ function spawnAgent(ws, sess, { id, resume }) {
           }
           if (sess.userInterrupted) msg = { ...msg, aborted: true };
           else if (sess.quietTurn) msg = { ...msg, quiet: true }; // 自动压缩收尾:不推,前端也认这个标记不响
-          else { const title = loadIndex().find((e) => e.id === id)?.title || tr("会话"); pushOverlay(tr("任务完成"), tr("{{title}} 已完成", { title })); } // 用户主动中断不推
+          else { const title = loadIndex().find((e) => e.id === id)?.title || tr("会话"); pushOverlay(tr("任务完成"), tr("{{title}} 已完成", { title }), true); } // 用户主动中断不推
           clearTimeout(sess.interruptWatch); // interrupt() 已经把 result 逼出来了,不用再走强制重启看门狗
           // 每轮改动卡片:挂在 result 上一起落盘、一起广播。必须在 drainMsgQueue 之前算完:
           // 排队的下一条一送出去就会拍新的轮首快照。累计的是「这条用户消息起」的改动,后台任务续跑轮的 result 也一样。
