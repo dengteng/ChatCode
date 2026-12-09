@@ -500,6 +500,7 @@ function BranchSpine({ local, remote, remoteSha, remotes, pushSpecs, current, fo
   const canPull = (l: RepoLane) => isCur && !!b && !!l.isUpstream && behind > 0;
   const anyPull = lanes.some(canPull);
   const showPull = anyPull && !pullFlow && !pushFlow && !pushing;
+  const upIdx = lanes.findIndex((l) => l.isUpstream);
 
   const total = lanes.length * TAB_W + Math.max(0, lanes.length - 1) * TAB_GAP;
   const rowW = total + SIDE_W + TAB_GAP;                  // 整排宽 = tab 组 + 右侧「新建」槽
@@ -508,6 +509,8 @@ function BranchSpine({ local, remote, remoteSha, remotes, pushSpecs, current, fo
   // ponytail: 每次渲染量一遍(值没变就不 setState),不上 ResizeObserver —— 抽屉宽变了会重渲染,够用。
   const cx = dx.focus;
   const tabX = (i: number) => i * (TAB_W + TAB_GAP) + TAB_W / 2;  // 第 i 个 tab 的中心 x(整排左对齐,左边不再留配重槽)
+  // 只有一条远端且正对聚焦 chip 时,主干就是那条线,pull 留在主干上;其余情况挂到上游分叉上
+  const pullOnLane = showPull && upIdx >= 0 && !(lanes.length === 1 && Math.abs(tabX(0) - cx) < 1);
   const beam = isCur ? (pushFlow ? "out" : pullFlow ? "in" : undefined) : undefined;
   // 光束跑哪几条:点主干药丸=这次推的全部远端,点某条 ↑=只那条。在终端手敲 git push 时 beamTo 为空,
   // 退回"所有还能推的" —— 光束是进度指示,宁可多画一条也不能一条不画。
@@ -611,7 +614,7 @@ function BranchSpine({ local, remote, remoteSha, remotes, pushSpecs, current, fo
           {/* 主干上的 push 药丸:一次推到全部还有东西可推的远端。推送进行中撤掉 —— 按钮压在线上会截断光束。
               只有"全部 lane 都还能推"时才挂在主干上:推完其中一个远端后主干那颗还留着,读起来像"还要全推一次",
               可它实际只推剩下那条 —— 那种时候按钮该待在剩下那条分叉线上。 */}
-          {b && (showPull || (showPush && pushLanes.length === lanes.length)) && (
+          {b && ((showPull && !pullOnLane) || (showPush && pushLanes.length === lanes.length)) && (
             // 单远端且正对聚焦 chip 时,主干 + 下落段是一条直线,药丸放整条线中点;
             // 只放主干中点(17px)会挤在线的最上头、贴着 pull 箭头。有分叉时只能待在主干上,往下让开箭头。
             <div className="brz-ops" style={{ left: cx, top: lanes.length === 1 && Math.abs(tabX(0) - cx) < 1
@@ -627,7 +630,7 @@ function BranchSpine({ local, remote, remoteSha, remotes, pushSpecs, current, fo
               )}
               {/* 只有上游那条能 pull,所以不像 push 那样按 lane 各挂一个。不设 beamTo:
                   光束那边 in 方向本来就只认上游 lane。 */}
-              {showPull && (
+              {showPull && !pullOnLane && (
                 <button className="brz-push pull"
                   title={t("从 {{r}} 拉取 {{n}} 个新提交（git pull）", { r: b.upstream, n: behind })}
                   {...btnPress(() => onRun("git pull"))}>
@@ -638,7 +641,25 @@ function BranchSpine({ local, remote, remoteSha, remotes, pushSpecs, current, fo
           )}
           {/* 分叉线上各挂一个 ↑:只推这一条。多远端时一直画 —— 主干那颗"全推"只在全都能推时才在,
               它一撤,这排就是唯一入口,位置也正好指出剩的是哪条。单远端时不画:和主干药丸重复。 */}
-          {showPush && b && lanes.length > 1 && lanes.map((l, i) => canPush(l) && (
+          {/* pull 挂在上游那条分叉线上:挂主干时它正对聚焦 chip 正下方的那个远端,读成「从那儿拉」,
+              可 git pull 只从上游拉(上游常常是左边另一条)。这条 lane 也能推时 ↓ 并进同一组,不叠在一起。 */}
+          {pullOnLane && b && (
+            <div className="brz-ops" style={{ left: tabX(upIdx), top: FORK_Y + DROP_H / 2 }}>
+              <button className="brz-push pull"
+                title={t("从 {{r}} 拉取 {{n}} 个新提交（git pull）", { r: b.upstream, n: behind })}
+                {...btnPress(() => onRun("git pull"))}>
+                <span>pull</span>
+              </button>
+              {showPush && lanes.length > 1 && canPush(lanes[upIdx]) && (
+                <button className="brz-push-one"
+                  title={t("只推到 {{r}}:{{cmd}}", { r: lanes[upIdx].ref || lanes[upIdx].remote, cmd: pushCmdFor(lanes[upIdx]) })}
+                  {...btnPress(() => { setBeamTo([lanes[upIdx].remote]); onPush(pushCmdFor(lanes[upIdx])); })}>
+                  <ArrowDown size={11} />
+                </button>
+              )}
+            </div>
+          )}
+          {showPush && b && lanes.length > 1 && lanes.map((l, i) => canPush(l) && !(pullOnLane && i === upIdx) && (
             <button key={l.remote} className="brz-push-one" style={{ left: tabX(i), top: FORK_Y + DROP_H / 2 }}
               title={t("只推到 {{r}}:{{cmd}}", { r: l.ref || l.remote, cmd: pushCmdFor(l) })}
               {...btnPress(() => { setBeamTo([l.remote]); onPush(pushCmdFor(l)); })}>

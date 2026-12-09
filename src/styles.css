@@ -2259,6 +2259,9 @@ svg.lucide { vertical-align: -0.15em; flex-shrink: 0; }
   border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border)); }
 .brz-push-one:hover { color: #fff; background: var(--accent); border-color: var(--accent); }
 .brz-push-one:active:not(:disabled) { transform: translate(-50%, -50%) scale(0.94); }
+/* 和 pull 并排进 .brz-ops 时随 flex 排,不再自己绝对定位 */
+.brz-ops .brz-push-one { position: static; transform: none; }
+.brz-ops .brz-push-one:active:not(:disabled) { transform: scale(0.94); }
 /* 忙碌态按钮:文字留在 DOM 里(只是隐形)撑住原宽度,菊花绝对居中盖上去 —— 宽度/位置/底色全程不变。
    position:relative 必须有,否则 .btn-busy 会去找更外层的定位祖先,菊花飞到按钮外(顶栏 push 就这么秃过)。 */
 /* :disabled 也要写:全局 button:disabled{opacity:.5} 的特异性(0-1-1)比裸 .is-busy(0-1-0)高,
