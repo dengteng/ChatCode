@@ -1476,6 +1476,16 @@ kbd { font: 10px Menlo, monospace; color: var(--muted); }
 .bg-wait-l2 { min-width: 0; padding-left: 13px; font: 10.5px/1.45 Menlo, monospace; opacity: .72;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bgt-chevron { margin-left: auto; flex: none; opacity: .7; }
+/* 整体进度(lib/bgprogress.ts 认出 a/b 或 % 时才有):细条 + 百分比/计数/预计剩余。数字等宽,同 .bg-wait-l2 */
+.bgt-prog { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 13px; }
+.bgt-item > .bgt-prog { padding-left: 0; margin-bottom: 6px; }
+.bgt-prog-track { flex: 0 1 220px; min-width: 60px; height: 4px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.bgt-prog-fill { display: block; height: 100%; border-radius: 2px; background: var(--accent); transition: width .4s ease; }
+.bgt-prog-text { flex: none; font: 10.5px/1.45 Menlo, monospace; white-space: nowrap; }
+/* 没总数:一小段来回走,表示在动但不知道还剩多少 */
+.bgt-prog-fill.indet { width: 30%; animation: bgt-indet 1.6s ease-in-out infinite alternate; }
+@keyframes bgt-indet { from { transform: translateX(0); } to { transform: translateX(233%); } }
+.bgt-summary { margin-bottom: 6px; font-size: 12px; opacity: .85; }
 /* 计时每秒变,比例字体下数字宽度不一,整句会左右抖 —— 只把时长切成等宽 */
 .bgt-dur { font: 11px/1 Menlo, monospace; }
 .bg-wait-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); animation: bg-wait-pulse 1.6s ease-in-out infinite; }

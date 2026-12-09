@@ -1,6 +1,7 @@
 import { createContext, Fragment, useContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, isValidElement, type ComponentProps, type ReactNode } from "react";
 import { GitFork, GitBranch, ChevronRight, ChevronDown, Folder, Server, Puzzle, Plug, ArrowDown, Wrench, Check, Copy, X, CircleHelp, Lock, Image as ImageIcon, MessageSquare, Ban, Pin, Pencil, TriangleAlert, Loader2, Brain, RotateCcw, CornerDownRight, Paperclip, MessageCircleQuestion, Reply, Star } from "lucide-react";
 import { splitQuote, stripQuote, type Quote } from "../lib/quote";
+import { progressOf, fmtPct, fmtRate, stripOsc, unmark, type Progress } from "../lib/bgprogress";
 import { addFavorite, removeFavorite, favId, useFavoriteIds, type Favorite } from "../lib/favorites";
 import { createPortal } from "react-dom";
 import Markdown from "react-markdown";
@@ -779,8 +780,10 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
   const liveTasks = useMemo(() => {
     if (!showBg) return NO_BG;
     const svc = new Set(session.bgServices ?? []);
-    return liveBgTasks(session.timeline, session.bgTasks ?? [], t).map((k) => (svc.has(k.id) ? { ...k, service: true } : k));
-  }, [showBg, session.timeline, session.bgTasks, session.bgServices, t]);
+    const sum = session.bgSummary ?? {};
+    return liveBgTasks(session.timeline, session.bgTasks ?? [], t).map((k) =>
+      svc.has(k.id) || sum[k.id] ? { ...k, ...(svc.has(k.id) ? { service: true } : {}), ...(sum[k.id] ? { summary: sum[k.id] } : {}) } : k);
+  }, [showBg, session.timeline, session.bgTasks, session.bgServices, session.bgSummary, t]);
   // 登录失效条的「重发」:只挂在最后一轮。走 ref 转一手,传给 memo 卡片的是永远不变的同一个函数 ——
   // 直接传现造的箭头函数,最后那张卡每次渲染都会被顶掉重渲。
   const claudeCredAt = state.auth?.claude?.credAt ?? 0;
@@ -1775,6 +1778,39 @@ function dockerStat(out: string): DockerStat | null {
 }
 const fmtBytes = (n: number) => n >= 1e9 ? `${(n / 1e9).toFixed(1)}GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}MB` : `${Math.round(n / 1e3)}kB`;
 
+// 速度与预计剩余。速度只看最近 60 秒:前面的准备阶段、中途变快变慢都不该一直拖着平均数。
+// 样本每秒最多记一个;进度倒退或总数变了(换阶段、重跑)就从头量。
+// 保守起见,跨度不到 10 秒不给速度,进度不到 5% 不给预计剩余 —— 早期样本太少,估出来的数乱跳。
+const RATE_WINDOW = 60_000;
+function useRate(p: Progress | null): { rate: number | null; eta: number | null } {
+  const buf = useRef<{ total: number | null; s: { done: number; ms: number }[] }>({ total: null, s: [] });
+  if (!p) { buf.current = { total: null, s: [] }; return { rate: null, eta: null }; }
+  const ms = Date.now();
+  let { s } = buf.current;
+  if (buf.current.total !== p.total || (s.length && p.done < s[s.length - 1].done)) buf.current = { total: p.total, s: (s = []) };
+  if (!s.length || ms - s[s.length - 1].ms >= 1000) s.push({ done: p.done, ms });
+  while (s.length > 2 && ms - s[1].ms >= RATE_WINDOW) s.shift(); // s[0] 留「刚好早于窗口」的那个,跨度才够 60 秒
+  const span = ms - s[0].ms;
+  const rate = span >= 10_000 && p.done > s[0].done ? (p.done - s[0].done) / span : null; // 一分钟没动 → 不给速度,也就不给预计剩余
+  const eta = rate && p.total != null && (p.pct ?? 0) >= 5 ? (p.total - p.done) / rate : null;
+  return { rate, eta };
+}
+// 预计剩余只给到分钟:速度在抖,秒级数字每 2 秒乱跳一次,反而看着不准
+const fmtEta = (ms: number) => { const m = Math.round(ms / 60000); return m < 1 ? "<1min" : m < 60 ? `${m}min` : `${Math.floor(m / 60)}h${m % 60}min`; };
+function BgProgress({ p }: { p: Progress }) {
+  const { t } = useTranslation();
+  const { rate, eta } = useRate(p);
+  // 没总数:条子换成来回走的不定进度,文字给计数 + 速度
+  if (p.pct == null) return <span className="bgt-prog">
+    <span className="bgt-prog-track"><span className="bgt-prog-fill indet" /></span>
+    <span className="bgt-prog-text">{t("已完成 {{n}}", { n: p.done })}{rate ? ` · ${fmtRate(rate)}` : ""}</span>
+  </span>;
+  return <span className="bgt-prog">
+    <span className="bgt-prog-track"><span className="bgt-prog-fill" style={{ width: `${p.pct}%` }} /></span>
+    <span className="bgt-prog-text">{fmtPct(p.pct)}{p.total !== 100 || !Number.isInteger(p.done) ? ` · ${p.done}/${p.total}` : ""}{eta != null ? t(" · 预计还要 {{d}}", { d: fmtEta(eta) }) : ""}</span>
+  </span>;
+}
+
 // 弹窗里的一条后台任务。shell 任务的输出文件边跑边追加,2s 拉一次当进度看;
 // 子 agent 的产物不落在这个路径下(只能拿到 agentId),只展示它领到的任务描述。
 function BgTaskItem({ task }: { task: BgTask }) {
@@ -1782,13 +1818,16 @@ function BgTaskItem({ task }: { task: BgTask }) {
   const out = useTailFile(task.out);
   const preRef = useRef<HTMLPreElement>(null);
   useEffect(() => { const el = preRef.current; if (el) el.scrollTop = el.scrollHeight; }, [out]); // 贴着最新一行,和终端一样
-  const lines = out ? out.replace(/\s+$/, "").split("\n") : [];
+  const lines = useMemo(() => (out ? stripOsc(out).replace(/\s+$/, "").split("\n") : []), [out]); // OSC 在终端里不可见,原样贴出来是乱码
+  const prog = useMemo(() => progressOf(out), [out]);
   return <div className="bgt-item">
     <div className="bgt-item-head">
       <span className={`bgt-badge ${task.service ? "svc" : task.kind}`}>{task.service ? t("常驻服务") : task.kind === "shell" ? t("命令") : task.kind === "workflow" ? t("工作流") : t("子 agent")}</span>
       <b title={task.title}>{task.title}</b>
       {task.out && <span className="muted">{t("{{n}} 行输出", { n: lines.length })}</span>}
     </div>
+    {prog && <BgProgress p={prog} />}
+    {task.summary && <div className="bgt-summary">{task.summary}</div>}
     {task.body && <pre className="bgt-cmd">{task.body}</pre>}
     {task.out && <pre className="bgt-out" ref={preRef}>{lines.slice(-200).join("\n") || t("（还没有输出）")}</pre>}
   </div>;
@@ -1814,6 +1853,8 @@ function BgTasksBar({ tasks }: { tasks: BgTask[] }) {
   const lead = tasks.find((k) => k.out);
   const out = useTailFile(lead?.out);
   const stat = useMemo(() => (out ? dockerStat(out) : null), [out]);
+  // 不是 docker 时认通用进度(635/1000、[3/12]、45%),见 lib/bgprogress.ts
+  const prog = useMemo(() => (stat ? null : progressOf(out)), [stat, out]);
   // 速度靠两次轮询之间的字节差。docker 不给总大小,所以只有速率没有百分比。
   const prev = useRef<{ b: number; ms: number } | null>(null);
   const [speed, setSpeed] = useState(0);
@@ -1833,9 +1874,11 @@ function BgTasksBar({ tasks }: { tasks: BgTask[] }) {
       return parts.join(" · ");
     }
     // 不是 docker 就退回最后一行非空输出:不用写解析器,任何命令都有效
-    const last = out?.replace(/\s+$/, "").split("\n").filter((l) => l.trim()).pop();
-    return last ? last.slice(-120) : "";
-  }, [stat, speed, out, t]);
+    const last = out && unmark(stripOsc(out).replace(/\s+$/, "").split("\n").filter((l) => l.trim()).pop() ?? "");
+    if (last) return last.slice(-120);
+    // 没有输出文件的(子 agent、后台 MCP 调用):SDK task_progress 的一句话进度,见 store.tsx bgSummary
+    return tasks.find((k) => k.summary)?.summary ?? "";
+  }, [stat, speed, out, tasks, t]);
   return <>
     <button className="bubble-bg-wait" {...btnPress(() => { setOpen(true); setActive(0); })} title={t("查看后台任务内容与实时输出")}>
       <span className="bg-wait-l1">
@@ -1844,6 +1887,7 @@ function BgTasksBar({ tasks }: { tasks: BgTask[] }) {
           : <><i className="bg-wait-dot svc" />{t("常驻服务运行中")}{svcN > 1 ? t(" · {{n}} 个", { n: svcN }) : ""}{t(" · 已跑 ")}<span className="bgt-dur">{fmtDurationSec(now - since)}</span>{t("，不影响继续对话")}</>}
         <ChevronRight size={13} className="bgt-chevron" />
       </span>
+      {prog && <BgProgress p={prog} />}
       {summary && <span className="bg-wait-l2" title={summary}>{summary}</span>}
     </button>
     {open && cur && createPortal(

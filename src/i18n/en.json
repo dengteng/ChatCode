@@ -941,5 +941,7 @@
   "常驻服务": "Service",
   "claude.ai 同步下发的技能,请到 claude.ai 里管理;本地停用会被下次同步覆盖": "Skill synced from claude.ai; manage it on claude.ai. Disabling it locally would be overwritten by the next sync",
   "近30天使用{{count}}次_one": "Used {{count}} time in the last 30 days",
-  "近30天使用{{count}}次_other": "Used {{count}} times in the last 30 days"
+  "近30天使用{{count}}次_other": "Used {{count}} times in the last 30 days",
+  " · 预计还要 {{d}}": " · ~{{d}} left",
+  "已完成 {{n}}": "{{n}} done"
 }

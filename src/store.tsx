@@ -560,7 +560,19 @@ function handleSdkMessage(dispatch: (a: Action) => void, id: string, msg: any, l
     const tasks = Array.isArray(msg.tasks) ? msg.tasks.map((t: any) => String(t.task_id)) : [];
     // 已认出是常驻服务的不挂闩锁:否则电平一变(比如另起了个服务),空闲会话又被锁 20 秒
     const svc = stateRef?.current.sessions[id]?.bgServices ?? [];
-    dispatch({ type: "patch", id, patch: { bgTasks: tasks, ...(tasks.some((x: string) => !svc.includes(x)) ? { bgWait: true } : {}) } });
+    // 一句话进度跟着电平剪:结束了的任务不留
+    const prevSum = stateRef?.current.sessions[id]?.bgSummary;
+    const bgSummary = prevSum && Object.fromEntries(Object.entries(prevSum).filter(([k]) => tasks.includes(k)));
+    dispatch({ type: "patch", id, patch: { bgTasks: tasks, ...(prevSum ? { bgSummary } : {}), ...(tasks.some((x: string) => !svc.includes(x)) ? { bgWait: true } : {}) } });
+    return;
+  }
+  // 后台任务的一句话进度:子 agent 由 sidecar 开的 agentProgressSummaries 每 ~30 秒总结一次;
+  // 转去后台的 MCP 调用带服务端自己的进度消息。没有输出文件可读的任务,后台任务栏就靠这句。
+  // 不落盘(sidecar KEEP_SYSTEM 不收 task_*),回放也用不上。
+  if (msg.type === "system" && msg.subtype === "task_progress") {
+    if (!live || !msg.summary || !msg.task_id) return;
+    const prevSum = stateRef?.current.sessions[id]?.bgSummary ?? {};
+    dispatch({ type: "patch", id, patch: { bgSummary: { ...prevSum, [String(msg.task_id)]: String(msg.summary) } } });
     return;
   }
   // API 退避重发:SDK 每次撞上可重试错误(529 过载、超时…)都会先发这条,再等 retry_delay_ms 重发。

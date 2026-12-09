@@ -11,6 +11,9 @@ import "@fontsource-variable/inter"; // Inter 可变字体,离线打包(shadcn �
 import "./i18n"; // 先初始化多语言,再挂 React 组件
 import "./tailwind.css"; // Tailwind 层在前,styles.css 在后,手写样式冲突时仍占上风
 import "./styles.css";
+import { installActivationDragFix } from "./lib/activationDrag";
+
+installActivationDragFix();
 
 // 全局中文输入法回车防误发:选候选词 / 上屏用的那个回车绝不能被当成"提交"。
 // window capture 阶段先于 React(挂在 #root 上)的事件,拦下后所有输入框统一生效,

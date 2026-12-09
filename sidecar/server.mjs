@@ -282,6 +282,14 @@ const RECHECK_INSTRUCTION =
   "定时回查：<YYYY-MM-DD HH:MM> | <到点后要你做的事>\n" +
   "时间写本机时间,留几分钟余量;<到点后要你做的事>写成到点原样发回给你、你能直接执行的祈使句,不超过 30 字。" +
   "到点后这句会作为用户消息自动发给你。等待不足 10 分钟时照常等,不输出这行。";
+// 后台任务的整体进度:前端(src/lib/bgprogress.ts)认 `##PROGRESS` 标记行画进度条、算速度和预计剩余。
+// agent 写的批处理脚本常只打「papers so far 65」这种没有分母的行,用户只能看到在动、看不出跑到哪了。
+// 用专门的行首标记而不是 `[a/b]`:普通输出里的 3/4、日期、路径不会被误认,标记行也不限出现在最后几行。
+const PROGRESS_INSTRUCTION =
+  "【后台进度约定】写会跑超过 1 分钟的批处理脚本或后台命令时,每处理完一项单独打印一行进度标记," +
+  "格式为 `##PROGRESS 已完成/总数 说明`,例如 `##PROGRESS 635/1000 华为云 huaweicloud: papers 65`。" +
+  "总数能先算出来就先算再开跑;实在算不出时写 `##PROGRESS 已完成 说明`(不带总数)。" +
+  "分多个阶段的,每个阶段各自从 1 数起。标记行要立即刷出(Python 用 print(..., flush=True))。";
 // 闲聊会话:工作目录是我们后台建的临时空目录(~/.ChatCode/casual/<id>),对用户没有意义。
 // 让 agent 别把这个路径暴露/评论出来(不说"当前工作目录 … 不是 git 仓库"之类),就当普通对话。
 const CASUAL_INSTRUCTION =
@@ -2286,7 +2294,7 @@ function spawnAgent(ws, sess, { id, resume }) {
   }
   const savedModel = idxEntry?.model;
   // 闲聊会话额外追加"别暴露临时工作目录"的约定
-  const sysAppend = [COMMIT_SUMMARY_INSTRUCTION, NEXT_STEPS_INSTRUCTION, RECHECK_INSTRUCTION, sshInstruction(), ...(idxEntry?.casual ? [CASUAL_INSTRUCTION] : [])].join("\n\n");
+  const sysAppend = [COMMIT_SUMMARY_INSTRUCTION, NEXT_STEPS_INSTRUCTION, RECHECK_INSTRUCTION, PROGRESS_INSTRUCTION, sshInstruction(), ...(idxEntry?.casual ? [CASUAL_INSTRUCTION] : [])].join("\n\n");
   // 非 Claude provider(如 DeepSeek):注入 ANTHROPIC_BASE_URL/AUTH_TOKEN/MODEL,复用 Claude Code CLI 走它的兼容 API。
   // env 会整体替换 process.env(SDK 不自动合并),必须自己摊平。model 传去掉前缀的真实 id。
   const provEnv = envForModel(savedModel, loadSettings());
@@ -2300,6 +2308,9 @@ function spawnAgent(ws, sess, { id, resume }) {
     options: {
       cwd: sess.agentCwd,
       includePartialMessages: true, // 流式:发 stream_event 增量
+      // 子 agent 每 ~30 秒 fork 一次对话生成一句话进度(复用它的模型和提示缓存),走 task_progress.summary。
+      // 子 agent 没有输出文件,后台任务栏原先只能干等;有了这句才看得出它在干什么。见 store.tsx bgSummary
+      agentProgressSummaries: true,
       // 保留 Claude Code 默认系统提示,仅追加「每轮留一句小结」的约定,供 commit 汇总用(不额外多跑一次 LLM)
       systemPrompt: { type: "preset", preset: "claude_code", append: sysAppend },
       ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}), // 打包版必须显式给

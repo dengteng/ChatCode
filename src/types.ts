@@ -180,6 +180,7 @@ export interface Session {
   peerQueue?: { pid: string; text: string; at?: number; srv?: boolean }[]; // 别的端(手机 / 另一台电脑)排在这个会话上的待发,只读显示
   bgTasks?: string[];        // SDK background_tasks_changed 电平(REPLACE):当前在跑的后台任务 id 集,空=无
   bgServices?: string[];     // bgTasks 里在监听端口的常驻服务(sidecar lsof 探测)。它们不会自己结束,不算忙
+  bgSummary?: Record<string, string>; // task_id -> SDK task_progress 的一句话进度(子 agent 的 AI 摘要 / 后台 MCP 调用的状态),只存实时的
   bgWait?: boolean;          // 上一轮有后台任务,轮次还没完全了结(还在等后台任务及它的续跑)→ 禁止待发队列出队
   compactRetried?: boolean;  // /compact 被并进别人的轮次、已自动重发过一次 —— 防重发死循环,压缩真做成了就清
   apiRetry?: ApiRetry | null; // SDK 正在退避重发本轮请求(529/超时…);请求真的通了就清空
