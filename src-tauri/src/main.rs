@@ -564,6 +564,31 @@ fn run_claude(args: Vec<String>, cwd: Option<String>) -> Result<(i32, String, St
     ))
 }
 
+/// 复制消息时给剪贴板补一份 HTML(public.html),纯文本沿用 WebKit 原生复制写进去的那份。
+/// 起因:WKWebView 原生复制只写纯文本,粘到网页邮箱 / 飞书等富文本框里加粗、编号列表全丢;
+/// 页面里 clipboardData.setData("text/html") 在 WKWebView 也落不到系统剪贴板(实测只剩纯文本)。
+#[tauri::command]
+fn copy_html(html: String, text: String) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use objc2_foundation::NSString;
+        let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+        let plain_t = NSString::from_str("public.utf8-plain-text");
+        let html_t = NSString::from_str("public.html");
+        // 原生复制的纯文本带列表编号「1. 」,比页面 getSelection().toString() 好,优先留它
+        let native: *mut NSString = msg_send![pb, stringForType: &*plain_t];
+        let plain = if native.is_null() { NSString::from_str(&text) } else { NSString::from_str(&(*native).to_string()) };
+        let _: isize = msg_send![pb, clearContents];
+        let h = NSString::from_str(&html);
+        let _: bool = msg_send![pb, setString: &*h, forType: &*html_t];
+        let _: bool = msg_send![pb, setString: &*plain, forType: &*plain_t];
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (html, text);
+}
+
 /// 原生标题栏跟随 app 内主题。窗口级 setTheme 在 macOS 上不改 NSApp 外观(标题栏仍跟系统),必须 app 级设置。
 #[tauri::command]
 fn set_app_theme(app: tauri::AppHandle, theme: String) {
@@ -971,7 +996,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
-        .invoke_handler(tauri::generate_handler![open_url, open_path, reveal_path, resolve_path_cmd, kill_pid, kill_port, spawn_proc, run_claude, choose_directory, set_app_theme, list_dir, walk_project, read_file, read_file_b64, write_file, read_dir_meta, probe_ports, bounce_dock, check_deps, start_sidecar, probe_registry, install_claude, install_skill_git, remove_path, rename_path, sidecar_token, set_quit_guard])
+        .invoke_handler(tauri::generate_handler![open_url, open_path, reveal_path, resolve_path_cmd, kill_pid, kill_port, spawn_proc, run_claude, choose_directory, set_app_theme, list_dir, walk_project, read_file, read_file_b64, write_file, read_dir_meta, probe_ports, bounce_dock, check_deps, start_sidecar, probe_registry, install_claude, install_skill_git, remove_path, rename_path, sidecar_token, set_quit_guard, copy_html])
         .manage(Sidecar(Mutex::new(None)))
         .manage(QuitGuard(Mutex::new(None)))
         // 浮窗(大图 / 代码编辑器)关闭:先 hide,隔一小会儿再销毁。

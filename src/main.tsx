@@ -1,6 +1,7 @@
 import "./lsKeys"; // 必须是第一条:后面任何模块 import 时读到的都得是新键名
 import React from "react";
 import ReactDOM from "react-dom/client";
+import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
 import { StoreProvider } from "./store";
 import { DepGate } from "./components/DepGate";
@@ -27,6 +28,40 @@ window.addEventListener("keydown", (e) => {
     e.stopPropagation(); e.preventDefault(); // compositionend 抢在 keydown 之前的那个落单回车,直接吞掉
   }
 }, true);
+
+// 复制消息时保留格式:WKWebView 原生复制只写纯文本,粘进邮件 / 文档里加粗、编号列表全丢。
+// 选区不在输入框里、且带格式时,等原生复制写完纯文本,再让 Rust 补一份 HTML(copy_html)。
+const RICH = "strong,b,em,i,u,a,ol,ul,li,blockquote,pre,code,table,h1,h2,h3,h4,h5,h6";
+window.addEventListener("copy", () => {
+  if ((document.activeElement as HTMLElement | null)?.closest?.("input, textarea, [contenteditable='true']")) return;
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+  const html = selectionHtml(sel.getRangeAt(0));
+  if (!html) return;
+  const text = sel.toString();
+  setTimeout(() => invoke("copy_html", { html, text }).catch(() => {}), 0);
+});
+
+function selectionHtml(range: Range) {
+  const box = document.createElement("div");
+  box.appendChild(range.cloneContents());
+  box.querySelectorAll("button, svg, script, style, [aria-hidden='true']").forEach((n) => n.remove());
+  const anc = range.commonAncestorContainer;
+  const host = (anc.nodeType === 1 ? anc : anc.parentElement) as Element | null;
+  if (!box.querySelector(RICH) && !host?.closest(RICH)) return "";
+  // 选区落在同一个列表里:cloneContents 只给出 <li>,补回外层 <ol>/<ul>(带起始编号)
+  if (host && /^(OL|UL)$/.test(host.tagName)) {
+    const list = host.cloneNode(false) as Element;
+    const first = range.startContainer.nodeType === 1 ? (range.startContainer as Element) : range.startContainer.parentElement;
+    const li = first?.closest("li");
+    if (host.tagName === "OL" && li && li.parentElement === host) {
+      list.setAttribute("start", String(Number(host.getAttribute("start") || 1) + [...host.children].indexOf(li)));
+    }
+    list.append(...box.childNodes);
+    box.append(list);
+  }
+  return `<meta charset="utf-8">${box.innerHTML}`;
+}
 
 // 屏蔽 webview 自带的右键菜单(Reload / Inspect Element)—— 桌面应用不该露出这两项。
 // 只在"没有可编辑目标、也没选中文字"时拦:输入框和选中文本仍保留系统的剪切/复制/粘贴菜单。
