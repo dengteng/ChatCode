@@ -1225,7 +1225,7 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
         </div>
       </div>
 
-      <div className="timeline" ref={timelineRef} onScroll={onTimelineScroll}
+      <div className="timeline" data-sid={session.id} ref={timelineRef} onScroll={onTimelineScroll}
         // 委托:光标在任一气泡内移动时,写 --mx/--my(spotlight 高光)
         // + --edge/--ang(BorderGlow:离边缘越近越亮、按光标方向点亮那条边)
         onMouseMove={(e) => {
@@ -2127,17 +2127,17 @@ const SLASH_REF = /^\/([A-Za-z][\w:-]*)(?=[\s,.，。]|$)/;
 // 触发句 —— 只认真正会被调用的那些,普通话题标签(#今天)保持纯文本。
 // tag 之外的普通文本再过一遍 Linkify:自己发的消息里贴的路径/链接,与 agent 回复、终端输出一样能 hover 出操作菜单。
 // 用户气泡里的引用卡片:点一下滚回被引用的那条消息并闪一下。
-// 那条被窗口化裁掉了(没渲染)就只提示,不去硬加载历史。
+// 走搜索跳转同一条路(cc-focus-msg):原消息被窗口化折进「加载更早」、或停在「回到最新」之后,
+// Chat 会撑开/挪动窗口滚过去,本地不够还会向 sidecar 补历史。会话 id 从所在时间线的 data-sid 取 ——
+// 卡片埋在 memo 的 Item 里,为它订阅整个 store 不值当。
 function QuoteCard({ from, ts, text }: { from: string; ts: number; text: string }) {
-  const { t } = useTranslation();
-  const jump = () => {
-    const el = ts ? document.querySelector<HTMLElement>(`.msg-row[data-ts="${ts}"]`) : null;
-    if (!el) { toast(t("原消息不在当前视图里,往上加载更早消息后再点")); return; }
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
-    el.classList.remove("quote-flash"); void el.offsetWidth; el.classList.add("quote-flash");
+  const jump = (card: HTMLElement) => {
+    const id = card.closest<HTMLElement>(".timeline[data-sid]")?.dataset.sid;
+    if (!ts || !id) return;
+    window.dispatchEvent(new CustomEvent("cc-focus-msg", { detail: { id, ts } }));
   };
   return (
-    <div className="quote-card" title={text} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); e.stopPropagation(); jump(); } }}>
+    <div className="quote-card" title={text} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); e.stopPropagation(); jump(e.currentTarget); } }}>
       <div className="quote-card-from"><Reply size={11} /> {from}</div>
       <div className="quote-card-text">{text}</div>
     </div>

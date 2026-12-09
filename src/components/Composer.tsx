@@ -1522,8 +1522,15 @@ export function Composer({ session }: { session: Session }) {
       <div className="star-border">
       <div className={`input-box sb-inner input-glow ${quote ? "has-quote" : ""} ${shellMode ? "shell-mode" : ""} ${hasActions ? "has-actions" : ""} ${busy && !isEmpty ? "two-actions" : ""}`} onMouseMove={onEdgeGlow}>
         {quote && (
-          // 引用条:挂在输入框顶部,右侧 × 取消。发送时这条作为 <reply-to> 打头带给 agent
-          <div className="quote-bar" title={quote.text}>
+          // 引用条:挂在输入框顶部,右侧 × 取消。发送时这条作为 <reply-to> 打头带给 agent。
+          // 点 × 以外的地方:聊天区定位到原消息。走搜索跳转同一条路(cc-focus-msg),
+          // 原消息被窗口化折进「加载更早」或停在「回到最新」之后也能撑开窗口滚过去,不够还会向 sidecar 补历史。
+          // mousedown 里 preventDefault:光标留在输入框,不打断正在写的字
+          <div className="quote-bar" title={quote.text} onMouseDown={(e) => {
+            if (e.button !== 0 || !quote.ts) return;
+            e.preventDefault();
+            window.dispatchEvent(new CustomEvent("cc-focus-msg", { detail: { id: session.id, ts: quote.ts } }));
+          }}>
             <Reply size={13} className="quote-bar-ico" />
             <span className="quote-bar-from">{quote.from}</span>
             <span className="quote-bar-text">{quote.text.replace(/\s+/g, " ")}</span>
