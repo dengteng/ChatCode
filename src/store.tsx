@@ -1190,13 +1190,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             break;
           case "bg_services": { // 常驻服务清单(sidecar lsof 探测,变了才发),见 blockingBg
             const ids: string[] = m.ids ?? [];
-            dispatch({ type: "patch", id: m.sessionId, patch: { bgServices: ids } });
+            dispatch({ type: "patch", id: m.sessionId, patch: { bgServices: ids, bgWatch: m.watch ?? [] } });
             // 本轮已说完、只剩常驻服务挂着:续跑不会来了,当场放闸,不等 20 秒兜底。
             // 上面 result 那次被「还有后台任务」压住的完成提醒,在这里补(同兜底那条)。
             const s = stateRef.current.sessions[m.sessionId];
             if (s?.bgWait && s.status === "idle" && blockingBg({ ...s, bgServices: ids }).length === 0) {
               dispatch({ type: "patch", id: m.sessionId, patch: { bgWait: false, freshDone: true } });
-              notify(i18n.t("任务完成"), i18n.t("常驻服务在后台运行,可以继续对话"));
+              const w: string[] = m.watch ?? [];
+              notify(i18n.t("任务完成"), ids.every((x) => w.includes(x)) ? i18n.t("监视命令在后台运行,可以继续对话") : i18n.t("常驻服务在后台运行,可以继续对话"));
               alertUser();
             }
             break;

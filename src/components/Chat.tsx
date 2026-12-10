@@ -780,10 +780,11 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
   const liveTasks = useMemo(() => {
     if (!showBg) return NO_BG;
     const svc = new Set(session.bgServices ?? []);
+    const watch = new Set(session.bgWatch ?? []);
     const sum = session.bgSummary ?? {};
     return liveBgTasks(session.timeline, session.bgTasks ?? [], t).map((k) =>
-      svc.has(k.id) || sum[k.id] ? { ...k, ...(svc.has(k.id) ? { service: true } : {}), ...(sum[k.id] ? { summary: sum[k.id] } : {}) } : k);
-  }, [showBg, session.timeline, session.bgTasks, session.bgServices, session.bgSummary, t]);
+      svc.has(k.id) || sum[k.id] ? { ...k, ...(svc.has(k.id) ? { service: true, ...(watch.has(k.id) ? { watch: true } : {}) } : {}), ...(sum[k.id] ? { summary: sum[k.id] } : {}) } : k);
+  }, [showBg, session.timeline, session.bgTasks, session.bgServices, session.bgWatch, session.bgSummary, t]);
   // 登录失效条的「重发」:只挂在最后一轮。走 ref 转一手,传给 memo 卡片的是永远不变的同一个函数 ——
   // 直接传现造的箭头函数,最后那张卡每次渲染都会被顶掉重渲。
   const claudeCredAt = state.auth?.claude?.credAt ?? 0;
@@ -1822,7 +1823,7 @@ function BgTaskItem({ task }: { task: BgTask }) {
   const prog = useMemo(() => progressOf(out), [out]);
   return <div className="bgt-item">
     <div className="bgt-item-head">
-      <span className={`bgt-badge ${task.service ? "svc" : task.kind}`}>{task.service ? t("常驻服务") : task.kind === "shell" ? t("命令") : task.kind === "workflow" ? t("工作流") : t("子 agent")}</span>
+      <span className={`bgt-badge ${task.service ? "svc" : task.kind}`}>{task.watch ? t("监视") : task.service ? t("常驻服务") : task.kind === "shell" ? t("命令") : task.kind === "workflow" ? t("工作流") : t("子 agent")}</span>
       <b title={task.title}>{task.title}</b>
       {task.out && <span className="muted">{t("{{n}} 行输出", { n: lines.length })}</span>}
     </div>
@@ -1846,6 +1847,8 @@ function BgTasksBar({ tasks }: { tasks: BgTask[] }) {
   // 常驻服务不会自己结束,「完成后会自动继续」对它是假话:只剩服务时换一套文案;混着普通任务时计时只算要等的那些
   const waits = tasks.filter((k) => !k.service);
   const svcN = tasks.length - waits.length;
+  // 不用等的全是监视命令(tail -f 之类)时叫「监视」,混着端口服务就统称「常驻服务」
+  const allWatch = tasks.every((k) => !k.service || k.watch);
   const since = Math.min(...(waits.length ? waits : tasks).map((t) => t.ts ?? born.current));
   // 折叠着也读输出,把进度顶到 bar 上 —— 拉几个 G 的镜像时,只有一个"已跑 3min"跟卡死没区别。
   // ponytail: 只跟第一个有输出文件的 shell 任务。同时跑两条命令时另一条的进度得点开看,
@@ -1883,8 +1886,8 @@ function BgTasksBar({ tasks }: { tasks: BgTask[] }) {
     <button className="bubble-bg-wait" {...btnPress(() => { setOpen(true); setActive(0); })} title={t("查看后台任务内容与实时输出")}>
       <span className="bg-wait-l1">
         {waits.length
-          ? <><i className="bg-wait-dot" />{t("后台任务运行中")}{waits.length > 1 ? t(" · {{n}} 个", { n: waits.length }) : ""}{t(" · 已跑 ")}<span className="bgt-dur">{fmtDurationSec(now - since)}</span>{t("，完成后会自动继续")}{svcN ? t(" · 另有 {{n}} 个常驻服务", { n: svcN }) : ""}</>
-          : <><i className="bg-wait-dot svc" />{t("常驻服务运行中")}{svcN > 1 ? t(" · {{n}} 个", { n: svcN }) : ""}{t(" · 已跑 ")}<span className="bgt-dur">{fmtDurationSec(now - since)}</span>{t("，不影响继续对话")}</>}
+          ? <><i className="bg-wait-dot" />{t("后台任务运行中")}{waits.length > 1 ? t(" · {{n}} 个", { n: waits.length }) : ""}{t(" · 已跑 ")}<span className="bgt-dur">{fmtDurationSec(now - since)}</span>{t("，完成后会自动继续")}{svcN ? (allWatch ? t(" · 另有 {{n}} 个监视", { n: svcN }) : t(" · 另有 {{n}} 个常驻服务", { n: svcN })) : ""}</>
+          : <><i className="bg-wait-dot svc" />{allWatch ? t("监视运行中") : t("常驻服务运行中")}{svcN > 1 ? t(" · {{n}} 个", { n: svcN }) : ""}{t(" · 已跑 ")}<span className="bgt-dur">{fmtDurationSec(now - since)}</span>{t("，不影响继续对话")}</>}
         <ChevronRight size={13} className="bgt-chevron" />
       </span>
       {prog && <BgProgress p={prog} />}

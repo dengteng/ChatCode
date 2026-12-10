@@ -179,6 +179,7 @@ export interface Session {
   pending?: PendingMsg[];    // 待发队列:agent 忙时排队,完成后自动发下一条(最多 3 条)
   peerQueue?: { pid: string; text: string; at?: number; srv?: boolean }[]; // 别的端(手机 / 另一台电脑)排在这个会话上的待发,只读显示
   bgTasks?: string[];        // SDK background_tasks_changed 电平(REPLACE):当前在跑的后台任务 id 集,空=无
+  bgWatch?: string[];        // bgServices 里按命令认出的监视类(tail -f / log stream …),标签显示「监视」
   bgServices?: string[];     // bgTasks 里在监听端口的常驻服务(sidecar lsof 探测)。它们不会自己结束,不算忙
   bgSummary?: Record<string, string>; // task_id -> SDK task_progress 的一句话进度(子 agent 的 AI 摘要 / 后台 MCP 调用的状态),只存实时的
   bgWait?: boolean;          // 上一轮有后台任务,轮次还没完全了结(还在等后台任务及它的续跑)→ 禁止待发队列出队

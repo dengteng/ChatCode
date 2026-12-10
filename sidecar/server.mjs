@@ -7,7 +7,7 @@ import { accumulate, emptySpend, priceTable, ledgerAdd, ledgerStats } from "./sp
 import { startProxy } from "./openai-proxy.mjs";
 import { capToolResults } from "./logcap.mjs";
 import { blobGet, isBlobRef, isInlineImg, externalizeImages, inlineImages } from "./blobs.mjs";
-import { createBgTracker, serviceTaskIds } from "./bgtasks.mjs";
+import { createBgTracker, serviceTaskIds, isWatchCommand } from "./bgtasks.mjs";
 import { listDir, sendFile } from "./workfiles.mjs";
 import { snapTree as snapTreeWith, turnChanges as turnChangesWith } from "./turnsnap.mjs";
 import { HIST_ROUNDS, historyChunk, mobileBubbles, usageBase } from "./histpage.mjs";
@@ -2348,7 +2348,7 @@ function spawnAgent(ws, sess, { id, resume }) {
   sess.q = q;
   sess.binReal = claudeBinReal(); // 见 deliverUserMessage:CLI 自更新后据此换进程
   sess.bgTasks = []; // 后台任务清单是 CLI 进程级的:换了进程就清零,等新进程自己再报
-  sess.bgServices = []; sess.bgServicesSig = "";
+  sess.bgServices = []; sess.bgWatch = []; sess.bgServicesSig = "";
   sess.bgTrack?.clear();
   broadcast({ type: "bg_tasks", sessionId: id, tasks: [] });
 
@@ -2590,12 +2590,16 @@ setInterval(async () => {
   svcProbing = true;
   try {
     for (const [id, sess] of live) {
-      const ids = [...await serviceTaskIds(sess.bgTrack.list(sess.bgTasks).filter((t) => t.kind === "shell"))];
+      const shells = sess.bgTrack.list(sess.bgTasks).filter((t) => t.kind === "shell");
+      const ids = [...await serviceTaskIds(shells)];
       const sig = ids.sort().join(",");
       if (sig === (sess.bgServicesSig ?? "")) continue;
+      // watch:其中按命令认出的监视类(tail -f 之类),前端标「监视」而不是「常驻服务」
+      const watch = shells.filter((t) => ids.includes(t.id) && isWatchCommand(t.body)).map((t) => t.id);
       sess.bgServicesSig = sig;
       sess.bgServices = ids;
-      broadcast({ type: "bg_services", sessionId: id, ids });
+      sess.bgWatch = watch;
+      broadcast({ type: "bg_services", sessionId: id, ids, watch });
     }
   } finally { svcProbing = false; }
 }, 4000).unref();
@@ -3320,7 +3324,7 @@ wss.on("connection", (ws) => {
         send(ws, { type: "perm_mode", sessionId: entry.id, mode: s?.permMode || entry.permMode || "default" });
         // 后台任务电平只在变化时才发:任务起了之后才打开会话(或手机断线重连)的端,不补就一直不知道有任务在跑
         send(ws, { type: "bg_tasks", sessionId: entry.id, tasks: s ? s.bgTrack.list(s.bgTasks) : [] });
-        send(ws, { type: "bg_services", sessionId: entry.id, ids: s?.bgServices ?? [] }); // 同上:探测只在变化时广播
+        send(ws, { type: "bg_services", sessionId: entry.id, ids: s?.bgServices ?? [], watch: s?.bgWatch ?? [] }); // 同上:探测只在变化时广播
         if (entry.spend) send(ws, { type: "spend", sessionId: entry.id, spend: entry.spend }); // 花费是落盘累计,重开要接上
         if (s?.ssh) send(ws, { type: "ssh_status", sessionId: entry.id, ssh: pubSsh(s.ssh) }); // 恢复 SSH 显示
         // 模型列表只在 spawnAgent 时推过一次;重开(尤其是换个客户端连上来)要补一份,

@@ -17,10 +17,20 @@ const lsof = (args) => new Promise((ok) => execFile("lsof", args, { timeout: 500
 /** 常驻服务探测:哪些后台 shell 任务的进程在监听 TCP 端口(dev server、webui 之类,不会自己结束)。
  *  归属靠输出文件:CLI 把任务的 stdout 重定向到 tasks/<id>.output,服务进程继承了这个 fd,
  *  所以「开着这个文件的进程」就是这个任务的进程树。tasks = [{ id, out }],返回是服务的 id 集。
+ *  监视类命令(isWatchCommand)不用探,按命令直接算进来。
  *  ponytail: 只认 TCP LISTEN。只走 UDP 或 unix socket 的常驻进程认不出来,照旧当普通后台任务等。 */
+// 监视类命令:跟日志、盯状态,写法上就不会自己结束(tail -f / log stream / watch / logs -f …)。
+// agent 收尾常忘了停,不剔掉的话它会一直挡住待发队列(2026-12-10 metro-atlas:活 00:58 就干完了,
+// 一条 `tail -F … | grep` 挂到 22 分钟后还在「运行中」,排队消息发不出去)。
+// 管道里带了「看到就退」的出口(grep -m/-q、head、timeout、until)说明 agent 在等某个结果,照旧当普通任务等。
+const WATCH = /(?:^|[\s|;&(/])(?:tail\b[^|;&\n]*\s-[a-zA-Z]*[fF]\b|log\s+stream\b|watch\s|journalctl\b[^|;&\n]*\s(?:-f|--follow)\b|(?:kubectl|docker|podman|stern)\b[^|;&\n]*\blogs\b[^|;&\n]*\s(?:-f|--follow)\b|adb\s+logcat\b)/;
+const EXITS = /\bgrep\b[^|;&\n]*\s(?:-m\s*\d|--max-count|-q\b|--quiet\b)|\bhead\b|\btimeout\s|\buntil\b|\bawk\b[^|;&\n]*\bexit\b/;
+export const isWatchCommand = (cmd) => !!cmd && WATCH.test(cmd) && !EXITS.test(cmd);
+
 export async function serviceTaskIds(tasks) {
-  const withOut = tasks.filter((t) => t.out);
-  if (!withOut.length) return new Set();
+  const ids = new Set(tasks.filter((t) => isWatchCommand(t.body)).map((t) => t.id));
+  const withOut = tasks.filter((t) => t.out && !ids.has(t.id));
+  if (!withOut.length) return ids;
   const holders = new Map(); // 输出路径(lsof 回报的真实路径)-> 开着它的 pid 集
   let pid = "";
   for (const ln of (await lsof(["-nP", "-Fpn", "--", ...withOut.map((t) => t.out)])).split("\n")) {
@@ -28,10 +38,9 @@ export async function serviceTaskIds(tasks) {
     else if (ln[0] === "n" && pid) (holders.get(ln.slice(1)) ?? holders.set(ln.slice(1), new Set()).get(ln.slice(1))).add(pid);
   }
   const pids = [...new Set([...holders.values()].flatMap((s) => [...s]))];
-  if (!pids.length) return new Set();
+  if (!pids.length) return ids;
   const listening = new Set((await lsof(["-a", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fp", "-p", pids.join(",")]))
     .split("\n").filter((l) => l[0] === "p").map((l) => l.slice(1)));
-  const ids = new Set();
   // /tmp 是 /private/tmp 的软链,lsof 回报的是真实路径:按 tasks/<id>.output 结尾对,不按全路径对
   for (const [path, set] of holders) {
     if (![...set].some((p) => listening.has(p))) continue;
