@@ -308,10 +308,17 @@
     ],
     "openai": [
       {
+        "model": "gpt-6.3-astra",
+        "displayName": "GPT-6.3 Astra",
+        "description": "gpt-6.3-astra · 最强",
+        "contextWindow": 1050000
+      },
+      {
         "model": "gpt-6.2-astra",
         "displayName": "GPT-6.2 Astra",
         "description": "gpt-6.2-astra · 最强",
-        "contextWindow": 1050000
+        "contextWindow": 1050000,
+        "hidden": true
       },
       {
         "model": "gpt-6.2-sol",

@@ -191,9 +191,11 @@ export const PROVIDERS = {
     baseUrl: "https://api.openai.com/v1",
     smallFast: "gpt-5-mini",
     models: [
-      // GPT-6.2 Astra(2026-11-17 发布)。OpenAI 新一代 frontier 旗舰,拿下「最强」位。
+      // GPT-6.3 Astra(2026-12-11 发布)。OpenAI 新一代 frontier 旗舰,取代 GPT-6.2 Astra 拿下「最强」位。
       // 未写 price:同家现有条目都没写价(见顶部 price 说明)。
-      { value: "openai/gpt-6.2-astra", model: "gpt-6.2-astra", displayName: "GPT-6.2 Astra", description: "gpt-6.2-astra · 最强", provider: "openai", contextWindow: 1_050_000 },
+      { value: "openai/gpt-6.3-astra", model: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", description: "gpt-6.3-astra · 最强", provider: "openai", contextWindow: 1_050_000 },
+      // 2026-12-11 下架:被 GPT-6.3 Astra 取代(新一代旗舰)。加 hidden,老会话仍可用。
+      { value: "openai/gpt-6.2-astra", model: "gpt-6.2-astra", displayName: "GPT-6.2 Astra", description: "gpt-6.2-astra · 最强", provider: "openai", contextWindow: 1_050_000, hidden: true },
       // GPT-6.2 Sol(2026-11-17 发布)。新一代「日常」旗舰,取代 GPT-6.1 Sol。
       // 未写 price:同家现有条目都没写价(见顶部 price 说明)。
       { value: "openai/gpt-6.2-sol", model: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", description: "gpt-6.2-sol · 通用", provider: "openai", contextWindow: 1_050_000 },
