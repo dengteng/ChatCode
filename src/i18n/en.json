@@ -953,5 +953,9 @@
   "已选 {{n}} 条": "{{n}} selected",
   "发到会话…": "Send to session…",
   "来自会话「{{title}}」": "From session \"{{title}}\"",
-  "没有其他会话": "No other sessions"
+  "没有其他会话": "No other sessions",
+  "调试浏览器": "Debug browser",
+  "对新建和重开的会话生效": "Applies to new and reopened sessions",
+  "不限": "Any",
+  "未安装": "not installed"
 }

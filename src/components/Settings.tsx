@@ -435,6 +435,29 @@ function ResumeModeRow() {
   );
 }
 
+// 全局调试浏览器:agent 调试网页时只用这一个,其他浏览器 MCP 被禁用
+function DebugBrowserRow() {
+  const { t } = useTranslation();
+  const { state, setDebugBrowser } = useStore();
+  const opts = state.auth?.browsers ?? [];
+  const cur = state.auth?.debugBrowser ?? "";
+  return (
+    <div className="provider-row setting-row">
+      <div className="provider-id"><div>
+        <b>{t("调试浏览器")}</b>
+        <div className="muted">{t("对新建和重开的会话生效")}</div>
+      </div></div>
+      <div className="provider-actions">
+        <select className="perm-picker on" value={cur} onChange={(e) => setDebugBrowser(e.target.value)}>
+          <option value="">{t("不限")}</option>
+          {cur && !opts.some((o) => o.id === cur) && <option value={cur}>{cur} ({t("未安装")})</option>}
+          {opts.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+        </select>
+      </div>
+    </div>
+  );
+}
+
 const Dot = ({ ok }: { ok: boolean }) => <span className={`auth-dot ${ok ? "on" : "off"}`}>●</span>;
 
 // provider 显示元数据:徽标字母 + logo css class。顺序即渲染顺序。
@@ -515,6 +538,8 @@ function AccountTab() {
             {...btnPress(() => setCollab(!collab))} />
         </div>
       </div>
+
+      <DebugBrowserRow />
 
       <h4>{t("重开会话时的压缩方式")}</h4>
       <ResumeModeRow />

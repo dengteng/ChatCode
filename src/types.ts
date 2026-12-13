@@ -371,6 +371,8 @@ export interface AuthStatus {
   autoResume?: boolean;           // 额度用尽后恢复时自动补发「继续」(sidecar 排,默认关)
   resumeMode?: ResumeMode;        // 重开大会话的恢复方式(缺 = ask)
   catalogAt?: number;             // 远程模型清单上次拉成功的时刻(0/缺 = 还没拉到过)
+  debugBrowser?: string;          // 全局调试浏览器:"" = 不限,"ego" / "mcp:<服务器名>"
+  browsers?: { id: string; label: string }[]; // 本机可选的调试浏览器(sidecar 探测)
 }
 // 设置:全局 SSH 主机预设(独立于会话,可复用)
 export interface SshHost { id?: string; label?: string; host: string; username?: string; port?: string; keyPath?: string }

@@ -1402,7 +1402,8 @@ async function authStatus() {
   // 让「立即刷新」这个按钮有个可对照的状态,而不是点完只看见一句 toast。
   return { claude, github, providers, cnEndpoint: !!settings.cnEndpoint, catalogAt: settings.modelCatalogAt || 0,
     resumeMode: settings.resumeMode === "summary" || settings.resumeMode === "full" ? settings.resumeMode : "ask",
-    autoResume: settings.autoResume === true, collab: settings.collab !== false };
+    autoResume: settings.autoResume === true, collab: settings.collab !== false,
+    debugBrowser: settings.debugBrowser || "", browsers: browserOptions() };
 }
 
 // 新发布但 SDK supportedModels 还没上报(后端按账户放量,菜单里看不到)的 Claude 模型手动补进来。
@@ -1635,6 +1636,35 @@ function sshInstruction() {
   const rows = hosts.map((h) => `- ${h.label || h.host}: ${h.username ? h.username + "@" : ""}${h.host}${h.port ? ` -p ${h.port}` : ""}${h.keyPath ? ` -i ${h.keyPath}` : ""}`);
   return "【服务器】用户在 ChatCode 里配置了这些 SSH 连接。需要连服务器却没指定目标时,只从这份列表里选(多台就问用户选哪台),不要去读 ~/.ssh/known_hosts 猜:\n" + rows.join("\n") +
     "\n回复里提到服务器上的文件时,一律写成 `用户@主机:路径`(如 `deployer@1.2.3.4:~/app/.env`),和本机文件区分开 —— 界面据此提供在线编辑。";
+}
+
+// 全局「调试浏览器」(设置 → 账号 → 新会话默认)。可选项只列本机真装了的:
+// ego-browser skill(~/.claude/skills/ego-browser)+ 用户级 MCP 里跑浏览器的那几个(chrome-devtools-mcp / playwright)。
+// 选中后两层约束:系统提示里写明只用它(软);其余浏览器 MCP 进 disallowedTools(硬)。
+// ego 是 skill 走 Bash,没法硬拦,选了别的 MCP 时只靠提示。
+// ponytail: 只读用户级 ~/.claude.json 的 mcpServers,项目级 .mcp.json 里的浏览器不列;有人要再补。
+const BROWSER_MCP_RE = /chrome-devtools-mcp|playwright|browser/i;
+function browserOptions() {
+  const out = [];
+  if (fs.existsSync(path.join(os.homedir(), ".claude/skills/ego-browser"))) out.push({ id: "ego", label: "ego lite" });
+  let servers = {};
+  try { servers = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".claude.json"), "utf8")).mcpServers || {}; } catch {}
+  for (const [name, cfg] of Object.entries(servers)) {
+    if (BROWSER_MCP_RE.test([name, cfg?.command, ...(cfg?.args || []), cfg?.url].join(" "))) out.push({ id: `mcp:${name}`, label: name });
+  }
+  return out;
+}
+// 当前选择 → { instruction, disallowed }。没选 / 选的那个已卸载 → 都为空,行为同以前。
+function browserPolicy(choice = loadSettings().debugBrowser) {
+  const opts = browserOptions();
+  const pick = opts.find((o) => o.id === choice);
+  if (!pick) return { instruction: "", disallowed: [] };
+  const disallowed = opts.filter((o) => o !== pick && o.id.startsWith("mcp:")).map((o) => `mcp__${o.id.slice(4)}`);
+  const how = pick.id === "ego" ? "ego lite(先读 ego-browser skill 的用法)" : `MCP 服务器 ${pick.label}(工具名 mcp__${pick.label}__*)`;
+  return {
+    instruction: `【调试浏览器】用户在 ChatCode 设置里指定:打开网页、调试页面、截图、看控制台和网络,一律用 ${how}。不要改用其他浏览器工具,也不要自己起 Chrome/Playwright;CLAUDE.md 等处另有说法时以这条为准。这条只管你自己调试用的浏览器,不改项目代码里写死的浏览器。`,
+    disallowed,
+  };
 }
 
 const inputTokensOf = (u) =>
@@ -2294,7 +2324,8 @@ function spawnAgent(ws, sess, { id, resume }) {
   }
   const savedModel = idxEntry?.model;
   // 闲聊会话额外追加"别暴露临时工作目录"的约定
-  const sysAppend = [COMMIT_SUMMARY_INSTRUCTION, NEXT_STEPS_INSTRUCTION, RECHECK_INSTRUCTION, PROGRESS_INSTRUCTION, sshInstruction(), ...(idxEntry?.casual ? [CASUAL_INSTRUCTION] : [])].join("\n\n");
+  const browser = browserPolicy();
+  const sysAppend = [COMMIT_SUMMARY_INSTRUCTION, NEXT_STEPS_INSTRUCTION, RECHECK_INSTRUCTION, PROGRESS_INSTRUCTION, sshInstruction(), ...(browser.instruction ? [browser.instruction] : []), ...(idxEntry?.casual ? [CASUAL_INSTRUCTION] : [])].join("\n\n");
   // 非 Claude provider(如 DeepSeek):注入 ANTHROPIC_BASE_URL/AUTH_TOKEN/MODEL,复用 Claude Code CLI 走它的兼容 API。
   // env 会整体替换 process.env(SDK 不自动合并),必须自己摊平。model 传去掉前缀的真实 id。
   const provEnv = envForModel(savedModel, loadSettings());
@@ -2317,6 +2348,7 @@ function spawnAgent(ws, sess, { id, resume }) {
       env: agentEnv({ ...provEnv, ...collab.env }), // 始终显式给:不给的话 SDK 用整份 process.env,ChatCode 自己的令牌就漏给 agent 了
       ...(resume ? { resume, ...(fork ? { forkSession: true } : {}) } : {}),
       debugFile, // 见 cliDebugFile
+      ...(browser.disallowed.length ? { disallowedTools: browser.disallowed } : {}), // 见 browserPolicy
       ...(collab.main ? { model: collab.main } : savedModel && savedModel !== "default" ? { model: modelArg(savedModel) } : {}),
       ...(collab.settings ? { settings: collab.settings } : {}),
       // 权限模式跟模型同理:进 options 才能"启动即生效"。启动后补 setPermissionMode 会在 CLI
@@ -3564,6 +3596,11 @@ wss.on("connection", (ws) => {
       case "perf_log": { // 前端切会话计时(见 store.tsx 的 switchPerf),只落日志
         const n = (v) => (Number.isFinite(v) ? Math.round(v) : -1);
         console.log(`[perf] 切会话 ${String(m.sessionId).slice(0, 8)} 首帧=${n(m.frame)}ms 历史到达=${n(m.hist)}ms 主线程最长卡顿=${n(m.lag)}ms 条目=${n(m.items)}${m.compacting ? " 压缩中" : ""}`);
+        break;
+      }
+      case "set_debug_browser": { // 全局调试浏览器:对之后新起/重启的会话生效
+        saveSettings({ ...loadSettings(), debugBrowser: typeof m.id === "string" ? m.id : "" });
+        authStatus().then((status) => send(ws, { type: "auth_status", status }));
         break;
       }
       case "set_collab": { // 协作模式开关:对之后新起/重启的会话生效,正在跑的 CLI 进程不动
