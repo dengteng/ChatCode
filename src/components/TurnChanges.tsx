@@ -6,6 +6,7 @@ import type { TurnChanges as Changes } from "../types";
 import { useApi, useStore } from "../store";
 import { btnPress } from "../lib/utils";
 import { DiffHtml } from "./BranchesTab";
+import { PathMode, PathToken } from "./Chat";
 
 // 每轮改动卡片:气泡底部列出这一轮改了哪些文件、各增删几行,点文件弹 diff。
 // 数据是 sidecar 在轮首/轮末各拍一张工作区快照比出来的(见 server.mjs snapTree),
@@ -20,24 +21,29 @@ export function TurnChanges({ sid, ch }: { sid: string; ch: Changes }) {
   const del = ch.files.reduce((n, f) => n + (f.del ?? 0), 0);
   const view = (file: string) => { setOpen(file); requestGitFileDiff(sid, ch.from, ch.to, file, true); };
   return (
+    // 快照拍的是本机仓库:SSH 会话里也按本机文件处理,不去服务器探测
+    <PathMode.Provider value="local">
     <div className="turn-changes">
       <div className="tc-head"><FileDiff size={12} /><span>{t("本轮改动 {{n}} 个文件", { n: ch.files.length })}</span>
         <span className="tc-add">+{add}</span><span className="tc-del">−{del}</span></div>
       {(all ? ch.files : ch.files.slice(0, SHOW)).map((f) => {
         const i = f.file.lastIndexOf("/");
         return (
-          <button key={f.file} className="tc-file" title={f.file} {...btnPress(() => view(f.file))}>
+          // 行点击看 diff;悬停文件名弹路径菜单(复制路径/打开/打开目录),和正文里的路径一样
+          <div key={f.file} className="tc-file" onClick={() => view(f.file)}>
             {/* 目录可以被截,文件名不截:一眼要认出的是改了哪个文件 */}
-            <span className="tc-dir">{f.file.slice(0, i + 1)}</span><b>{f.file.slice(i + 1)}</b>
+            <PathToken raw={`${ch.root}/${f.file}`} cwd={ch.root} isUrl={false} onActivate={() => view(f.file)}
+              label={<><span className="tc-dir">{f.file.slice(0, i + 1)}</span><b>{f.file.slice(i + 1)}</b></>} />
             <span className="tc-num">{f.add === null ? t("二进制")
               : <><span className="tc-add">+{f.add}</span><span className="tc-del">−{f.del}</span></>}</span>
-          </button>
+          </div>
         );
       })}
       {ch.files.length > SHOW && <button className="tc-more" {...btnPress(() => setAll(!all))}>
         {all ? t("收起") : t("还有 {{n}} 个文件", { n: ch.files.length - SHOW })}</button>}
       {open && <TurnDiffModal sid={sid} file={open} to={ch.to} onClose={() => setOpen(null)} />}
     </div>
+    </PathMode.Provider>
   );
 }
 

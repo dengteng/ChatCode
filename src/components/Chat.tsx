@@ -126,7 +126,7 @@ async function absPath(raw: string, cwd: string): Promise<string> {
 // ③ 其余(AI 正文等)hover 时两边各探一次存在性:只本机有/只服务器有/都有(上下两组菜单)/都没有(只给复制)。
 // 没连服务器的会话一律本机,不探测。
 export const SshCtx = createContext<{ sid: string; host: string } | null>(null);
-const PathMode = createContext<"auto" | "local" | "remote">("auto");
+export const PathMode = createContext<"auto" | "local" | "remote">("auto");
 type Where = "local" | "remote" | "both" | "none";
 const probeCache = new Map<string, { v: Where; t: number }>(); // 30s 内同一路径不重复探(远端一次要走一趟 ssh)
 async function localExists(raw: string, cwd: string): Promise<boolean> {
@@ -152,7 +152,8 @@ const hostOf = (s: string) => s.split("@").pop();
 // 点令牌本身:在线链接/本机文件直接打开(内置编辑器支持的格式在 ChatCode 内打开,其余交系统程序),服务器文件开在线编辑;
 // 两边都有/都没有就不动作,等用户在菜单里选。
 // 菜单用 portal 挂到 body + fixed 定位 —— 否则在 <pre>/overflow 容器里会被裁掉,弹不出来。
-function PathToken({ raw, cwd, isUrl, prefix }: { raw: string; cwd: string; isUrl: boolean; prefix?: string }) {
+// label/onActivate:别处(每轮改动卡片)借这个悬浮菜单时,自定义显示内容和点击行为
+export function PathToken({ raw, cwd, isUrl, prefix, label, onActivate }: { raw: string; cwd: string; isUrl: boolean; prefix?: string; label?: ReactNode; onActivate?: () => void }) {
   const { t } = useTranslation();
   const ssh = useContext(SshCtx);
   const mode = useContext(PathMode);
@@ -177,6 +178,8 @@ function PathToken({ raw, cwd, isUrl, prefix }: { raw: string; cwd: string; isUr
     return v;
   };
   const editable = !isWeb && isEditable(raw); // 内置编辑器支持的文件 → 在 ChatCode 内打开,不交系统程序
+  // html 两边都能开:菜单拆成「浏览器打开」(系统默认程序,即浏览器)+「ChatCode 打开」(内置编辑器带预览)
+  const dual = editable && /\.html?$/i.test(raw);
   const openLocal = async () => {
     if (editable) { openEditorWindow(await absPath(raw, cwd), raw.split("/").pop() || raw); return; }
     openPath(raw, cwd);
@@ -216,7 +219,10 @@ function PathToken({ raw, cwd, isUrl, prefix }: { raw: string; cwd: string; isUr
   const remotePath = ssh ? `${ssh.host}:${raw}` : raw;
   const localBtns = <>
     <button {...press(() => copy(raw, "l"))}>{copied === "l" ? t("已复制") : t("复制路径")}</button>
-    <button {...press(openLocal)}>{t("打开")}</button>
+    {dual ? <>
+      <button {...press(() => openPath(raw, cwd))}>{t("浏览器打开")}</button>
+      <button {...press(openLocal)}>{t("ChatCode 打开")}</button>
+    </> : <button {...press(openLocal)}>{t("打开")}</button>}
     <button ref={primaryRef} {...press(reveal)}>{t("打开目录")}</button>
   </>;
   const remoteBtns = (primary: boolean) => <>
@@ -242,9 +248,9 @@ function PathToken({ raw, cwd, isUrl, prefix }: { raw: string; cwd: string; isUr
     <span className="path-token" onMouseEnter={show} onMouseLeave={hide}
       // 拖选文本后 mouseup 也会触发 click —— 有选区时别打开(否则想复制路径却把文件打开了)。
       // 这处故意留 onClick、不走 btnPress:选区要到 mouseup 才定得下来,mousedown 时判不出用户是在划选还是在点。
-      onClick={(e) => { e.stopPropagation(); if (window.getSelection()?.isCollapsed !== false) open(); }}>
+      onClick={(e) => { e.stopPropagation(); if (window.getSelection()?.isCollapsed !== false) (onActivate ?? open)(); }}>
       {fixed === "remote" && <Server size={11} className="path-remote-icon" />}
-      <span className="path-token-label">{prefix !== undefined ? `${prefix}:${raw}` : raw}</span>
+      <span className="path-token-label">{label ?? (prefix !== undefined ? `${prefix}:${raw}` : raw)}</span>
       {menu && createPortal(
         <span ref={menuRef} className={`path-actions ${where === "both" ? "stacked" : ""}`}
           style={{ left: pos ? pos.left : menu.cx, top: menu.y, paddingTop: 10, visibility: pos ? "visible" : "hidden" }} // padding 当桥,盖住 token 与气泡间的空隙,鼠标不掉出去

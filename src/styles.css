@@ -2794,3 +2794,4 @@ body.dragging-session, body.dragging-session * { cursor: grabbing !important; us
 .ctxp-sec { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
 .ctxp-sec-h { color: var(--muted); margin-bottom: 4px; }
 .ctxp-sec .ctxp-row > span:first-of-type { font: 11px/1.5 Menlo, monospace; }
+.tc-file .path-token, .tc-file .path-token-label { display: flex; min-width: 0; }
