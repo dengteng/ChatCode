@@ -1,5 +1,5 @@
 import { createContext, Fragment, useContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, isValidElement, type ComponentProps, type ReactNode } from "react";
-import { GitFork, GitBranch, ChevronRight, ChevronDown, Folder, Server, Puzzle, Plug, ArrowDown, Wrench, Check, Copy, X, CircleHelp, Lock, Image as ImageIcon, MessageSquare, Ban, Pin, Pencil, TriangleAlert, Loader2, Brain, RotateCcw, CornerDownRight, Paperclip, MessageCircleQuestion, Reply, Star } from "lucide-react";
+import { GitFork, GitBranch, ChevronRight, ChevronDown, Folder, Server, Puzzle, Plug, ArrowDown, Wrench, Check, Copy, X, CircleHelp, Lock, Image as ImageIcon, MessageSquare, Ban, Pin, Pencil, TriangleAlert, Loader2, Brain, RotateCcw, CornerDownRight, Paperclip, MessageCircleQuestion, Reply, Star, ListChecks } from "lucide-react";
 import { splitQuote, stripQuote, type Quote } from "../lib/quote";
 import { progressOf, fmtPct, fmtRate, stripOsc, unmark, type Progress } from "../lib/bgprogress";
 import { addFavorite, removeFavorite, favId, useFavoriteIds, type Favorite } from "../lib/favorites";
@@ -12,7 +12,7 @@ import { selectionClip, clipText, clipHtml, type Clip } from "../lib/selclip";
 import { invoke } from "@tauri-apps/api/core";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { openPath, openUrl, revealPath } from "../native";
-import type { ApiRetry, PermissionSuggestion, ResumeChoice, ResumePrompt, Session, TimelineItem } from "../types";
+import type { ApiRetry, IndexEntry, PermissionSuggestion, ResumeChoice, ResumePrompt, Session, TimelineItem } from "../types";
 import { modelDisplayName, shortModelName } from "../types";
 import { useStore, useApi, fetchBlob, sessionBusy, blockingBg, PENDING_MAX, type RememberChoice } from "../store";
 import { applyEdgeGlow } from "../lib/edgeGlow";
@@ -27,7 +27,7 @@ import {
 } from "../lib/timeline";
 import { useCustomMemoryDir } from "../memory";
 import { defaultRuleContent, destinationLabel, suggestionLabel } from "../permissions";
-import { Composer } from "./Composer";
+import { Composer, appendSnipsToDraft } from "./Composer";
 import { stashBtwDraft } from "./BtwTab";
 import { CommitDialog } from "./CommitDialog";
 import { TurnChanges } from "./TurnChanges";
@@ -840,6 +840,28 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
   // 搜索面板点结果:切到会话后要滚到那条消息。ts 由搜索结果给(ISO → 毫秒),命中的可能是
   // 工具调用这种没有独立行的条目,所以取"不晚于它的最后一行"——落到所在回合的卡片上。
   const [focusTs, setFocusTs] = useState<number | null>(null);
+  // 多选转发:picked = 选中消息的 ts(null = 不在多选模式)。pickables 每次渲染时由气泡行登记 ts → 标签+正文,
+  // 点行勾选、转发时按 ts 取,不用把整段正文塞进 DOM 属性。切会话就退出多选。
+  const [picked, setPicked] = useState<Set<number> | null>(null);
+  const pickables = useRef(new Map<number, { label: string; text: string }>());
+  useEffect(() => { setPicked(null); }, [session.id]);
+  useEffect(() => {
+    if (!picked) return;
+    const on = (e: KeyboardEvent) => { if (e.key === "Escape") setPicked(null); };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, [!!picked]); // eslint-disable-line react-hooks/exhaustive-deps
+  const startPick = (ts: number) => setPicked(new Set([ts]));
+  // 多选模式下点气泡行 = 勾选/取消。捕获阶段拦下,行里的链接、按钮、划选都不触发
+  const pickCapture = (e: React.MouseEvent) => {
+    if (!picked) return;
+    const row = (e.target as HTMLElement).closest<HTMLElement>(".msg-row[data-pick]");
+    if (!row) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.type !== "mousedown" || e.button !== 0) return;
+    const ts = Number(row.dataset.ts);
+    setPicked((p) => { const n = new Set(p); n.has(ts) ? n.delete(ts) : n.add(ts); return n; });
+  };
   useEffect(() => {
     const on = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.id === session.id && d.ts) { pendingFocus = null; setFocusTs(d.ts); } };
     if (pendingFocus?.id === session.id) { setFocusTs(pendingFocus.ts); pendingFocus = null; }
@@ -1229,7 +1251,8 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
         </div>
       </div>
 
-      <div className="timeline" data-sid={session.id} ref={timelineRef} onScroll={onTimelineScroll}
+      <div className={`timeline${picked ? " picking" : ""}`} data-sid={session.id} ref={timelineRef} onScroll={onTimelineScroll}
+        onMouseDownCapture={pickCapture} onClickCapture={pickCapture}
         // 委托:光标在任一气泡内移动时,写 --mx/--my(spotlight 高光)
         // + --edge/--ang(BorderGlow:离边缘越近越亮、按光标方向点亮那条边)
         onMouseMove={(e) => {
@@ -1296,8 +1319,9 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
               const nextG = groups[gi + 1];
               const aborted = !!nextG && "agent" in nextG && nextG.agent.some((it) => it.kind === "result" && (it as any).aborted);
               const uText = stripQuote(((g.user as any).blocks as any[]).filter((b) => b.type === "text").map((b) => b.text).join("")).trim();
+              if (uText) pickables.current.set(g.user.ts, { label: t("我的消息 {{clock}}", { clock: fmtClock(g.user.ts) }), text: uText });
               return (
-              <div key={gi} className="msg-row msg-row-user" data-ts={g.user.ts}>
+              <div key={gi} className={`msg-row msg-row-user${picked?.has(g.user.ts) ? " picked" : ""}`} data-ts={g.user.ts} data-pick={uText ? "" : undefined}>
                 <UserAvatar />
                 <div className="msg-col">
                   <div className="msg-name">{getUserName() || t("我")}</div>
@@ -1313,6 +1337,7 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
                       {uText && <button title={t("引用这条消息继续问")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); quoteToComposer({ from: t("我的消息 {{clock}}", { clock: fmtClock(g.user.ts) }), ts: g.user.ts, text: uText }); } }}><Reply size={13} /></button>}
                       {uText && (() => { const on = favIds.has(favId(session.id, g.user.ts)); return <button className={on ? "fav-on" : undefined} title={t(on ? "取消收藏" : "收藏")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); favorite({ msgTs: g.user.ts, session: session.title, cwd: session.cwd, sender: getUserName() || t("我"), text: uText }, session.id, on); } }}><Star size={13} /></button>; })()}
                       <button title={t("复制内容")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); copyText(uText).then((ok) => ok && toast(t("已复制"), "success")); } }}><Copy size={13} /></button>
+                      {uText && <button title={t("多选:转发到输入框或其他会话")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); startPick(g.user.ts); } }}><ListChecks size={13} /></button>}
                     </div>
                   )}
                 </div>
@@ -1339,8 +1364,11 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
                 : () => {};
             }
             const turnModel = groupModel(g.agent); // 该回合实际所用模型(会话中途切模型时逐条不同)
+            const rowTs = g.agent[0]?.ts ?? anchor;
+            const pickable = !isActive && !!turnText(g.agent);
+            if (pickable) pickables.current.set(rowTs, { label: t("{{name}} 的回复 {{clock}}", { name: nameOf(turnModel), clock: fmtClock(rowTs) }), text: turnCopyText(g.agent) });
             return (
-              <div key={gi} className="msg-row msg-row-agent" data-ts={g.agent[0]?.ts ?? anchor}>
+              <div key={gi} className={`msg-row msg-row-agent${picked?.has(rowTs) ? " picked" : ""}`} data-ts={rowTs} data-pick={pickable ? "" : undefined}>
                 <ModelAvatar model={turnModel} running={isActive} />
                 <div className="msg-col agent-turn">
                   <div className="msg-name">{nameOf(turnModel)}</div>
@@ -1381,6 +1409,7 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
                           {(() => { const ts = g.agent[0]?.ts ?? anchor; const on = favIds.has(favId(session.id, ts)); return <button className={on ? "fav-on" : undefined} data-tip={t(on ? "取消收藏" : "收藏")} aria-label={t(on ? "取消收藏" : "收藏这条回复")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); favorite({ msgTs: ts, session: session.title, cwd: session.cwd, sender: nameOf(turnModel), text: turnCopyText(g.agent) }, session.id, on); } }}><Star size={13} /></button>; })()}
                           <button data-tip={t("贴到输入框")} aria-label={t("贴到输入框:整条回复变成一个引用 chip")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); pasteToComposer(turnCopyText(g.agent)); } }}><Paperclip size={13} /></button>
                           {/* 富文本复制:HTML 取屏幕上那份渲染结果(表格粘到飞书/Word 还是表格),纯文本退回 Markdown 原文 */}
+                          <button data-tip={t("多选")} aria-label={t("多选:转发到输入框或其他会话")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); startPick(rowTs); } }}><ListChecks size={13} /></button>
                           <button data-tip={t("复制整条回复")} aria-label={t("复制整条回复")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault();
                             const body = e.currentTarget.closest(".msg-col")?.querySelector<HTMLElement>(".agent-turn-full");
                             copyRich(body, turnCopyText(g.agent)).then((ok) => ok && toast(t("已复制"), "success")); } }}><Copy size={13} /></button>
@@ -1418,6 +1447,7 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
 
       {showJump && <button className="jump-bottom" title={t("回到最新")} {...btnPress(jumpBottom)}><ArrowDown size={18} /></button>}
       <SelectionActions containerRef={timelineRef} />
+      {picked && <ForwardBar session={session} picked={picked} items={pickables.current} onDone={() => setPicked(null)} />}
 
       {(() => {
         // 有待作答的 AskUserQuestion:把问答卡钉在输入框位置挡住输入,必须先作答才能继续输入指令
@@ -1437,6 +1467,51 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
       {showSshConfig && <SshConfig current={session.ssh} onClose={() => setShowSshConfig(false)} onSave={(config) => { configureSsh(session.id, config); setShowSshConfig(false); }} />}
     </div>
     </SshCtx.Provider>
+  );
+}
+
+// 多选转发条:选了几条消息后,贴进本会话输入框,或发到另一个会话(作为引用 chip 追加进它的草稿再切过去)。
+// 每条一个 chip,正文前加一行来源 —— agent 收到时知道这段是谁、几点说的;跨会话再带上原会话名。
+function ForwardBar({ session, picked, items, onDone }: { session: Session; picked: Set<number>; items: Map<number, { label: string; text: string }>; onDone: () => void }) {
+  const { t } = useTranslation();
+  const { state, dispatch } = useStore();
+  const { reopenSession } = useApi();
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const on = (e: MouseEvent) => { if (!boxRef.current?.contains(e.target as Node)) setOpen(false); };
+    window.addEventListener("mousedown", on);
+    return () => window.removeEventListener("mousedown", on);
+  }, [open]);
+  const list = () => [...picked].sort((a, b) => a - b).flatMap((ts) => items.get(ts) ?? []);
+  const here = () => {
+    window.dispatchEvent(new CustomEvent("cc-insert-snippet", { detail: { snips: list().map((p) => ({ text: `[${p.label}]\n${p.text}\n\n`, label: p.label })) } }));
+    onDone();
+  };
+  const sendTo = (e: IndexEntry) => {
+    const from = t("来自会话「{{title}}」", { title: session.title });
+    appendSnipsToDraft(e.id, list().map((p) => ({ text: `[${from} · ${p.label}]\n${p.text}\n\n`, label: `${session.title} · ${p.label}` })));
+    if (state.sessions[e.id]) dispatch({ type: "activate", id: e.id }); else reopenSession(e.id);
+    onDone();
+  };
+  const others = state.index.filter((e) => e.id !== session.id);
+  const n = picked.size;
+  return (
+    <div className="forward-bar">
+      <span className="forward-count">{t("已选 {{n}} 条", { n })}</span>
+      <button disabled={!n} {...btnPress(here)}>{t("贴到输入框")}</button>
+      <div className="forward-to" ref={boxRef}>
+        <button disabled={!n} {...btnPress(() => setOpen((o) => !o))}>{t("发到会话…")}</button>
+        {open && (
+          <div className="forward-menu">
+            {others.length ? others.map((e) => <button key={e.id} title={e.cwd} {...btnPress(() => sendTo(e))}>{e.title}</button>)
+              : <div className="muted">{t("没有其他会话")}</div>}
+          </div>
+        )}
+      </div>
+      <button className="ghost" {...btnPress(onDone)}>{t("取消")}</button>
+    </div>
   );
 }
 

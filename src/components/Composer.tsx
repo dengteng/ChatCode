@@ -127,6 +127,24 @@ function chipAfterCaret(sel: Selection): HTMLElement | null {
 
 // 按会话 id 暂存未发送草稿(编辑器 HTML + 图片数据)—— 切换会话各自独立,互不串
 const draftStore = new Map<string, { html: string; imgs: Record<string, Img> }>();
+
+// 引用片段 chip 的 DOM。插进当前输入框(insertSnippetChip)和写进别的会话草稿(appendSnipsToDraft)共用这一份。
+// label 走 append 当纯文本塞,会话标题、消息摘要里带 < & 也不会被当成 HTML
+function snipChip(text: string, label: string) {
+  const chip = document.createElement("span");
+  chip.className = "img-tag snip-tag"; chip.contentEditable = "false"; chip.dataset.snip = text; chip.title = text;
+  chip.innerHTML = `<span class="snip-tag-label">${SNIP_ICON_SVG} </span>`;
+  chip.firstElementChild!.append(label);
+  return chip;
+}
+
+// 多选「发到会话」:目标会话这时没挂载(Composer 只挂当前会话),直接把 chip 追加进它的草稿;
+// 切过去时草稿恢复那段 effect 原样装回编辑器,chip 就在输入框里了。
+export function appendSnipsToDraft(sessionId: string, snips: { text: string; label: string }[]) {
+  const d = draftStore.get(sessionId) ?? { html: "", imgs: {} };
+  const html = snips.map((s) => ZWSP + snipChip(s.text, s.label).outerHTML + ZWSP).join("");
+  draftStore.set(sessionId, { ...d, html: d.html + html });
+}
 // ↑↓ 回显的历史,同样按会话 id 分开存。
 // 为什么要放到组件外:切会话时 <Chat session={active}> 没有 key,Composer 根本不重新挂载 ——
 // 组件内的 useRef 是同一份,四个会话就共用一条历史,在 A 里按 ↑ 会翻出 B 里发过的指令。
@@ -780,15 +798,15 @@ export function Composer({ session }: { session: Session }) {
   // 引用片段 chip:从消息里选中文本"贴到输入框"来。复用图片 chip 的全套机制(class 带 img-tag ——
   // 光标弹出、退格整删、× 删除、非文本计数都直接生效),差别只有:发送时把 dataset.snip 的文本拼进 prompt(见 submit 的 walk)。
   // end=true:不看光标,一律追加到末尾(目前没人走这条,留给确实需要追加的调用方)
-  function insertSnippetChip(text: string, end = false) {
+  // keep=true:光标已停在上一个 chip 后面(一次插多个),不再装回 lastCaret —— 否则每个都插回原位,顺序倒过来
+  function insertSnippetChip(text: string, end = false, label = t("引用"), keep = false) {
     const ed = edRef.current; if (!ed) return;
-    if (end) caretToEnd();
+    if (keep) { /* 光标留在原处 */ }
+    else if (end) caretToEnd();
     // 从消息区点过来时焦点/选区都在气泡里,focus() 回来后光标默认落在末尾 ——
     // 先把 lastCaret 记下的位置装回去,chip 才插在用户原本停的地方。
     else restoreCaret();
-    const chip = document.createElement("span");
-    chip.className = "img-tag snip-tag"; chip.contentEditable = "false"; chip.dataset.snip = text; chip.title = text;
-    chip.innerHTML = `<span class="snip-tag-label">${SNIP_ICON_SVG} ${t("引用")}</span>`;
+    const chip = snipChip(text, label);
     ed.focus();
     const sel = window.getSelection();
     let r: Range;
@@ -855,7 +873,13 @@ export function Composer({ session }: { session: Session }) {
   // **首次挂载那个会话**上 —— innerHTML 走 edRef 填对了当前编辑器,但尾部 syncText → persistDraft 的
   // draftStore.set(session.id) 会把草稿存进旧会话的槽位,切过去就看到别的会话的消息躺在输入框里。
   useEffect(() => {
-    const onSnip = (e: Event) => { const d = (e as CustomEvent).detail; if (typeof d?.text === "string" && d.text.trim()) insertSnippetChip(d.text, !!d.end); };
+    // detail: { text, label? } 单个;{ snips: [{ text, label }] } 多选一次插一串,按顺序排在光标处
+    const onSnip = (e: Event) => {
+      const d = (e as CustomEvent).detail;
+      const list: { text?: unknown; label?: string }[] = Array.isArray(d?.snips) ? d.snips : [d];
+      list.filter((x) => typeof x?.text === "string" && x.text.trim())
+        .forEach((x, i) => insertSnippetChip(x.text as string, !!d.end, x.label || undefined, i > 0));
+    };
     const onFill = (e: Event) => fillComposer((e as CustomEvent).detail);
     const onQuote = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.text) { setQuote(d); restoreCaret(); } };
     window.addEventListener("cc-insert-snippet", onSnip);

@@ -1310,6 +1310,21 @@ kbd { font: 10px Menlo, monospace; color: var(--muted); }
 .msg-row-agent > .msg-col > .agent-turn-card { width: 100%; }
 /* 自己发的(消息 / shell 命令)靠右:头像移到右侧,气泡与名字右对齐 */
 .msg-row-user { flex-direction: row-reverse; }
+/* 多选转发:可选的行前出一个圆圈,点整行勾选。用户行是 row-reverse,::before 排在最后 = 视觉最左,
+   margin-right:auto 把它推到最左边,和 agent 行的圆圈对齐在同一列 */
+.timeline.picking .msg-row[data-pick] { cursor: pointer; border-radius: 10px; }
+.timeline.picking .msg-row[data-pick]::before { content: ""; flex: none; align-self: center; width: 16px; height: 16px; box-sizing: border-box; border: 1.5px solid var(--muted); border-radius: 50%; }
+.timeline.picking .msg-row-user[data-pick]::before { margin-right: auto; }
+.timeline.picking .msg-row.picked { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.timeline.picking .msg-row.picked::before { border-color: var(--accent); background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center / 10px no-repeat; }
+.forward-bar { display: flex; align-items: center; gap: 8px; margin: 0 16px 8px; padding: 6px 10px; font-size: 13px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+.forward-count { margin-right: auto; color: var(--muted); }
+.forward-bar button { padding: 4px 10px; font-size: 13px; }
+.forward-to { position: relative; }
+.forward-menu { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 20; min-width: 200px; max-width: 320px; max-height: 300px; overflow-y: auto; padding: 4px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.18); }
+.forward-menu button { display: block; width: 100%; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none; border: 0; border-radius: 6px; }
+.forward-menu button:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.forward-menu .muted { padding: 6px 10px; }
 .msg-row-user > .msg-col { align-items: flex-end; }
 .msg-row-user .msg-name { margin: 2px 2px 0 0; }
 /* 头像右侧的名字行:agent 显示厂商(Claude/OpenAI…),用户显示昵称 */

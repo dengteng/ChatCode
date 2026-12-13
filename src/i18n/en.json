@@ -947,5 +947,11 @@
   "近30天使用{{count}}次_one": "Used {{count}} time in the last 30 days",
   "近30天使用{{count}}次_other": "Used {{count}} times in the last 30 days",
   " · 预计还要 {{d}}": " · ~{{d}} left",
-  "已完成 {{n}}": "{{n}} done"
+  "已完成 {{n}}": "{{n}} done",
+  "多选": "Select",
+  "多选:转发到输入框或其他会话": "Select messages to forward to the input or another session",
+  "已选 {{n}} 条": "{{n}} selected",
+  "发到会话…": "Send to session…",
+  "来自会话「{{title}}」": "From session \"{{title}}\"",
+  "没有其他会话": "No other sessions"
 }
