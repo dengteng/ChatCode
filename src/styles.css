@@ -2828,3 +2828,5 @@ body.dragging-session, body.dragging-session * { cursor: grabbing !important; us
 .share-preview .muted { align-self: center; }
 .share-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
 .share-modal .wtdiff-head b { font-family: inherit; font-size: 14px; }
+.share-mdtext { width: 100%; max-width: 720px; margin: 0; padding: 16px 18px; border-radius: 8px; background: var(--panel); border: 1px solid var(--border);
+  font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; }

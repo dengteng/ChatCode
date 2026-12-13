@@ -610,14 +610,16 @@ fn copy_png(b64: String) -> Result<(), String> {
     Ok(())
 }
 
-/// 分享图:弹系统存储面板存 PNG,返回存到的路径(取消 = None)。spawn_blocking 的原因见 choose_directory。
+/// 分享:弹系统存储面板存文件(PNG 图 / 超长时降级的 .md),过滤器按 name 的扩展名定。
+/// 返回存到的路径(取消 = None)。spawn_blocking 的原因见 choose_directory。
 #[tauri::command]
-async fn save_png(app: tauri::AppHandle, b64: String, name: String) -> Result<Option<String>, String> {
+async fn save_share(app: tauri::AppHandle, b64: String, name: String) -> Result<Option<String>, String> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?;
+    let ext = name.rsplit('.').next().unwrap_or("").to_string();
     tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
-        let Some(picked) = app.dialog().file().set_file_name(&name).add_filter("PNG", &["png"]).blocking_save_file() else { return Ok(None) };
+        let Some(picked) = app.dialog().file().set_file_name(&name).add_filter(ext.to_uppercase(), &[ext.as_str()]).blocking_save_file() else { return Ok(None) };
         let path = picked.into_path().map_err(|e| e.to_string())?;
         fs::write(&path, bytes).map_err(|e| e.to_string())?;
         Ok(Some(path.to_string_lossy().into_owned()))
@@ -1033,7 +1035,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
-        .invoke_handler(tauri::generate_handler![open_url, open_path, reveal_path, resolve_path_cmd, kill_pid, kill_port, spawn_proc, run_claude, choose_directory, set_app_theme, list_dir, walk_project, read_file, read_file_b64, write_file, read_dir_meta, probe_ports, bounce_dock, check_deps, start_sidecar, probe_registry, install_claude, install_skill_git, remove_path, rename_path, sidecar_token, set_quit_guard, copy_html, copy_png, save_png])
+        .invoke_handler(tauri::generate_handler![open_url, open_path, reveal_path, resolve_path_cmd, kill_pid, kill_port, spawn_proc, run_claude, choose_directory, set_app_theme, list_dir, walk_project, read_file, read_file_b64, write_file, read_dir_meta, probe_ports, bounce_dock, check_deps, start_sidecar, probe_registry, install_claude, install_skill_git, remove_path, rename_path, sidecar_token, set_quit_guard, copy_html, copy_png, save_share])
         .manage(Sidecar(Mutex::new(None)))
         .manage(QuitGuard(Mutex::new(None)))
         // 浮窗(大图 / 代码编辑器)关闭:先 hide,隔一小会儿再销毁。

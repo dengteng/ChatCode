@@ -961,6 +961,8 @@
   "生成中…": "Generating…",
   "生成失败：{{error}}": "Failed to generate: {{error}}",
   "已复制到剪贴板": "Copied to clipboard",
+  "分享 · Markdown": "Share · Markdown",
+  "内容过长，已改为 Markdown 文本": "Too long for an image, shared as Markdown",
   "复制失败：{{error}}": "Copy failed: {{error}}",
   "已保存到 {{path}}": "Saved to {{path}}",
   "保存失败：{{error}}": "Save failed: {{error}}",
