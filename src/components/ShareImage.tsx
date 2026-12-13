@@ -42,7 +42,7 @@ export function ShareDialog({ title, items, onClose }: { title: string; items: S
     return () => { if (url) URL.revokeObjectURL(url); };
   }, []);
   const copy = () => img && invoke("copy_png", { b64: img.b64 })
-    .then(() => toast(t("已复制图片"), "success"), (e) => toast(t("复制失败：{{error}}", { error: String(e) }), "error"));
+    .then(() => toast(t("已复制到剪贴板"), "success"), (e) => toast(t("复制失败：{{error}}", { error: String(e) }), "error"));
   const save = () => {
     if (!img) return;
     const d = new Date(), p = (n: number) => String(n).padStart(2, "0");
@@ -65,8 +65,8 @@ export function ShareDialog({ title, items, onClose }: { title: string; items: S
         <div className="share-foot">ChatCode</div>
       </div>
     </div>
-    <div className="wtdiff-shade" onClick={onClose}>
-      <div className="wtdiff-modal share-modal" onClick={(e) => e.stopPropagation()}>
+    <div className="wtdiff-shade">
+      <div className="wtdiff-modal share-modal">
         <div className="wtdiff-head"><b>{t("分享")}</b><button className="ghost" title={t("关闭")} {...btnPress(onClose)}><X size={15} /></button></div>
         <div className="share-preview">
           {img ? <img src={img.url} alt="" /> : <div className="muted">{err ? t("生成失败：{{error}}", { error: err }) : t("生成中…")}</div>}
@@ -74,6 +74,7 @@ export function ShareDialog({ title, items, onClose }: { title: string; items: S
         <div className="share-actions">
           <button disabled={!img} {...btnPress(copy)}>{t("复制")}</button>
           <button className="primary" disabled={!img} {...btnPress(save)}>{t("保存")}</button>
+          <button className="ghost" {...btnPress(onClose)}>{t("关闭")}</button>
         </div>
       </div>
     </div>

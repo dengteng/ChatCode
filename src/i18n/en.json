@@ -960,7 +960,7 @@
   "重试": "Retry",
   "生成中…": "Generating…",
   "生成失败：{{error}}": "Failed to generate: {{error}}",
-  "已复制图片": "Image copied",
+  "已复制到剪贴板": "Copied to clipboard",
   "复制失败：{{error}}": "Copy failed: {{error}}",
   "已保存到 {{path}}": "Saved to {{path}}",
   "保存失败：{{error}}": "Save failed: {{error}}",

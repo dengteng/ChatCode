@@ -2,6 +2,7 @@
 // 用法:import { toast } from "./Toast"; toast("已提交", "success")
 // 非 React 处(store / popout / 事件回调)也可继续 dispatchEvent("cc-toast"),两条路进的是同一个队列。
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Check, Info, TriangleAlert } from "lucide-react";
 
@@ -68,7 +69,8 @@ export function ToastHost() {
   }, []);
 
   if (!items.length) return null;
-  return (
+  // 挂到 body:#root 是 position:fixed,自成层叠上下文,留在里面 z-index 再大也压不过挂在 body 上的弹窗
+  return createPortal(
     <div className="toast-host">
       {items.map((it) => {
         const Icon = ICON[it.tone];
@@ -82,6 +84,5 @@ export function ToastHost() {
           </div>
         );
       })}
-    </div>
-  );
+    </div>, document.body);
 }
