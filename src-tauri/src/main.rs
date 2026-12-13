@@ -1006,15 +1006,53 @@ fn install_skill_git(url: String) -> Result<Vec<String>, String> {
         return Err("该仓库不是一个 skill(没找到 SKILL.md)".into());
     }
 
+    // 记下来源仓库 + 装的是哪个提交,「检查更新」拿它和远端 HEAD 比
+    let sha = Command::new(&git).arg("-C").arg(&tmp).args(["rev-parse", "HEAD"]).output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     let mut names = Vec::new();
     for (name, src) in &found {
         let dst = skills_root.join(name);
         let _ = fs::remove_dir_all(&dst); // 覆盖旧的
         copy_dir(src, &dst).map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir_all(dst.join(".git")); // 单 skill 仓库整个拷过来会带上 .git
+        let _ = fs::write(dst.join(SKILL_SOURCE), format!("{clone_url}\n{sha}\n"));
         names.push(name.clone());
     }
     let _ = fs::remove_dir_all(&tmp);
     Ok(names)
+}
+
+const SKILL_SOURCE: &str = ".chatcode-source";
+
+/// 技能「检查更新」:dirs 是各 skill 目录,读里面的 .chatcode-source(url + 安装时的提交),
+/// 同一仓库只 ls-remote 一次,返回 (有来源记录的个数, 远端 HEAD 变了的 (目录, 仓库地址))。没有来源记录的(手动拷进来的、旧版装的)跳过。
+#[tauri::command]
+async fn check_skill_updates(dirs: Vec<String>) -> Result<(usize, Vec<(String, String)>), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = login_path();
+        let git = which("git", &["/opt/homebrew/bin/git", "/usr/bin/git", "/usr/local/bin/git"], path.as_deref())
+            .ok_or("找不到 git")?;
+        let mut heads: std::collections::HashMap<String, Option<String>> = Default::default();
+        let (mut checked, mut out) = (0, Vec::new());
+        for d in dirs {
+            let Ok(src) = fs::read_to_string(PathBuf::from(&d).join(SKILL_SOURCE)) else { continue };
+            let mut l = src.lines();
+            let (Some(url), Some(sha)) = (l.next(), l.next()) else { continue };
+            checked += 1;
+            let head = heads.entry(url.to_string()).or_insert_with(|| {
+                let mut cmd = Command::new(&git);
+                cmd.args(["ls-remote", url, "HEAD"]);
+                if let Some(p) = &path { cmd.env("PATH", p); }
+                cmd.output().ok().filter(|o| o.status.success())
+                    .and_then(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().map(str::to_string))
+            });
+            // 远端查不到(断网/仓库没了)不算有更新
+            if head.as_deref().is_some_and(|h| h != sha) { out.push((d, url.to_string())); }
+        }
+        Ok((checked, out))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 关掉 macOS 系统级"智能连字符/引号"替换。否则 WKWebView 里输入或粘贴命令
@@ -1035,7 +1073,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
-        .invoke_handler(tauri::generate_handler![open_url, open_path, reveal_path, resolve_path_cmd, kill_pid, kill_port, spawn_proc, run_claude, choose_directory, set_app_theme, list_dir, walk_project, read_file, read_file_b64, write_file, read_dir_meta, probe_ports, bounce_dock, check_deps, start_sidecar, probe_registry, install_claude, install_skill_git, remove_path, rename_path, sidecar_token, set_quit_guard, copy_html, copy_png, save_share])
+        .invoke_handler(tauri::generate_handler![open_url, open_path, reveal_path, resolve_path_cmd, kill_pid, kill_port, spawn_proc, run_claude, choose_directory, set_app_theme, list_dir, walk_project, read_file, read_file_b64, write_file, read_dir_meta, probe_ports, bounce_dock, check_deps, start_sidecar, probe_registry, install_claude, install_skill_git, remove_path, rename_path, sidecar_token, set_quit_guard, copy_html, copy_png, save_share, check_skill_updates])
         .manage(Sidecar(Mutex::new(None)))
         .manage(QuitGuard(Mutex::new(None)))
         // 浮窗(大图 / 代码编辑器)关闭:先 hide,隔一小会儿再销毁。

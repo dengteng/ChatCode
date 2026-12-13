@@ -241,6 +241,15 @@ export const enablePlugin = (name: string, marketplace: string) =>
   runClaude(["plugin", "enable", `${name}@${marketplace}`]);
 export const disablePlugin = (name: string, marketplace: string) =>
   runClaude(["plugin", "disable", `${name}@${marketplace}`]);
+// 更新插件:先刷新它所在市场的目录(不刷新 CLI 只会拿本地旧目录比,永远"已是最新"),再 update。
+// 不加 -y:市场声明的安装命令必须让人确认,这种插件会报错,提示去终端更新。
+export async function updatePlugin(name: string, marketplace: string): Promise<{ updated: boolean; from?: string; to?: string }> {
+  await runClaude(["plugin", "marketplace", "update", marketplace]);
+  const [code, out, err] = await invoke<[number, string, string]>("run_claude", { args: ["plugin", "update", `${name}@${marketplace}`, "--json"] });
+  const r = parseJson(out.trim().split("\n").pop() || "");
+  if (code !== 0 || r.outcome !== "ok") throw new Error((r.message || err || out || i18n.t("退出码 {{code}}", { code })).trim());
+  return { updated: r.updateOutcome !== "up_to_date", from: r.oldVersion, to: r.newVersion };
+}
 export const addMarketplace = (repo: string) =>
   runClaude(["plugin", "marketplace", "add", repo]);
 export const removeMarketplace = (name: string) =>
@@ -249,6 +258,10 @@ export const removeMarketplace = (name: string) =>
 // 从 github 仓库装 skill 到 ~/.claude/skills/。只认 github 地址;非 skill 仓库后端会报错。返回装好的名字。
 export const installSkillGit = (url: string) =>
   invoke<string[]>("install_skill_git", { url });
+// 检查更新:只有经上面这条路装的 skill 带来源记录(.chatcode-source)。返回 [有记录的个数, [skill 目录, 仓库地址][]]
+export const checkSkillUpdates = (dirs: string[]) =>
+  invoke<[number, [string, string][]]>("check_skill_updates", { dirs });
+export const skillDir = (path: string) => path.replace(/\/SKILL\.md(\.off)?$/, "");
 
 // ---- 已装扩展的启停 / 删除 ----
 
@@ -259,7 +272,7 @@ export const setSkillOn = (path: string, on: boolean) => {
   return invoke<void>("rename_path", on ? { from: md + SKILL_OFF, to: md } : { from: md, to: md + SKILL_OFF });
 };
 export const removeSkill = (path: string) =>
-  invoke<void>("remove_path", { path: path.replace(/\/SKILL\.md(\.off)?$/, "") });
+  invoke<void>("remove_path", { path: skillDir(path) });
 
 // MCP:claude 没有"停用"命令,只有 add/remove。
 // 停用 = 配置原样存进 ~/.ChatCode/disabled-mcp.json 再 `mcp remove`;启用 = 按原 scope `mcp add-json` 装回。

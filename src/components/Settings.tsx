@@ -10,7 +10,7 @@ import { rawHtml, useMdImages } from "../lib/mdhtml";
 import { useStore, useApi, DOCK_BOUNCE_KEY, dockBounceOn, SOUND_KEY, soundOn, playDing } from "../store";
 import { toast } from "./Toast";
 import { THEMES, EFFORT_LEVELS, modelName, modelProvider, providerBrand, homeModelRow, isDefaultRow, type EffortLevel, type ResumeMode, type SshHost, type ThemeId, type CustomArt } from "../types";
-import { loadExtensions, loadMarketplace, marketplaceNames, installPlugin, uninstallPlugin, enablePlugin, disablePlugin, addMarketplace, removeMarketplace, installSkillGit, setSkillOn, removeSkill, setMcpOn, removeMcp, loadExtNotes, usageCounter, saveExtNote, SEED_MARKETPLACES, type Exts, type MarketPlugin } from "../extensions";
+import { loadExtensions, loadMarketplace, marketplaceNames, installPlugin, uninstallPlugin, updatePlugin, enablePlugin, disablePlugin, addMarketplace, removeMarketplace, installSkillGit, checkSkillUpdates, skillDir, setSkillOn, removeSkill, setMcpOn, removeMcp, loadExtNotes, usageCounter, saveExtNote, SEED_MARKETPLACES, type Exts, type MarketPlugin } from "../extensions";
 import { EXT_NOTE_ZH } from "../extNotesZh";
 import { openEditorWindow } from "../popout";
 import { MEMORY_ROOT_KEY, VAULT_MEMORY_DIR, getMemoryRoot, applyMemoryRoot, detectObsidianVaults } from "../memory";
@@ -812,7 +812,7 @@ function AboutTab() {
 
 // mkt:插件所属市场。同名插件可以来自不同市场(如 superpowers@superpowers 与 superpowers@superpowers-dev),
 // 只按 name 找就会把开关点到另一个同名插件上("已经是停用的"报错)。行的身份、React key 都得带上它。
-type ExtRow = { name: string; desc: string; status?: string; path?: string; url?: string; on?: boolean; project?: string; mkt?: string; synced?: boolean; uses?: number };
+type ExtRow = { name: string; desc: string; status?: string; path?: string; url?: string; on?: boolean; project?: string; mkt?: string; synced?: boolean; uses?: number; update?: string }; // update:skill 是有新提交的仓库地址;插件恒有(点了才去查)
 
 // 项目名标签最多 10 个字符,超长省略号截断(完整名放 title 里)
 const shortProject = (s: string) => (s.length > 10 ? s.slice(0, 10) + "…" : s);
@@ -823,10 +823,11 @@ const shortProject = (s: string) => (s.length > 10 ? s.slice(0, 10) + "…" : s)
 
 // on === undefined 的行没有开关/删除按钮(内置技能、claude.ai 云端连接器这类本地没有文件、管不了的)。
 // naTag = 给这类行打的小标签,说明"为什么这行没按钮"(不传就不打)。
-function ExtGroup({ items, empty, onToggle, onDelete, naTag, naHint }: {
+function ExtGroup({ items, empty, onToggle, onDelete, onUpdate, naTag, naHint }: {
   items: ExtRow[]; empty: string;
   onToggle?: (it: ExtRow) => Promise<void>;
   onDelete?: (it: ExtRow) => Promise<void>;
+  onUpdate?: (it: ExtRow) => Promise<void>;
   naTag?: string; naHint?: string;
 }) {
   const { t } = useTranslation();
@@ -885,6 +886,18 @@ function ExtGroup({ items, empty, onToggle, onDelete, naTag, naHint }: {
               {...btnPress(() => { copyText(it.name).then((ok) => ok && toast(t("已复制"), "success")); })}><Copy size={12} /></button>
             <button className="ext-note-btn" title={note ? t("编辑备注") : t("添加备注")}
               {...btnPress(() => startEdit(it.name))}><Pencil size={12} /></button>
+            {/* skill 只在查到更新时出现,醒目些;插件每行都有,点了才查,用图标免得一列蓝按钮 */}
+            {onUpdate && it.update && (it.mkt ? (
+              <button className="ext-note-btn" disabled={busy === rowKey(it)} title={t("更新")}
+                {...btnPress(() => act(rowKey(it), () => onUpdate(it)))}>
+                {busy === rowKey(it) ? <Loader2 size={12} className="spin" /> : <RotateCw size={12} />}
+              </button>
+            ) : (
+              <button className="mkt-btn ext-update-btn" disabled={busy === rowKey(it)}
+                {...btnPress(() => act(rowKey(it), () => onUpdate(it)))}>
+                {busy === rowKey(it) ? <Loader2 size={12} className="spin" /> : <Download size={12} />} {t("更新")}
+              </button>
+            ))}
             {onDelete && it.on !== undefined && (
               <button className="ext-note-btn" disabled={busy === rowKey(it)} title={t("删除")}
                 {...btnPress(() => setAskDel(it))}>
@@ -932,10 +945,12 @@ const loadGoneSkills = (): string[] => { try { return JSON.parse(localStorage.ge
 const saveGoneSkills = (names: string[]) => { try { localStorage.setItem(GONE_SKILLS_KEY, JSON.stringify(names)); } catch { /* 隐私模式写不了,忽略 */ } };
 
 // skills 列表顶部:输入 github 仓库地址装 skill。只认 github;非 skill 仓库后端报错弹 toast。
-function SkillInstaller({ onInstalled }: { onInstalled: () => void }) {
+function SkillInstaller({ onInstalled, onCheck }: { onInstalled: () => void; onCheck: () => Promise<void> }) {
   const { t } = useTranslation();
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const check = () => { setChecking(true); onCheck().finally(() => setChecking(false)); };
   const isGithub = /github\.com[/:]/.test(url) || /^git@github\.com:/.test(url);
   const install = async () => {
     const u = url.trim();
@@ -956,6 +971,9 @@ function SkillInstaller({ onInstalled }: { onInstalled: () => void }) {
         onKeyDown={(e) => { if (e.key === "Enter") install(); }} />
       <button className="mkt-btn" disabled={busy || !url.trim()} {...btnPress(install)}>
         {busy ? <Loader2 size={13} className="spin" /> : <Download size={13} />} {t("安装")}
+      </button>
+      <button className="mkt-btn check" disabled={checking} {...btnPress(check)}>
+        {checking ? <Loader2 size={13} className="spin" /> : <RotateCw size={13} />} {t("检查更新")}
       </button>
     </div>
   );
@@ -1195,6 +1213,7 @@ function ExtensionsTab() {
   const cwdKey = cwds.join("|");
   const [exts, setExts] = useState<Exts | null>(null);
   const [gone, setGone] = useState<string[]>(loadGoneSkills);
+  const [updates, setUpdates] = useState<Record<string, string>>({}); // skill 目录 → 仓库地址(远端有新提交的)
   // 近30天用量:sidecar 扫转录,首次要几秒;没回来之前不显示次数(而不是先显示 0)
   const { extUsage } = useApi();
   const [usage, setUsage] = useState<ReturnType<typeof usageCounter> | null>(null);
@@ -1226,6 +1245,16 @@ function ExtensionsTab() {
   const [sub, setSub] = useState<"skills" | "plugins" | "mcp" | "market">("skills");
   const TABS: [typeof sub, string][] = [["skills", "Skills"], ["plugins", "Plugin"], ["mcp", "MCP"], ["market", "市场"]];
 
+  const checkUpdates = async () => {
+    try {
+      const dirs = Object.values(exts?.skillPath ?? {}).map(skillDir);
+      const [checked, found] = await checkSkillUpdates(dirs);
+      setUpdates(Object.fromEntries(found));
+      toast(!checked ? t("没有可检查的 skill：只有用上面的 github 地址安装的 skill 才能检查更新")
+        : found.length ? t("{{count}} 个 skill 有更新", { count: found.length }) : t("已是最新"), found.length ? "info" : "success");
+    } catch (e: any) { errToast(String(e?.message || e).split("\n")[0] || t("操作失败")); }
+  };
+
   // 改完刷新列表,并重启空闲会话让新配置生效(和市场页同一套:工作中的会话不打断)
   const after = async (msg: string) => {
     await reloadExts();
@@ -1252,10 +1281,17 @@ function ExtensionsTab() {
         <>
           <div className="ext-panel in-settings">
             {sub === "skills" && <>
-              <SkillInstaller onInstalled={reloadExts} />
+              <SkillInstaller onInstalled={reloadExts} onCheck={checkUpdates} />
               <ExtGroup empty={exts ? "未安装 Skills" : "读取中…"}
                 naTag="内置" naHint="Claude Code 内置的技能,本地没有 SKILL.md 文件,所以不能停用或删除"
-                items={skillNames.map((n) => ({ name: n, desc: exts?.skillDesc[n] || "", path: exts?.skillPath[n], on: exts?.skillOn[n], project: exts?.skillProject[n], synced: !!exts?.skillSynced[n], uses: usage?.skill(n) }))}
+                items={skillNames.map((n) => ({ name: n, desc: exts?.skillDesc[n] || "", path: exts?.skillPath[n], on: exts?.skillOn[n], project: exts?.skillProject[n], synced: !!exts?.skillSynced[n], uses: usage?.skill(n),
+                  update: exts?.skillPath[n] && updates[skillDir(exts.skillPath[n])] }))}
+                onUpdate={async (it) => {
+                  await installSkillGit(it.update!); // 按来源地址重装,同仓库的其他 skill 一并更新
+                  if (it.on === false) await setSkillOn(it.path!.replace(/\.off$/, ""), false); // 重装会带回 SKILL.md,原来停用的保持停用
+                  setUpdates((u) => Object.fromEntries(Object.entries(u).filter(([, url]) => url !== it.update)));
+                  await after(t("已更新 {{name}}", { name: it.name }));
+                }}
                 onToggle={async (it) => { await setSkillOn(it.path!, !it.on); await after(it.on ? t("已停用 {{name}}", { name: it.name }) : t("已启用 {{name}}", { name: it.name })); }}
                 onDelete={async (it) => {
                   await removeSkill(it.path!);
@@ -1265,7 +1301,12 @@ function ExtensionsTab() {
                 }} />
             </>}
             {sub === "plugins" && <ExtGroup empty={exts ? "未安装插件" : "读取中…"}
-              items={(exts?.plugins ?? []).map((p) => ({ name: p.name, desc: p.desc, path: p.path, on: p.on, mkt: p.marketplace, uses: usage?.plugin(p.name) }))}
+              items={(exts?.plugins ?? []).map((p) => ({ name: p.name, desc: p.desc, path: p.path, on: p.on, mkt: p.marketplace, uses: usage?.plugin(p.name), update: p.marketplace }))}
+              onUpdate={async (it) => {
+                const r = await updatePlugin(it.name, it.mkt || "");
+                if (!r.updated) { toast(t("{{name}} 已是最新({{v}})", { name: it.name, v: r.to }), "success"); return; }
+                await after(t("已更新 {{name}}:{{from}} → {{to}}", { name: it.name, from: r.from, to: r.to }));
+              }}
               onToggle={async (it) => {
                 await (it.on ? disablePlugin : enablePlugin)(it.name, it.mkt || "");
                 await after(it.on ? t("已停用 {{name}}", { name: it.name }) : t("已启用 {{name}}", { name: it.name }));

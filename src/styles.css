@@ -2830,3 +2830,6 @@ body.dragging-session, body.dragging-session * { cursor: grabbing !important; us
 .share-modal .wtdiff-head b { font-family: inherit; font-size: 14px; }
 .share-mdtext { width: 100%; max-width: 720px; margin: 0; padding: 16px 18px; border-radius: 8px; background: var(--panel); border: 1px solid var(--border);
   font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; }
+/* 技能「检查更新」:次要动作,描边不填色,和左边主按钮「安装」拉开层级 */
+.skill-install .mkt-btn.check { background: transparent; border: 1px solid var(--border); color: var(--text); }
+.ext-update-btn { padding: 3px 9px; }
