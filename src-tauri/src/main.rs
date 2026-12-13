@@ -589,6 +589,43 @@ fn copy_html(html: String, text: String) {
     let _ = (html, text);
 }
 
+/// 分享图:PNG 写进系统剪贴板(public.png)。页面里的 ClipboardItem 在 WKWebView 里不可靠,和 copy_html 一样走原生。
+#[tauri::command]
+fn copy_png(b64: String) -> Result<(), String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use objc2_foundation::NSString;
+        let data: *mut AnyObject = msg_send![class!(NSData), dataWithBytes: bytes.as_ptr() as *const std::ffi::c_void, length: bytes.len()];
+        let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+        let _: isize = msg_send![pb, clearContents];
+        let ok: bool = msg_send![pb, setData: data, forType: &*NSString::from_str("public.png")];
+        if !ok { return Err("剪贴板写入失败".into()); }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = bytes;
+    Ok(())
+}
+
+/// 分享图:弹系统存储面板存 PNG,返回存到的路径(取消 = None)。spawn_blocking 的原因见 choose_directory。
+#[tauri::command]
+async fn save_png(app: tauri::AppHandle, b64: String, name: String) -> Result<Option<String>, String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let Some(picked) = app.dialog().file().set_file_name(&name).add_filter("PNG", &["png"]).blocking_save_file() else { return Ok(None) };
+        let path = picked.into_path().map_err(|e| e.to_string())?;
+        fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// 原生标题栏跟随 app 内主题。窗口级 setTheme 在 macOS 上不改 NSApp 外观(标题栏仍跟系统),必须 app 级设置。
 #[tauri::command]
 fn set_app_theme(app: tauri::AppHandle, theme: String) {
@@ -996,7 +1033,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
-        .invoke_handler(tauri::generate_handler![open_url, open_path, reveal_path, resolve_path_cmd, kill_pid, kill_port, spawn_proc, run_claude, choose_directory, set_app_theme, list_dir, walk_project, read_file, read_file_b64, write_file, read_dir_meta, probe_ports, bounce_dock, check_deps, start_sidecar, probe_registry, install_claude, install_skill_git, remove_path, rename_path, sidecar_token, set_quit_guard, copy_html])
+        .invoke_handler(tauri::generate_handler![open_url, open_path, reveal_path, resolve_path_cmd, kill_pid, kill_port, spawn_proc, run_claude, choose_directory, set_app_theme, list_dir, walk_project, read_file, read_file_b64, write_file, read_dir_meta, probe_ports, bounce_dock, check_deps, start_sidecar, probe_registry, install_claude, install_skill_git, remove_path, rename_path, sidecar_token, set_quit_guard, copy_html, copy_png, save_png])
         .manage(Sidecar(Mutex::new(None)))
         .manage(QuitGuard(Mutex::new(None)))
         // 浮窗(大图 / 代码编辑器)关闭:先 hide,隔一小会儿再销毁。

@@ -1,5 +1,5 @@
 import { createContext, Fragment, useContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, isValidElement, type ComponentProps, type ReactNode } from "react";
-import { GitFork, GitBranch, ChevronRight, ChevronDown, Folder, Server, Puzzle, Plug, ArrowDown, Wrench, Check, Copy, X, CircleHelp, Lock, Image as ImageIcon, MessageSquare, Ban, Pin, Pencil, TriangleAlert, Loader2, Brain, RotateCcw, CornerDownRight, Paperclip, MessageCircleQuestion, Reply, Star, ListChecks } from "lucide-react";
+import { GitFork, GitBranch, ChevronRight, ChevronDown, Folder, Server, Puzzle, Plug, ArrowDown, Wrench, Check, Copy, X, CircleHelp, Lock, Image as ImageIcon, MessageSquare, Ban, Pin, Pencil, TriangleAlert, Loader2, Brain, RotateCcw, CornerDownRight, Paperclip, MessageCircleQuestion, Reply, Star, ListChecks, Share2 } from "lucide-react";
 import { splitQuote, stripQuote, type Quote } from "../lib/quote";
 import { progressOf, fmtPct, fmtRate, stripOsc, unmark, type Progress } from "../lib/bgprogress";
 import { addFavorite, removeFavorite, favId, useFavoriteIds, type Favorite } from "../lib/favorites";
@@ -31,6 +31,7 @@ import { Composer, appendSnipsToDraft } from "./Composer";
 import { stashBtwDraft } from "./BtwTab";
 import { CommitDialog } from "./CommitDialog";
 import { TurnChanges } from "./TurnChanges";
+import { ShareDialog, type ShareItem } from "./ShareImage";
 import { GitMapDialog } from "./GitMapDialog";
 import { openImageWindow, openEditorWindow } from "../popout";
 import { isEditable } from "./FileEditor";
@@ -849,7 +850,8 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
   // 多选转发:picked = 选中消息的 ts(null = 不在多选模式)。pickables 每次渲染时由气泡行登记 ts → 标签+正文,
   // 点行勾选、转发时按 ts 取,不用把整段正文塞进 DOM 属性。切会话就退出多选。
   const [picked, setPicked] = useState<Set<number> | null>(null);
-  const pickables = useRef(new Map<number, { label: string; text: string }>());
+  const pickables = useRef(new Map<number, PickItem>());
+  const [share, setShare] = useState<ShareItem[] | null>(null); // 分享图弹窗:单条(气泡下方「分享」)或多选的几条
   useEffect(() => { setPicked(null); }, [session.id]);
   useEffect(() => {
     if (!picked) return;
@@ -1325,7 +1327,7 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
               const nextG = groups[gi + 1];
               const aborted = !!nextG && "agent" in nextG && nextG.agent.some((it) => it.kind === "result" && (it as any).aborted);
               const uText = stripQuote(((g.user as any).blocks as any[]).filter((b) => b.type === "text").map((b) => b.text).join("")).trim();
-              if (uText) pickables.current.set(g.user.ts, { label: t("我的消息 {{clock}}", { clock: fmtClock(g.user.ts) }), text: uText });
+              if (uText) pickables.current.set(g.user.ts, { label: t("我的消息 {{clock}}", { clock: fmtClock(g.user.ts) }), text: uText, share: { role: "user", name: getUserName() || t("我"), time: fmtClock(g.user.ts), text: uText } });
               return (
               <div key={gi} className={`msg-row msg-row-user${picked?.has(g.user.ts) ? " picked" : ""}`} data-ts={g.user.ts} data-pick={uText ? "" : undefined}>
                 <UserAvatar />
@@ -1337,13 +1339,13 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
                   {(
                     <div className={`msg-redo-row ${aborted ? "always" : ""}`}>
                       {/* onMouseDown 而非 onClick:WKWebView 首点常被吞(全仓一致处理) */}
-                      <button title={t("重试:重新发起这条消息")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); sendOrQueue((g.user as any).blocks, uText); } }}><RotateCcw size={13} /></button>
+                      <button title={t("重试")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); sendOrQueue((g.user as any).blocks, uText); } }}><RotateCcw size={13} /></button>
                       {/* 有发送时的 composer 快照(本会话内发的)→ 图片+引用 chip 全还原;历史老消息只有 blocks → 图片可还原、引用退化为文本 */}
-                      <button title={t("编辑:回填到输入框")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); const u = g.user as any; window.dispatchEvent(new CustomEvent("cc-fill-composer", { detail: u.composerHtml != null ? { html: u.composerHtml, imgs: u.composerImgs } : { blocks: u.blocks } })); } }}><Pencil size={13} /></button>
-                      {uText && <button title={t("引用这条消息继续问")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); quoteToComposer({ from: t("我的消息 {{clock}}", { clock: fmtClock(g.user.ts) }), ts: g.user.ts, text: uText }); } }}><Reply size={13} /></button>}
+                      <button title={t("编辑")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); const u = g.user as any; window.dispatchEvent(new CustomEvent("cc-fill-composer", { detail: u.composerHtml != null ? { html: u.composerHtml, imgs: u.composerImgs } : { blocks: u.blocks } })); } }}><Pencil size={13} /></button>
                       {uText && (() => { const on = favIds.has(favId(session.id, g.user.ts)); return <button className={on ? "fav-on" : undefined} title={t(on ? "取消收藏" : "收藏")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); favorite({ msgTs: g.user.ts, session: session.title, cwd: session.cwd, sender: getUserName() || t("我"), text: uText }, session.id, on); } }}><Star size={13} /></button>; })()}
-                      <button title={t("复制内容")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); copyText(uText).then((ok) => ok && toast(t("已复制"), "success")); } }}><Copy size={13} /></button>
-                      {uText && <button title={t("多选:转发到输入框或其他会话")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); startPick(g.user.ts); } }}><ListChecks size={13} /></button>}
+                      {uText && <button title={t("引用")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); quoteToComposer({ from: t("我的消息 {{clock}}", { clock: fmtClock(g.user.ts) }), ts: g.user.ts, text: uText }); } }}><Reply size={13} /></button>}
+                      {uText && <button title={t("多选")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); startPick(g.user.ts); } }}><ListChecks size={13} /></button>}
+                      <button title={t("复制")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); copyText(uText).then((ok) => ok && toast(t("已复制"), "success")); } }}><Copy size={13} /></button>
                     </div>
                   )}
                 </div>
@@ -1372,7 +1374,7 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
             const turnModel = groupModel(g.agent); // 该回合实际所用模型(会话中途切模型时逐条不同)
             const rowTs = g.agent[0]?.ts ?? anchor;
             const pickable = !isActive && !!turnText(g.agent);
-            if (pickable) pickables.current.set(rowTs, { label: t("{{name}} 的回复 {{clock}}", { name: nameOf(turnModel), clock: fmtClock(rowTs) }), text: turnCopyText(g.agent) });
+            if (pickable) pickables.current.set(rowTs, { label: t("{{name}} 的回复 {{clock}}", { name: nameOf(turnModel), clock: fmtClock(rowTs) }), text: turnCopyText(g.agent), share: { role: "agent", name: nameOf(turnModel), time: fmtClock(rowTs), text: turnCopyText(g.agent) } });
             return (
               <div key={gi} className={`msg-row msg-row-agent${picked?.has(rowTs) ? " picked" : ""}`} data-ts={rowTs} data-pick={pickable ? "" : undefined}>
                 <ModelAvatar model={turnModel} running={isActive} />
@@ -1410,12 +1412,13 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
                       {turnText(g.agent) && (
                         <div className="msg-redo-row agent-actions">
                           <button data-tip={t("顺便问问")} aria-label={t("顺便问问:整条回复带进 btw 输入框")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); stashBtwDraft(turnCopyText(g.agent)); } }}><MessageCircleQuestion size={13} /></button>
+                          {(() => { const ts = g.agent[0]?.ts ?? anchor; const on = favIds.has(favId(session.id, ts)); return <button className={on ? "fav-on" : undefined} data-tip={t(on ? "取消收藏" : "收藏")} aria-label={t(on ? "取消收藏" : "收藏这条回复")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); favorite({ msgTs: ts, session: session.title, cwd: session.cwd, sender: nameOf(turnModel), text: turnCopyText(g.agent) }, session.id, on); } }}><Star size={13} /></button>; })()}
                           {/* 引用:ts 用这一行的 data-ts,引用卡片点回来时按它定位 */}
                           <button data-tip={t("引用")} aria-label={t("引用这条回复继续问")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); const ts = g.agent[0]?.ts ?? anchor; quoteToComposer({ from: t("{{name}} 的回复 {{clock}}", { name: nameOf(turnModel), clock: fmtClock(ts) }), ts, text: turnCopyText(g.agent) }); } }}><Reply size={13} /></button>
-                          {(() => { const ts = g.agent[0]?.ts ?? anchor; const on = favIds.has(favId(session.id, ts)); return <button className={on ? "fav-on" : undefined} data-tip={t(on ? "取消收藏" : "收藏")} aria-label={t(on ? "取消收藏" : "收藏这条回复")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); favorite({ msgTs: ts, session: session.title, cwd: session.cwd, sender: nameOf(turnModel), text: turnCopyText(g.agent) }, session.id, on); } }}><Star size={13} /></button>; })()}
-                          {/* 富文本复制:HTML 取屏幕上那份渲染结果(表格粘到飞书/Word 还是表格),纯文本退回 Markdown 原文 */}
                           <button data-tip={t("多选")} aria-label={t("多选:转发到输入框或其他会话")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); startPick(rowTs); } }}><ListChecks size={13} /></button>
-                          <button data-tip={t("复制整条回复")} aria-label={t("复制整条回复")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault();
+                          <button data-tip={t("分享")} aria-label={t("分享:生成图片")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); setShare([{ role: "agent", name: nameOf(turnModel), time: fmtClock(rowTs), text: turnCopyText(g.agent) }]); } }}><Share2 size={13} /></button>
+                          {/* 富文本复制:HTML 取屏幕上那份渲染结果(表格粘到飞书/Word 还是表格),纯文本退回 Markdown 原文 */}
+                          <button data-tip={t("复制")} aria-label={t("复制整条回复")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault();
                             const body = e.currentTarget.closest(".msg-col")?.querySelector<HTMLElement>(".agent-turn-full");
                             copyRich(body, turnCopyText(g.agent)).then((ok) => ok && toast(t("已复制"), "success")); } }}><Copy size={13} /></button>
                         </div>
@@ -1452,7 +1455,8 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
 
       {showJump && <button className="jump-bottom" title={t("回到最新")} {...btnPress(jumpBottom)}><ArrowDown size={18} /></button>}
       <SelectionActions containerRef={timelineRef} />
-      {picked && <ForwardBar session={session} picked={picked} items={pickables.current} onDone={() => setPicked(null)} />}
+      {picked && <ForwardBar session={session} picked={picked} items={pickables.current} onShare={setShare} onDone={() => setPicked(null)} />}
+      {share && <ShareDialog title={session.title} items={share} onClose={() => setShare(null)} />}
 
       {(() => {
         // 有待作答的 AskUserQuestion:把问答卡钉在输入框位置挡住输入,必须先作答才能继续输入指令
@@ -1477,7 +1481,8 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
 
 // 多选转发条:选了几条消息后,贴进本会话输入框,或发到另一个会话(作为引用 chip 追加进它的草稿再切过去)。
 // 每条一个 chip,正文前加一行来源 —— agent 收到时知道这段是谁、几点说的;跨会话再带上原会话名。
-function ForwardBar({ session, picked, items, onDone }: { session: Session; picked: Set<number>; items: Map<number, { label: string; text: string }>; onDone: () => void }) {
+type PickItem = { label: string; text: string; share: ShareItem };
+function ForwardBar({ session, picked, items, onShare, onDone }: { session: Session; picked: Set<number>; items: Map<number, PickItem>; onShare: (items: ShareItem[]) => void; onDone: () => void }) {
   const { t } = useTranslation();
   const { state, dispatch } = useStore();
   const { reopenSession } = useApi();
@@ -1505,9 +1510,9 @@ function ForwardBar({ session, picked, items, onDone }: { session: Session; pick
   return (
     <div className="forward-bar">
       <span className="forward-count">{t("已选 {{n}} 条", { n })}</span>
-      <button disabled={!n} {...btnPress(here)}>{t("贴到输入框")}</button>
+      <button disabled={!n} {...btnPress(here)}>{t("贴到本会话输入框")}</button>
       <div className="forward-to" ref={boxRef}>
-        <button disabled={!n} {...btnPress(() => setOpen((o) => !o))}>{t("发到会话…")}</button>
+        <button disabled={!n} {...btnPress(() => setOpen((o) => !o))}>{t("贴到其他会话输入框")}</button>
         {open && (
           <div className="forward-menu">
             {others.length ? others.map((e) => <button key={e.id} title={e.cwd} {...btnPress(() => sendTo(e))}>{e.title}</button>)
@@ -1515,6 +1520,8 @@ function ForwardBar({ session, picked, items, onDone }: { session: Session; pick
           </div>
         )}
       </div>
+      {/* 分享:选中的几条按时间先后排成一张图,不退出多选(可能还要接着转发) */}
+      <button disabled={!n} {...btnPress(() => onShare(list().map((p) => p.share)))}>{t("分享")}</button>
       <button className="ghost" {...btnPress(onDone)}>{t("取消")}</button>
     </div>
   );
