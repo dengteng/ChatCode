@@ -62,6 +62,10 @@ const CATALOG_TOAST = "catalog-refresh"; // 手动刷模型清单的进度 toast
 const sidecarToken = invoke<string>("sidecar_token").catch(() => "");
 
 // ---------- state ----------
+// 会话 provider 的订阅额度:各家各取各的,绝不拿 Claude 的额度去显示别家
+export const usageFor = (s: Pick<State, "usage" | "usageKimi" | "usageCodex">, prov: string) =>
+  prov === "kimi" ? s.usageKimi : prov === "codex" ? s.usageCodex : s.usage;
+
 interface State {
   connected: boolean;
   index: IndexEntry[];
@@ -71,6 +75,7 @@ interface State {
   activeId: string | null;
   usage: AccountUsage; // 账号级订阅限额(所有会话共享)
   usageKimi: AccountUsage; // Kimi 编程订阅限额(5h/周,独立接口)
+  usageCodex: AccountUsage; // ChatGPT 订阅(Codex)限额(5h/周,codex app-server 读)
   search: SearchResult[];
   git: Record<string, GitInfo>;
   gitLog: Record<string, GitLogData>;   // 分支 Tab:提交拓扑图数据(按会话)
@@ -97,7 +102,7 @@ const HOME_EFFORT_KEY = "cc-home-effort";
 const emptyUsage: AccountUsage = { session: { usedPct: null, resetAt: null }, weekly: { usedPct: null, resetAt: null }, fetchedAt: null, stale: false };
 const initial: State = {
   connected: false, index: [], groups: [], closed: [], sessions: {}, activeId: null,
-  usage: emptyUsage, usageKimi: emptyUsage,
+  usage: emptyUsage, usageKimi: emptyUsage, usageCodex: emptyUsage,
   search: [], git: {}, gitLog: {}, gitDiff: {}, gitCommitDetail: {}, gitFileDiff: {},
   auth: null, sshHosts: [], sshTests: {}, autoAllow: {}, permMode: {}, spend: {}, wallet: {}, justCreatedId: null,
   homeModels: [], homeModel: (() => { try { return localStorage.getItem(HOME_MODEL_KEY) || "default"; } catch { return "default"; } })(),
@@ -128,7 +133,7 @@ type Action =
   | { type: "agent_text_dedup"; id: string; text: string; model?: string } // 实时补显 assistant 文本,与刚流式过的去重(本地命令输出无流式);顺带给流式那条回填 model
   | { type: "set_context"; id: string; contextTokens?: number; contextWindow?: number; fromModel?: string; allowShrink?: boolean } // 两者都可省,省的那个保持原值;fromModel = 本次 message_start 的模型,与主模型不符时丢弃;allowShrink = 允许下降(仅压缩用,主流单调递增)
   | { type: "attach_tokens"; id: string; tokensIn: number; tokensInUncached: number; tokensOut: number }
-  | { type: "set_usage"; usage: AccountUsage | null; kimiUsage?: AccountUsage | null }
+  | { type: "set_usage"; usage: AccountUsage | null; kimiUsage?: AccountUsage | null; codexUsage?: AccountUsage | null }
   | { type: "search_results"; results: SearchResult[] }
   | { type: "auth_status"; status: AuthStatus }
   | { type: "ssh_hosts"; hosts: SshHost[] }
@@ -220,7 +225,7 @@ function reducer(s: State, a: Action): State {
           session: keep(prev.session, next.session), weekly: keep(prev.weekly, next.weekly),
           fetchedAt: next.fetchedAt ?? prev.fetchedAt, stale: next.stale ?? false,
         };
-      return { ...s, usage: mergeU(s.usage, a.usage), usageKimi: mergeU(s.usageKimi, a.kimiUsage) };
+      return { ...s, usage: mergeU(s.usage, a.usage), usageKimi: mergeU(s.usageKimi, a.kimiUsage), usageCodex: mergeU(s.usageCodex, a.codexUsage) };
     }
     case "search_results": return { ...s, search: a.results };
     case "auth_status": return { ...s, auth: a.status };
@@ -802,7 +807,7 @@ interface Api {
   syncUiLang: (lang: string) => void; // 语言切换后同步给 sidecar
   refreshUsage: () => void; // 限额窗口重置时即时拉一次新用量
   refreshModelCatalog: () => void; // 设置里手动拉远程模型清单(绕过一天的 TTL)
-  authAction: (provider: "claude" | "github", action: "login" | "logout") => void;
+  authAction: (provider: "claude" | "github" | "codex", action: "login" | "logout") => void;
   setProviderKey: (provider: string, apiKey: string) => void; // 存/清 其他 LLM provider 的 API key(本地 settings)
   setProviderConfig: (provider: string, config: { baseUrl?: string; smallFast?: string; models?: any[] } | null) => void; // 覆盖/重置 provider 的 baseUrl/模型表
   setCnEndpoint: (on: boolean) => void;                       // 国内节点总开关(GLM/Qwen/MiniMax 换国内域名)
@@ -980,7 +985,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             }
             break;
           }
-          case "usage": dispatch({ type: "set_usage", usage: m.usage, kimiUsage: m.kimiUsage }); break;
+          case "usage": dispatch({ type: "set_usage", usage: m.usage, kimiUsage: m.kimiUsage, codexUsage: m.codexUsage }); break;
           // 别端排在这个会话上的待发,只读显示。手机走 sidecar 真队列(msg_queue),别的前端走镜像(peer_pending),
           // 两条通路都指向「对端队列」这一栏 —— 本机自己的队列是前端 pending,不会经这两条回来,不重复。
           case "msg_queue": dispatch({ type: "set_peer_queue", id: m.sessionId, items: (m.items || []).map((x: any) => ({ ...x, srv: true })) }); break; // srv:sidecar 真队列,能取消

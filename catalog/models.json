@@ -406,6 +406,28 @@
         "contextWindow": 1000000,
         "hidden": true
       }
+    ],
+    "codex": [
+      {
+        "model": "gpt-6.3-astra",
+        "displayName": "GPT-6.3 Astra",
+        "description": "gpt-6.3-astra · ChatGPT 订阅 · 最强"
+      },
+      {
+        "model": "gpt-6.2-sol",
+        "displayName": "GPT-6.2 Sol",
+        "description": "gpt-6.2-sol · ChatGPT 订阅 · 通用"
+      },
+      {
+        "model": "gpt-6.1-terra",
+        "displayName": "GPT-6.1 Terra",
+        "description": "gpt-6.1-terra · ChatGPT 订阅 · 看图/操作电脑"
+      },
+      {
+        "model": "gpt-6-luna",
+        "displayName": "GPT-6 Luna",
+        "description": "gpt-6-luna · ChatGPT 订阅 · 快"
+      }
     ]
   }
 }

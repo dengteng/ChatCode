@@ -37,6 +37,8 @@
 // DeepSeek 的高峰时段(北京时间),三个模型共用。半开区间 [起, 止)。
 const DS_PEAK = [[9, 12], [14, 18]];
 
+const CODEX_EFFORT = ["low", "medium", "high", "xhigh", "max"];
+
 export const PROVIDERS = {
   claude: {
     id: "claude", label: "Claude", subscriptionUsage: true,
@@ -234,6 +236,20 @@ export const PROVIDERS = {
       { value: "gemini/gemini-2.5-flash", model: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash", description: "gemini-2.5-flash · 快", provider: "gemini", contextWindow: 1_000_000, hidden: true },
     ],
   },
+
+  // ---- ChatGPT 订阅(走官方 codex app-server,不过 Claude Code CLI)----
+  // transport: "codex" —— 会话引擎整个换成 codex-agent.mjs,没有 baseUrl / key:认证是用户自己 `codex login` 的 ChatGPT 账号。
+  // 本机找得到 codex 才进模型菜单(见 setCodexAvailable)。模型表取自 codex 0.177 的 model/list。
+  // 订阅制:用量条显示 ChatGPT 的 5h / 周额度(server.mjs refreshCodexUsage)。effort 四个模型都支持到 max。
+  codex: {
+    id: "codex", label: "ChatGPT (Codex)", transport: "codex", subscriptionUsage: true, vision: true,
+    models: [
+      { value: "codex/gpt-6.3-astra", model: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", description: "gpt-6.3-astra · ChatGPT 订阅 · 最强", provider: "codex", supportedEffortLevels: CODEX_EFFORT },
+      { value: "codex/gpt-6.2-sol", model: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", description: "gpt-6.2-sol · ChatGPT 订阅 · 通用", provider: "codex", supportedEffortLevels: CODEX_EFFORT },
+      { value: "codex/gpt-6.1-terra", model: "gpt-6.1-terra", displayName: "GPT-6.1 Terra", description: "gpt-6.1-terra · ChatGPT 订阅 · 看图/操作电脑", provider: "codex", supportedEffortLevels: CODEX_EFFORT },
+      { value: "codex/gpt-6-luna", model: "gpt-6-luna", displayName: "GPT-6 Luna", description: "gpt-6-luna · ChatGPT 订阅 · 快", provider: "codex", supportedEffortLevels: CODEX_EFFORT },
+    ],
+  },
 };
 
 // ---- 远程模型清单 ----
@@ -420,14 +436,20 @@ export function resolvedProvider(id, settings, { keepHidden = false } = {}) {
   };
 }
 
+// 本机装没装 codex。server.mjs 启动时探一次;没装的用户菜单里不出现 ChatGPT 那几条。
+let CODEX_ON = false;
+export function setCodexAvailable(v) { CODEX_ON = !!v; }
+export const isCodex = (modelValue) => PROVIDERS[providerOf(modelValue)]?.transport === "codex";
+
 export function isConfigured(providerId, keys) {
+  if (PROVIDERS[providerId]?.transport === "codex") return CODEX_ON;
   return providerId === "claude" ? true : !!keys?.[providerId];
 }
 
 // 该模型要给 CLI 注的环境变量(claude 用系统默认鉴权,返回空)。settings = 本地 settings 全量。
 export function envForModel(modelValue, settings) {
   const p = providerOf(modelValue);
-  if (p === "claude") return {};
+  if (p === "claude" || isCodex(modelValue)) return {}; // codex 不过 Claude CLI,不注 ANTHROPIC_*
   const def = resolvedProvider(p, settings);
   const keys = settings?.providerKeys || {};
   const model = modelArg(modelValue);

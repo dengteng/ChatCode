@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Session } from "../types";
 import { BUILTIN_COMMANDS, EFFORT_LEVELS, type EffortLevel, modelLabel, modelRow, modelProvider, providerBrand, contextWindowOf, canSendImage, sessionProvider, sessionModel, shortModelName } from "../types";
 import { ModelLogo } from "./Avatar";
-import { useStore, fetchBlob, clientDiag, sessionBusy, PENDING_MAX } from "../store";
+import { useStore, fetchBlob, clientDiag, sessionBusy, PENDING_MAX, usageFor } from "../store";
 import { UsageBar, rollReset, fmtReset } from "./UsageBar";
 import { openImageWindow } from "../popout";
 import { onEdgeGlow } from "../lib/edgeGlow";
@@ -662,7 +662,7 @@ export function Composer({ session }: { session: Session }) {
 
   // 本会话 provider 的 5h 额度重置时刻。已过点的 resetAt 按 5h 周期推到下一个未来边界 ——
   // 和用量条的倒计时共用 rollReset,免得菜单里写出"剩 0m"这种立刻就发的选项。
-  const usage = sessionProvider(session) === "kimi" ? state.usageKimi : state.usage;
+  const usage = usageFor(state, sessionProvider(session));
   const limitResetAt = rollReset(usage.session.resetAt, "5h");
 
   // 模型菜单的行 = 原列表,每个模型只出现一次(「默认」「当前」都只是挂在某一行上的标记,不再另复制一行)。

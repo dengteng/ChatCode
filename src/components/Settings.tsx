@@ -478,6 +478,7 @@ function AccountTab() {
   const { state, authAction, setCnEndpoint, refreshModelCatalog, requestHomeModels, setAutoResume, setCollab } = useStore();
   useEffect(() => { requestHomeModels(); }, []); // 默认模型下拉要列表;首页没打开过时 homeModels 是空的
   const c = state.auth?.claude;
+  const x = state.auth?.codex; // ChatGPT 订阅,走 codex CLI 的登录态
   const provs = state.auth?.providers ?? {};
   const catalogAt = state.auth?.catalogAt ?? 0;
   const cnList = Object.values(provs).filter((p) => p.cnAvailable || p.baseUrlCN).map((p) => p.label);
@@ -506,6 +507,22 @@ function AccountTab() {
           {c?.loggedIn
             ? <button {...btnPress(() => authAction("claude", "logout"))}>{t("登出")}</button>
             : <button className="primary" disabled={!c?.installed} {...btnPress(() => authAction("claude", "login"))}>{t("登录")}</button>}
+        </div>
+      </div>
+
+      <div className="provider-row">
+        <div className="provider-id"><ProviderLogo name="ChatGPT" cls="openai" ini="O" /><div><b>ChatGPT</b><div className="muted">{x?.version ? `OpenAI · codex v${x.version}` : "OpenAI · codex"}</div></div></div>
+        <div className="provider-status">
+          {!x ? <span className="muted">{t("检测中…")}</span> :
+            x.loggedIn ? <><Dot ok /> {t("已登录")} <span className="muted" title={x.account}>{x.method}</span></> :
+            !x.installed ? <><Dot ok={false} /> <span className="muted">{t("未安装 codex")}</span></> :
+            <><Dot ok={false} /> {t("未登录")}</>}
+        </div>
+        <div className="provider-actions">
+          {x?.loggedIn
+            ? <button {...btnPress(() => authAction("codex", "logout"))}>{t("登出")}</button>
+            : <button className="primary" disabled={!x} title={x && !x.installed ? "npm i -g @openai/codex && codex login" : undefined}
+                {...btnPress(() => authAction("codex", "login"))}>{x && !x.installed ? t("安装并登录") : t("登录")}</button>}
         </div>
       </div>
 

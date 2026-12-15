@@ -1,0 +1,474 @@
+// Codex(ChatGPT 订阅)会话引擎。
+// 把 OpenAI 官方 `codex app-server`(stdio JSON-RPC,换行分隔)包成和 Claude Agent SDK `query()` 同形的对象:
+// 异步迭代吐 SDK 形状的消息(system/init、stream_event、assistant、user tool_result、result),
+// 外加 interrupt / setModel / setPermissionMode 等控制方法。server.mjs 的 spawnAgent 只在起进程那一处二选一,
+// 权限卡片、日志落盘、前端渲染全部照旧 —— 它们本来就只认 SDK 消息。
+//
+// 为什么是 app-server 不是 @openai/codex-sdk:SDK 是 `codex exec` 的薄封装,没有文本增量、不能交互审批。
+// 认证走用户自己 `codex login` 的 ChatGPT 账号,ChatCode 不碰凭证文件。
+// shortcut: 协议标 experimental、迭代很快(0.153 曾删掉审批选项把 happy 整个弄崩)。
+// 照 0.177 写,版本不同只提示不拦;协议真变了,改这一个文件。
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+
+export const CODEX_TESTED = "0.177";
+
+// codex 在哪:测试可用 CHAT_CODE_CODEX_BIN 指定,否则在 PATH 里找(打包版的 PATH 来自登录 shell,见 main.rs child_path)
+export function findCodex(env = process.env) {
+  if (env.CHAT_CODE_CODEX_BIN) return env.CHAT_CODE_CODEX_BIN;
+  for (const dir of String(env.PATH || "").split(":")) {
+    if (!dir) continue;
+    const f = path.join(dir, "codex");
+    try { fs.accessSync(f, fs.constants.X_OK); return f; } catch {}
+  }
+  return null;
+}
+
+// ChatCode 的权限档位 → codex 的审批策略 + 沙箱。
+// 逐条审批对应 untrusted(只读类命令直接跑,其余都问),最贴近 Claude 的 default。
+const MODES = {
+  default: { approvalPolicy: "untrusted", sandbox: "workspace-write" },
+  acceptEdits: { approvalPolicy: "on-request", sandbox: "workspace-write" },
+  auto: { approvalPolicy: "on-request", sandbox: "workspace-write" },
+  plan: { approvalPolicy: "on-request", sandbox: "read-only" },
+  bypassPermissions: { approvalPolicy: "never", sandbox: "danger-full-access" },
+};
+const modeOf = (m) => MODES[m] || MODES.default;
+const sandboxPolicy = (mode) => ({
+  "read-only": { type: "readOnly", networkAccess: false },
+  "workspace-write": { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
+  "danger-full-access": { type: "dangerFullAccess" },
+})[mode];
+
+// unified diff → Edit 卡片要的 old/new。多个 hunk 首尾相接,够看清改了什么。
+export function diffToEdit(diff) {
+  const oldL = [], newL = [];
+  for (const l of String(diff || "").split("\n")) {
+    if (l.startsWith("@@") || l.startsWith("---") || l.startsWith("+++") || l.startsWith("\\")) continue;
+    if (l.startsWith("-")) oldL.push(l.slice(1));
+    else if (l.startsWith("+")) newL.push(l.slice(1));
+    else { const c = l.startsWith(" ") ? l.slice(1) : l; oldL.push(c); newL.push(c); }
+  }
+  return { old_string: oldL.join("\n"), new_string: newL.join("\n") };
+}
+
+// fileChange 条目 → 一组 tool_use(每个文件一张卡)。新建 = Write,修改 = Edit,删除/改名走 Bash 卡的样子说清楚。
+export function fileChangeBlocks(item) {
+  return (item.changes || []).map((c, i) => {
+    const id = `${item.id}:${i}`;
+    const k = c.kind?.type;
+    if (k === "add") return { type: "tool_use", id, name: "Write", input: { file_path: c.path, content: diffToEdit(c.diff).new_string } };
+    if (k === "delete") return { type: "tool_use", id, name: "Bash", input: { command: `rm ${c.path}`, description: "删除文件" } };
+    const moved = c.kind?.move_path ? { description: `改名为 ${c.kind.move_path}` } : {};
+    return { type: "tool_use", id, name: "Edit", input: { file_path: c.path, ...diffToEdit(c.diff), ...moved } };
+  });
+}
+
+// 一个 codex 条目 → tool_use 块(没有对应卡片的返回空)
+function toolBlocks(item) {
+  switch (item.type) {
+    case "commandExecution": return [{ type: "tool_use", id: item.id, name: "Bash", input: { command: item.command } }];
+    case "fileChange": return fileChangeBlocks(item);
+    case "mcpToolCall": return [{ type: "tool_use", id: item.id, name: `mcp__${item.server}__${item.tool}`, input: item.arguments ?? {} }];
+    case "webSearch": {
+      const a = item.action || {};
+      const query = item.query || a.query || a.url || "";
+      return [{ type: "tool_use", id: item.id, name: a.type === "openPage" ? "WebFetch" : "WebSearch", input: a.type === "openPage" ? { url: a.url || query } : { query } }];
+    }
+    default: return [];
+  }
+}
+
+// 条目结束 → tool_result 块,和 toolBlocks 一一对应
+function resultBlocks(item) {
+  switch (item.type) {
+    case "commandExecution": {
+      const declined = item.status === "declined";
+      const out = declined ? "用户拒绝了此命令" : (item.aggregatedOutput ?? "") + (item.exitCode ? `\n(exit ${item.exitCode})` : "");
+      return [{ type: "tool_result", tool_use_id: item.id, content: out, is_error: item.status !== "completed" || !!item.exitCode }];
+    }
+    case "fileChange": {
+      const ok = item.status === "completed";
+      const msg = ok ? "ok" : item.status === "declined" ? "用户拒绝了此修改" : "修改失败";
+      return (item.changes || []).map((_, i) => ({ type: "tool_result", tool_use_id: `${item.id}:${i}`, content: msg, is_error: !ok }));
+    }
+    case "mcpToolCall": {
+      const content = item.error ? item.error.message : (item.result?.content ?? []).map((b) => (b?.type === "text" ? b : { type: "text", text: JSON.stringify(b) }));
+      return [{ type: "tool_result", tool_use_id: item.id, content, is_error: item.status !== "completed" }];
+    }
+    case "webSearch": return [{ type: "tool_result", tool_use_id: item.id, content: item.results ? JSON.stringify(item.results).slice(0, 4000) : "ok" }];
+    default: return [];
+  }
+}
+
+// SDK 用户消息 content → codex UserInput。图片走 data URL,不落临时文件。
+export function toUserInput(content) {
+  const blocks = typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : [];
+  const out = [];
+  for (const b of blocks) {
+    if (b.type === "text" && b.text) out.push({ type: "text", text: b.text, text_elements: [] });
+    else if (b.type === "image" && b.source?.type === "base64") out.push({ type: "image", url: `data:${b.source.media_type};base64,${b.source.data}` });
+  }
+  return out;
+}
+
+const tokenOf = (u) => u ? { inputTokens: u.inputTokens, cachedInputTokens: u.cachedInputTokens, outputTokens: u.outputTokens } : { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+// Anthropic 的 input_tokens 不含缓存命中;codex 的 inputTokens 含。拆开,前端的「上下文 = in + cacheRead」才算得对。
+const anthropicUsage = (t) => ({
+  input_tokens: Math.max(0, t.inputTokens - t.cachedInputTokens),
+  cache_read_input_tokens: t.cachedInputTokens,
+  cache_creation_input_tokens: 0,
+  output_tokens: t.outputTokens,
+});
+
+// ---- 订阅额度(用量条的 5h / 周两格)----
+// RateLimitSnapshot 的 primary/secondary 不保证哪个是 5h:按窗口长度认,认不出再按先后。
+// resetsAt 按秒给(防御:像毫秒的就不乘)。过去的重置时刻不要,和 Claude/Kimi 的规矩一样。
+const windowOf = (w) => {
+  if (!w) return { usedPct: null, resetAt: null };
+  const ms = w.resetsAt == null ? null : w.resetsAt < 1e12 ? w.resetsAt * 1000 : w.resetsAt;
+  return { usedPct: Number.isFinite(w.usedPercent) ? w.usedPercent : null, resetAt: ms && ms > Date.now() ? ms : null };
+};
+export function toCodexUsage(snap) {
+  const ws = [snap?.primary, snap?.secondary].filter(Boolean);
+  const five = ws.find((w) => w.windowDurationMins && w.windowDurationMins <= 6 * 60);
+  const week = ws.find((w) => w.windowDurationMins && w.windowDurationMins >= 24 * 60);
+  const known = five || week;
+  return {
+    session: windowOf(five ?? (known ? null : snap?.primary)),
+    weekly: windowOf(week ?? (known ? null : snap?.secondary)),
+  };
+}
+// 滚动更新是稀疏的:没带的窗口沿用上一份
+export const mergeRateLimits = (prev, next) => prev ? { ...prev, ...Object.fromEntries(Object.entries(next || {}).filter(([, v]) => v != null)) } : next;
+
+// 一次性 RPC:起一个 app-server,握手后依次发 calls([method, params]),收齐结果就关。
+// 设置页的登录状态、没有会话在跑时的用量条都靠它。返回 { userAgent, results };起不来 / 超时返回 null。
+// stop(i, result) 返回 true 就提前收工(比如没登录就不必再读额度)。
+export function codexRpc(calls, { codexBin, env, timeoutMs = 15000, stop } = {}) {
+  const bin = codexBin || findCodex();
+  if (!bin) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let done = false, buf = "", userAgent = "";
+    const results = [];
+    const child = spawn(bin, ["app-server"], { env: env || process.env, stdio: ["pipe", "pipe", "ignore"] });
+    const end = (v) => { if (done) return; done = true; clearTimeout(t); try { child.kill(); } catch {} resolve(v); };
+    const t = setTimeout(() => end(null), timeoutMs);
+    const send = (o) => { try { child.stdin.write(JSON.stringify(o) + "\n"); } catch {} };
+    const next = () => {
+      const i = results.length;
+      if (i >= calls.length) return end({ userAgent, results });
+      send({ id: i + 2, method: calls[i][0], params: calls[i][1] ?? {} });
+    };
+    child.once("error", () => end(null));
+    child.once("exit", () => end(null));
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        let m; try { m = JSON.parse(buf.slice(0, i)); } catch { m = null; }
+        buf = buf.slice(i + 1);
+        if (m?.id === 1) { userAgent = m.result?.userAgent || ""; send({ method: "initialized" }); next(); }
+        else if (m?.id === results.length + 2 && !m.method) {
+          results.push(m.error ? null : m.result);
+          if (stop?.(results.length - 1, m.result)) end({ userAgent, results });
+          else next();
+        }
+      }
+    });
+    send({ id: 1, method: "initialize", params: { clientInfo: { name: "chatcode", title: "ChatCode", version: "0" }, capabilities: null } });
+  });
+}
+
+// 读额度。返回 RateLimitSnapshot;没登录 / 读不到返回 null。
+export async function readCodexRateLimits(opts) {
+  const r = await codexRpc([["account/read"], ["account/rateLimits/read"]], { ...opts, stop: (i, res) => i === 0 && !res?.account });
+  return r?.results[1]?.rateLimits ?? null;
+}
+
+// 设置页「大模型账号」里 ChatGPT 那一行。installed 只看找不找得到 codex,起不来也算装了(状态显示未登录)。
+const PLAN = { free: "Free", go: "Go", plus: "Plus", pro: "Pro", prolite: "Pro Lite", promax: "Pro Max", team: "Team", business: "Business", enterprise: "Enterprise", edu: "Edu" };
+export async function readCodexAccount(opts = {}) {
+  if (!(opts.codexBin || findCodex())) return { installed: false, loggedIn: false, method: "", version: "" };
+  const r = await codexRpc([["account/read"]], opts);
+  const acc = r?.results[0]?.account;
+  const version = /\/(\d+\.\d+\.\d+)/.exec(r?.userAgent || "")?.[1] || "";
+  if (!acc) return { installed: true, loggedIn: false, method: "", version };
+  const method = acc.type === "chatgpt" ? `ChatGPT${PLAN[acc.planType] ? " " + PLAN[acc.planType] : ""}` : acc.type === "apiKey" ? "API Key" : acc.type;
+  return { installed: true, loggedIn: true, method, account: acc.email || "", version, subscription: acc.type === "chatgpt" };
+}
+
+export function codexQuery({ prompt, options = {} }) {
+  const bin = options.codexBin || findCodex(); // 用 sidecar 自己的 env:options.env 剔掉了 CHAT_CODE_* 覆盖项
+  // ---- 出口:SDK 形状的消息队列 ----
+  const outQ = [];
+  let wake = null, finished = false, failure = null;
+  const emit = (m) => { outQ.push(m); wake?.(); };
+  const finish = (err) => { if (finished) return; finished = true; failure = err || null; wake?.(); };
+
+  // ---- 状态 ----
+  let child = null, threadId = null, turnId = null, turnDone = null;
+  let model = options.model || null;
+  let effort = options.effort || null;
+  let mode = options.permissionMode || "default";
+  let totals = tokenOf(null), turnStartTotals = tokenOf(null), contextWindow = null;
+  const items = new Map();   // itemId → 最新条目(审批请求只给 itemId,要回查改的是哪些文件)
+  const shown = new Set();   // 已经吐过 tool_use 的条目
+  const openText = new Set(); // 正在流式输出的 agentMessage
+  let lastText = "", turnT0 = 0;
+  let rateLimits = null; // 最近一份额度快照(滚动更新要合并进它)
+  let inTurn = false; // 本轮的 result 已发过就不再发(压缩可能既报 thread/compacted 又报 turn/completed)
+  const sid = () => threadId || "";
+
+  // ---- JSON-RPC ----
+  let nextId = 0;
+  const pending = new Map();
+  const send = (obj) => { try { child?.stdin.write(JSON.stringify(obj) + "\n"); } catch {} };
+  const request = (method, params) => new Promise((resolve, reject) => {
+    const id = ++nextId;
+    pending.set(id, { resolve, reject, method });
+    send({ id, method, params });
+  });
+
+  const streamEv = (event) => emit({ type: "stream_event", event, parent_tool_use_id: null, session_id: sid(), uuid: crypto.randomUUID() });
+  const assistant = (content, extra = {}) => emit({ type: "assistant", message: { id: crypto.randomUUID(), role: "assistant", model: model || "", content, ...extra }, parent_tool_use_id: null, session_id: sid(), uuid: crypto.randomUUID() });
+  const userResult = (content) => emit({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: sid(), uuid: crypto.randomUUID() });
+  const closeText = (itemId) => { if (openText.delete(itemId)) streamEv({ type: "content_block_stop", index: 0 }); };
+  const showTool = (item) => {
+    if (shown.has(item.id)) return;
+    const blocks = toolBlocks(item);
+    if (!blocks.length) return;
+    shown.add(item.id);
+    assistant(blocks);
+  };
+  const todoUpdate = (plan) => {
+    const id = crypto.randomUUID();
+    const todos = plan.map((s) => ({ content: s.step, activeForm: s.step, status: s.status === "inProgress" ? "in_progress" : s.status }));
+    assistant([{ type: "tool_use", id, name: "TodoWrite", input: { todos } }]);
+    userResult([{ type: "tool_result", tool_use_id: id, content: "ok" }]);
+  };
+
+  function onNotification(method, p) {
+    if (p?.threadId && threadId && p.threadId !== threadId) return; // 子线程(协作 agent)的事件不进主时间线
+    switch (method) {
+      case "item/agentMessage/delta":
+        if (!openText.has(p.itemId)) { openText.add(p.itemId); streamEv({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }); }
+        streamEv({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: p.delta } });
+        break;
+      case "item/started":
+        items.set(p.item.id, p.item);
+        if (p.item.type !== "fileChange" || p.item.changes?.length) showTool(p.item);
+        break;
+      case "item/completed": {
+        const it = p.item;
+        items.set(it.id, it);
+        if (it.type === "agentMessage") {
+          closeText(it.id);
+          if (it.text) { lastText = it.text; assistant([{ type: "text", text: it.text }]); }
+        } else if (it.type === "contextCompaction") {
+          emit({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: null, post_tokens: null }, session_id: sid(), uuid: crypto.randomUUID() });
+        } else {
+          showTool(it);
+          const r = resultBlocks(it);
+          if (r.length) userResult(r);
+        }
+        break;
+      }
+      case "turn/plan/updated":
+        if (p.plan?.length) todoUpdate(p.plan);
+        break;
+      case "thread/tokenUsage/updated": {
+        totals = tokenOf(p.tokenUsage?.total);
+        contextWindow = p.tokenUsage?.modelContextWindow ?? contextWindow;
+        // message_start 带「本次请求」的输入量,前端据此画上下文进度条,并撤掉「第 N 次重试」
+        streamEv({ type: "message_start", message: { model: model || "", usage: anthropicUsage(tokenOf(p.tokenUsage?.last)) } });
+        break;
+      }
+      case "error": {
+        const m = /(\d+)\s*\/\s*(\d+)/.exec(p.error?.message || "");
+        const status = p.error?.codexErrorInfo?.responseStreamDisconnected?.httpStatusCode ?? null;
+        if (p.willRetry) emit({ type: "system", subtype: "api_retry", attempt: m ? +m[1] : 1, max_retries: m ? +m[2] : null, error_status: status, session_id: sid(), uuid: crypto.randomUUID() });
+        break;
+      }
+      case "account/rateLimits/updated":
+        rateLimits = mergeRateLimits(rateLimits, p.rateLimits);
+        options.onRateLimits?.(rateLimits);
+        break;
+      case "thread/compacted":
+        // 压缩不一定以 turn/completed 收尾,这里也能结束本轮
+        if (!inTurn) break;
+        endTurn({ status: "completed" });
+        break;
+      case "turn/completed": {
+        if (!inTurn) break;
+        endTurn(p.turn || {});
+        break;
+      }
+    }
+  }
+
+  function endTurn(t) {
+    inTurn = false;
+    for (const id of [...openText]) closeText(id);
+    const failed = t.status === "failed";
+    if (failed) {
+      const detail = t.error?.additionalDetails ? `\n${t.error.additionalDetails}` : "";
+      assistant([{ type: "text", text: `⚠️ ${t.error?.message || "Codex 本轮出错"}${detail}` }], { model: "<synthetic>" });
+    }
+    const turnTok = { inputTokens: totals.inputTokens - turnStartTotals.inputTokens, cachedInputTokens: totals.cachedInputTokens - turnStartTotals.cachedInputTokens, outputTokens: totals.outputTokens - turnStartTotals.outputTokens };
+    emit({
+      type: "result", subtype: t.status === "completed" ? "success" : "error_during_execution",
+      is_error: failed, result: lastText, duration_ms: t.durationMs ?? Date.now() - turnT0, num_turns: 1,
+      total_cost_usd: 0, usage: anthropicUsage(turnTok),
+      modelUsage: contextWindow && model ? { [model]: { contextWindow } } : {},
+      session_id: sid(), uuid: crypto.randomUUID(),
+    });
+    turnId = null;
+    turnDone?.();
+    // 一轮下来额度变了:顺手在这条连接上读一次完整快照(不另起进程)
+    if (options.onRateLimits) request("account/rateLimits/read", {}).then((r) => {
+      if (r?.rateLimits) { rateLimits = r.rateLimits; options.onRateLimits(rateLimits); }
+    }, () => {});
+  }
+
+  // 审批:复用 server.mjs 的 canUseTool —— 卡片、手机推送、会话级自动同意都在那边
+  async function ask(toolName, input, reason) {
+    if (!options.canUseTool) return { behavior: "allow" };
+    try { return await options.canUseTool(toolName, input, { decisionReason: reason || undefined }); }
+    catch { return { behavior: "deny" }; }
+  }
+  async function onServerRequest(id, method, p) {
+    const reply = (result) => send({ id, result });
+    switch (method) {
+      case "item/commandExecution/requestApproval": {
+        const r = await ask("Bash", { command: p.command || items.get(p.itemId)?.command || "", ...(p.reason ? { description: p.reason } : {}) }, p.reason);
+        return reply({ decision: r.behavior === "allow" ? (r.updatedPermissions?.length ? "acceptForSession" : "accept") : "decline" });
+      }
+      case "item/fileChange/requestApproval": {
+        const it = items.get(p.itemId);
+        const blocks = it ? fileChangeBlocks(it) : [];
+        const one = blocks.length === 1 ? blocks[0] : { name: "Edit", input: { file_path: blocks.map((b) => b.input.file_path).join("\n") || p.grantRoot || "", description: p.reason || "" } };
+        const r = await ask(one.name, one.input, p.reason);
+        return reply({ decision: r.behavior === "allow" ? "accept" : "decline" });
+      }
+      case "item/permissions/requestApproval": {
+        const r = await ask("Permissions", { description: p.reason || "", ...p.permissions }, p.reason);
+        const granted = {};
+        if (r.behavior === "allow") for (const [k, v] of Object.entries(p.permissions || {})) if (v != null) granted[k] = v;
+        return reply({ permissions: granted, scope: "turn" });
+      }
+      default:
+        // MCP elicitation、外部 token 刷新等 ChatCode 不支持的请求:如实回错,别让 codex 干等
+        return send({ id, error: { code: -32601, message: `ChatCode 不支持 ${method}` } });
+    }
+  }
+
+  function onLine(line) {
+    if (!line.trim()) return;
+    let m;
+    try { m = JSON.parse(line); } catch { return; }
+    if (m.method && m.id != null) onServerRequest(m.id, m.method, m.params || {}).catch(() => {});
+    else if (m.method) onNotification(m.method, m.params || {});
+    else if (m.id != null && pending.has(m.id)) {
+      const pd = pending.get(m.id);
+      pending.delete(m.id);
+      if (m.error) pd.reject(new Error(`${pd.method}: ${m.error.message || JSON.stringify(m.error)}`));
+      else pd.resolve(m.result);
+    }
+  }
+
+  async function runTurn(msg) {
+    const content = msg?.message?.content ?? msg?.message ?? "";
+    const text = typeof content === "string" ? content : (content.find?.((b) => b.type === "text")?.text ?? "");
+    const m = modeOf(mode);
+    emit({ type: "system", subtype: "init", session_id: sid(), model: model || "", cwd: options.cwd, tools: [], mcp_servers: [], slash_commands: ["compact"], skills: [], permissionMode: mode, apiKeySource: "none", uuid: crypto.randomUUID() });
+    turnT0 = Date.now();
+    turnStartTotals = totals;
+    lastText = "";
+    inTurn = true;
+    const done = new Promise((r) => (turnDone = r));
+    if (text.trim() === "/compact") {
+      emit({ type: "system", subtype: "status", status: "compacting", session_id: sid(), uuid: crypto.randomUUID() });
+      await request("thread/compact/start", { threadId });
+    } else {
+      const r = await request("turn/start", {
+        threadId, input: toUserInput(content),
+        ...(model ? { model } : {}), ...(effort ? { effort } : {}),
+        approvalPolicy: m.approvalPolicy, sandboxPolicy: sandboxPolicy(m.sandbox),
+      });
+      turnId = r?.turn?.id ?? null;
+    }
+    await done;
+  }
+
+  async function main() {
+    if (!bin) throw new Error("找不到 codex。先在终端运行 npm i -g @openai/codex,再运行 codex login 登录 ChatGPT 账号,然后重连。");
+    child = spawn(bin, ["app-server"], { cwd: options.cwd, env: options.env || process.env, stdio: ["pipe", "pipe", "pipe"] });
+    let buf = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); onLine(l); } });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (d) => options.stderr?.(d));
+    const exited = new Promise((r) => child.once("exit", (code, sig) => r({ code, sig })));
+    child.once("error", (e) => finish(e));
+    exited.then(({ code, sig }) => {
+      for (const pd of pending.values()) pd.reject(new Error(`codex 进程已退出(${sig || code})`));
+      pending.clear();
+      turnDone?.();
+      if (!finished) finish(promptEnded ? null : new Error(`codex 进程意外退出(${sig || code})`));
+    });
+
+    const init = await request("initialize", { clientInfo: { name: "chatcode", title: "ChatCode", version: options.clientVersion || "0" }, capabilities: null });
+    send({ method: "initialized" });
+    const ver = /\/(\d+\.\d+)/.exec(init?.userAgent || "")?.[1];
+    if (ver && ver !== CODEX_TESTED) options.stderr?.(`[codex] 版本 ${ver},ChatCode 按 ${CODEX_TESTED} 适配\n`);
+    const acc = await request("account/read", {});
+    if (!acc?.account && acc?.requiresOpenaiAuth) throw new Error("Codex 未登录。在终端运行 codex login 登录 ChatGPT 账号,然后重连。");
+    if (options.onRateLimits) request("account/rateLimits/read", {}).then((r) => {
+      if (r?.rateLimits) { rateLimits = r.rateLimits; options.onRateLimits(rateLimits); }
+    }, () => {});
+
+    const m = modeOf(mode);
+    const common = { cwd: options.cwd, ...(model ? { model } : {}), approvalPolicy: m.approvalPolicy, sandbox: m.sandbox,
+      ...(options.systemPrompt?.append ? { developerInstructions: options.systemPrompt.append } : {}) };
+    let t;
+    if (options.resume) {
+      try { t = await request("thread/resume", { threadId: options.resume, ...common, excludeTurns: true }); }
+      catch (e) { options.stderr?.(`No conversation found: ${e.message}\n`); throw e; } // server.mjs 认这句,自动开新上下文
+    } else t = await request("thread/start", common);
+    threadId = t?.thread?.id;
+    model = model || t?.model || t?.thread?.model || null;
+
+    for await (const msg of prompt) {
+      if (finished) break;
+      await runTurn(msg);
+    }
+    promptEnded = true;
+  }
+  let promptEnded = false;
+
+  main().then(() => { promptEnded = true; try { child?.kill(); } catch {} finish(null); },
+    (e) => { try { child?.kill(); } catch {} finish(e); });
+
+  return {
+    async *[Symbol.asyncIterator]() {
+      while (true) {
+        while (outQ.length) yield outQ.shift();
+        if (finished) { if (failure) throw failure; return; }
+        await new Promise((r) => (wake = r));
+        wake = null;
+      }
+    },
+    interrupt: async () => { if (threadId && turnId) await request("turn/interrupt", { threadId, turnId }); },
+    setModel: async (m) => { model = m || null; },
+    setPermissionMode: async (m) => { mode = m || "default"; },
+    applyFlagSettings: async (s) => { if (s && "effortLevel" in s) effort = s.effortLevel || null; },
+    getSettings: async () => ({ applied: { effort } }),
+    supportedModels: async () => [],
+    mcpServerStatus: async () => [],
+    stopTask: async () => {},
+  };
+}

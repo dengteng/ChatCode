@@ -262,7 +262,7 @@ export function modelName(models: ModelInfo[], m: ModelInfo): string {
 // 写的是产品名(claude 那条叫 "Claude"、openai 那条叫 "OpenAI Codex"),不是厂商。
 const PROVIDER_BRAND: Record<string, string> = {
   claude: "Anthropic", deepseek: "DeepSeek", kimi: "Moonshot", glm: "Zhipu",
-  qwen: "Alibaba", minimax: "MiniMax", grok: "xAI", openai: "OpenAI", gemini: "Google",
+  qwen: "Alibaba", minimax: "MiniMax", grok: "xAI", openai: "OpenAI", gemini: "Google", codex: "OpenAI",
 };
 export function providerBrand(id: string): string { return PROVIDER_BRAND[id] ?? id; }
 
@@ -365,6 +365,8 @@ export interface AuthStatus {
   claude: { installed: boolean; loggedIn: boolean; method: string; version?: string; credAt?: number }; // version = 实际在用的 claude CLI 版本;credAt = 钥匙串里凭证最后写入时刻(ms),判"登录失效后重新登录过没有"
 
   github: { installed: boolean; loggedIn: boolean; account?: string; detail?: string };
+  // ChatGPT 订阅(codex CLI 的登录态)。method = 「ChatGPT Plus」/「API Key」;subscription = 用的是订阅不是 key
+  codex?: { installed: boolean; loggedIn: boolean; method: string; account?: string; version?: string; subscription?: boolean };
   providers?: Record<string, ProviderState>;
   cnEndpoint?: boolean;           // 国内节点总开关
   collab?: boolean;               // 协作模式:Sonnet 主持 + Opus 顾问 + Haiku 子 agent(缺 = 开)

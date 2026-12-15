@@ -2,7 +2,8 @@
 // 前端(浏览器/Tauri webview)连 ws://127.0.0.1:8975,每个 session 独立跑一个 SDK query,天然支持并行任务。
 import { WebSocketServer } from "ws";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { PROVIDERS, providerOf, modelArg, envForModel, COLLAB, collabOn, collabOpts, extraModels, resolvedProvider, endpointsOf, variantsOf, setProxyPort, isCnMachine, sanitizeCatalogModels, sanitizeClaudeCatalog, applyClaudeCatalog, visibleCatalog, effectiveDefault, defaultArg, claudeBaseId, capModelFamilies } from "./providers.mjs";
+import { PROVIDERS, providerOf, modelArg, envForModel, COLLAB, collabOn, collabOpts, extraModels, resolvedProvider, endpointsOf, variantsOf, setProxyPort, isCnMachine, sanitizeCatalogModels, sanitizeClaudeCatalog, applyClaudeCatalog, visibleCatalog, effectiveDefault, defaultArg, claudeBaseId, capModelFamilies, setCodexAvailable, isCodex } from "./providers.mjs";
+import { codexQuery, findCodex, readCodexRateLimits, readCodexAccount, toCodexUsage } from "./codex-agent.mjs";
 import { accumulate, emptySpend, priceTable, ledgerAdd, ledgerStats } from "./spend.mjs";
 import { startProxy } from "./openai-proxy.mjs";
 import { capToolResults } from "./logcap.mjs";
@@ -1375,7 +1376,10 @@ async function githubAuth() {
   return { installed: true, loggedIn: auth.ok, account, detail: raw.trim().slice(0, 300) };
 }
 async function authStatus() {
-  const [claude, github] = await Promise.all([claudeAuth(), githubAuth()]);
+  const [claude, github, codex] = await Promise.all([claudeAuth(), githubAuth(), readCodexAccount({ env: agentEnv({}) })]);
+  // 设置页刚装上 codex 也能当场进模型菜单,不用重启 ChatCode;登上 ChatGPT 后顺手刷一次额度
+  setCodexAvailable(codex.installed);
+  if (codex.subscription) refreshCodexUsage(true);
   claudeLoggedIn = claude.loggedIn; // 登录/登出后前端都会调这里,用量探针据此起停(见 isClaudeLoggedIn)
   const settings = loadSettings();
   const keys = settings.providerKeys || {};
@@ -1400,7 +1404,7 @@ async function authStatus() {
   }
   // catalogAt:远程模型清单上次拉成功的时刻(0 = 还没拉到过)。设置页拿它显示「上次更新」,
   // 让「立即刷新」这个按钮有个可对照的状态,而不是点完只看见一句 toast。
-  return { claude, github, providers, cnEndpoint: !!settings.cnEndpoint, catalogAt: settings.modelCatalogAt || 0,
+  return { claude, github, codex, providers, cnEndpoint: !!settings.cnEndpoint, catalogAt: settings.modelCatalogAt || 0,
     resumeMode: settings.resumeMode === "summary" || settings.resumeMode === "full" ? settings.resumeMode : "ask",
     autoResume: settings.autoResume === true, collab: settings.collab !== false,
     debugBrowser: settings.debugBrowser || "", browsers: browserOptions() };
@@ -1623,6 +1627,12 @@ function authCommand(provider, action) {
     const bin = CLAUDE_BIN ? shQuote(CLAUDE_BIN) : "claude";
     return action === "logout" ? `${bin} /logout` : bin; // claude TUI:未登录会走 OAuth,已登录内输 /logout
   }
+  if (provider === "codex") {
+    // 没装就先装再登:npm 全局装进用户自己的 PATH,下次 authStatus 就能找到
+    const bin = findCodex();
+    if (!bin) return action === "logout" ? null : "npm i -g @openai/codex && codex login";
+    return `${shQuote(bin)} ${action === "logout" ? "logout" : "login"}`;
+  }
   return null;
 }
 
@@ -1738,6 +1748,7 @@ function contextWindowOfLog(messages) {
 let lastUsage = loadSettings().lastUsage || null;
 // Kimi 编程订阅用量(5h/周)—— 走 Kimi 自家 GET {baseUrl}/v1/usages,不经 SDK。同样落盘回显。
 let lastKimiUsage = loadSettings().lastKimiUsage || null;
+let lastCodexUsage = loadSettings().lastCodexUsage || null;
 
 // 专用用量探针:没有任何活跃会话时,账户级用量本来就没人去刷(usageSources 为空 → 数字冻结,
 // 界面停在几小时前的旧值)。这里起一个不发任何 prompt、不烧额度的常驻 SDK query,专门问 /usage。
@@ -1949,6 +1960,31 @@ async function refreshKimiUsage() {
   return lastKimiUsage;
 }
 
+// ---------- ChatGPT 订阅(Codex)额度 ----------
+// 两路来源:codex 会话在跑时,codex-agent 把 app-server 推来的额度变化回调到 setCodexUsage(实时、不另起进程);
+// 没有会话在跑时,refreshCodexUsage 起一个一次性 app-server 读一次(至多每分钟一次)。
+// 只给用过 Codex 的人读:没装 codex、或从没开过 codex 会话的用户不白起进程。
+function setCodexUsage(snap) {
+  lastCodexUsage = { ...toCodexUsage(snap), fetchedAt: Date.now(), stale: false };
+  broadcastUsage();
+}
+let codexUsageAt = 0, codexUsageBusy = false;
+async function refreshCodexUsage(force = false) {
+  if (codexUsageBusy || !findCodex()) return;
+  if (!lastCodexUsage && !loadIndex().some((e) => isCodex(e.model))) return;
+  if (!force && Date.now() - codexUsageAt < 60_000) return;
+  codexUsageBusy = true;
+  codexUsageAt = Date.now();
+  try {
+    const snap = await readCodexRateLimits({ env: agentEnv({}) });
+    if (snap) setCodexUsage(snap);
+    else if (lastCodexUsage) { // 读不到(断网 / 登出):沿用旧值,超过 5min 变灰
+      lastCodexUsage = { ...lastCodexUsage, stale: !lastCodexUsage.fetchedAt || Date.now() - lastCodexUsage.fetchedAt > 5 * 60_000 };
+      broadcastUsage();
+    }
+  } finally { codexUsageBusy = false; }
+}
+
 // ---------- 按量计费 provider 的钱包:账户余额 + 今日/本月消费 ----------
 // 余额来自 provider 自家接口(目前只有 DeepSeek 声明了 balanceApi):
 //   GET {baseUrl 去掉 /anthropic}/user/balance,Bearer = settings.providerKeys[id]
@@ -2071,9 +2107,9 @@ function broadcastWallet() { broadcast({ type: "wallet", wallet: walletPayload()
 function broadcastUsage() {
   // 两边都没有过数据才不广播。有过但被清空(换成按量计费的 key / key 被清)必须推一次 null,
   // 否则前端一直挂着旧的额度窗口 —— 那个数字已经不属于当前这把 key 了。
-  if (!lastUsage && !lastKimiUsage && !loadSettings().lastKimiUsage) return;
-  try { saveSettings({ ...loadSettings(), lastUsage, lastKimiUsage }); } catch {} // 落盘,下次启动即回显
-  const payload = JSON.stringify({ type: "usage", usage: lastUsage, kimiUsage: lastKimiUsage });
+  if (!lastUsage && !lastKimiUsage && !loadSettings().lastKimiUsage && !lastCodexUsage) return;
+  try { saveSettings({ ...loadSettings(), lastUsage, lastKimiUsage, lastCodexUsage }); } catch {} // 落盘,下次启动即回显
+  const payload = JSON.stringify({ type: "usage", usage: lastUsage, kimiUsage: lastKimiUsage, codexUsage: lastCodexUsage });
   for (const ws of wss.clients) if (ws.readyState === 1) ws.send(payload);
 }
 
@@ -2270,7 +2306,7 @@ function bumpSpend(id, msg) {
 // 自动档遇上 plan 模式提到 xhigh —— 规划不会是简单问题;模型不支持 xhigh 时 CLI 自己降档,降到哪由 syncEffort 报。
 const effortFor = (sess) => sess.effort || (sess.permMode === "plan" ? "xhigh" : null);
 // DeepSeek/GLM 这些 anthropic 兼容端点不认 effort,别给它们塞;OpenAI 由转译代理翻成 reasoning_effort
-const effortProvider = (model) => ["claude", "openai"].includes(providerOf(model));
+const effortProvider = (model) => ["claude", "openai", "codex"].includes(providerOf(model));
 // 把档位推给 CLI(apply),再读回 CLI 实际要发的档位(applied.effort:降档之后的值)广播出去。
 // 读回这步不能省:界面上显示 max,CLI 实际按 high 发,用户永远不知道。
 async function syncEffort(sess, id, apply = true, retry = true) {
@@ -2334,7 +2370,8 @@ function spawnAgent(ws, sess, { id, resume }) {
   const debugFile = cliDebugFile(id);
   const fork = !!resume && aiToolsStale(idxEntry); // 见 aiToolsStale
   debugNote(debugFile, `起进程 resume=${resume || "-"}${fork ? " fork(连接器工具有更新)" : ""} cwd=${sess.agentCwd}`);
-  const q = query({
+  // ChatGPT 订阅的模型换引擎:codex-agent.mjs 包出和 query() 同形的对象,下面的选项它只取用得上的
+  const q = (isCodex(savedModel) ? codexQuery : query)({
     prompt: queue,
     options: {
       cwd: sess.agentCwd,
@@ -2358,6 +2395,7 @@ function spawnAgent(ws, sess, { id, resume }) {
       ...(idxEntry?.permMode ? { permissionMode: thirdParty && idxEntry.permMode === "auto" ? "default" : idxEntry.permMode } : {}),
       // effort 同理进 options 启动即生效('max' 也只能这么传或走 applyFlagSettings,不进设置文件)
       ...(effortProvider(savedModel) && effortFor(sess) ? { effort: effortFor(sess) } : {}),
+      ...(isCodex(savedModel) ? { onRateLimits: setCodexUsage } : {}), // ChatGPT 额度实时推给用量条
       stderr: (m) => { stderrBuf += m; if (stderrBuf.length > 8192) stderrBuf = stderrBuf.slice(-8192); },
       // 权限走前端确认:agent 请求 -> 前端弹卡片 -> 用户点允许/拒绝
       // blockedPath/decisionReason 也要带上:被拦是因为"命令没放行"还是"路径在项目外",
@@ -2979,6 +3017,8 @@ function broadcastExcept(except, obj) {
 // 供 Grok / OpenAI-Codex / Gemini 这类只有 OpenAI 兼容端点的 provider 用。端口 = ws 端口 + 100(仅本机)。
 const PROXY_PORT = PORT + 100;
 setProxyPort(PROXY_PORT);
+// 装了 codex 才把 ChatGPT 订阅的模型放进菜单。只探一次:装完要重启 ChatCode 才出现。
+setCodexAvailable(!!findCodex());
 startProxy({
   port: PROXY_PORT,
   // 按 providerId 给出真正的上游 OpenAI 兼容 baseUrl(合并用户覆盖)
@@ -3042,6 +3082,7 @@ function scheduleUsagePoll() {
   setTimeout(async () => {
     await refreshSubscriptionUsage();
     refreshKimiUsage(); // 独立 HTTP,不和 Claude 探针互相拖慢
+    refreshCodexUsage(); // 内部限流到每分钟一次;会话在跑时额度由会话自己推
     scheduleUsagePoll(); // 下一拍的快慢由"刷新完之后"的忙闲状态决定
   }, busy ? USAGE_POLL_BUSY : USAGE_POLL_IDLE).unref();
 }
@@ -3050,6 +3091,7 @@ scheduleUsagePoll();
 // 启动即异步拉一次(不 await,不挡建连),顺手把探针提前拉起来预热(它 4s 后自己重试到拿真值为止)。
 refreshSubscriptionUsage();
 refreshKimiUsage();
+refreshCodexUsage();
 // 账户余额单独一个慢拍:它只随消费变化,不需要跟着 5h 额度那种 15s 快节奏刷。
 refreshBalances();
 setInterval(refreshBalances, 60_000).unref();
@@ -3062,8 +3104,8 @@ wss.on("connection", (ws) => {
   ws.on("error", (e) => console.error("[ws] 客户端出错:", e.message));
 
   send(ws, indexPayload());
-  if (lastUsage || lastKimiUsage) send(ws, { type: "usage", usage: lastUsage, kimiUsage: lastKimiUsage });
-  else { refreshSubscriptionUsage(); refreshKimiUsage(); }
+  if (lastUsage || lastKimiUsage || lastCodexUsage) send(ws, { type: "usage", usage: lastUsage, kimiUsage: lastKimiUsage, codexUsage: lastCodexUsage });
+  else { refreshSubscriptionUsage(); refreshKimiUsage(); refreshCodexUsage(); }
   send(ws, { type: "wallet", wallet: walletPayload() }); // 今日/本月来自落盘账本,新窗口开着就有
 
   ws.on("message", (raw) => {
@@ -3135,6 +3177,7 @@ wss.on("connection", (ws) => {
       case "usage_refresh": { // 前端在限额窗口重置那一刻请求即时刷新,不必干等下一拍轮询
         refreshSubscriptionUsage();
         refreshKimiUsage();
+        refreshCodexUsage(true);
         break;
       }
       case "stop_task": { // 停止 agent 起的后台任务(进程面板的「停止」按钮;这类没有 pid,杀不了)

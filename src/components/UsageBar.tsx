@@ -2,13 +2,13 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { LimitUsage, Session, Spend, Wallet } from "../types";
 import { contextWindowOf, sessionProvider } from "../types";
-import { useStore, useApi } from "../store";
+import { useStore, useApi, usageFor } from "../store";
 import { PERMISSION_PRESETS, presetOf, type PermissionMode } from "../permissions";
 import { ContextPanel } from "./ContextPanel";
 
 // c: 用量条
 //  1) 上下文窗口占比 —— 来自 modelUsage / message_start usage
-//  2) session 5h 限额 3) weekly 限额 —— Claude 走 SDK /usage,Kimi 走自家 /v1/usages,按 provider 各取各的
+//  2) session 5h 限额 3) weekly 限额 —— Claude 走 SDK /usage,Kimi 走自家 /v1/usages,ChatGPT 走 codex app-server,按 provider 各取各的
 export function UsageBar({ session, auto, mode, onPreset }:
   { session: Session; auto: boolean; mode: PermissionMode; onPreset: (key: string) => void }) {
   const { t } = useTranslation();
@@ -23,7 +23,7 @@ export function UsageBar({ session, auto, mode, onPreset }:
   const prov = sessionProvider(session);
   const hasLimits = prov === "claude" || !!state.auth?.providers?.[prov]?.subscriptionUsage;
   const spend = state.spend[session.id];
-  const usage = prov === "kimi" ? state.usageKimi : state.usage;
+  const usage = usageFor(state, prov);
   const { fetchedAt, stale } = usage;
   // 刚切过来还没有该 provider 的数据:立刻探一次,别干等下一轮轮询
   useEffect(() => { if (hasLimits && fetchedAt === null) refreshUsage(); }, [prov, hasLimits, fetchedAt]); // eslint-disable-line react-hooks/exhaustive-deps
