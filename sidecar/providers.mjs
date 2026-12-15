@@ -439,6 +439,8 @@ export function resolvedProvider(id, settings, { keepHidden = false } = {}) {
 // 本机装没装 codex。server.mjs 启动时探一次;没装的用户菜单里不出现 ChatGPT 那几条。
 let CODEX_ON = false;
 export function setCodexAvailable(v) { CODEX_ON = !!v; }
+// 账号实际能用的模型(model/list),读到才替换上面的默认表
+export function setCodexModels(list) { if (list?.length) PROVIDERS.codex.models = list; }
 export const isCodex = (modelValue) => PROVIDERS[providerOf(modelValue)]?.transport === "codex";
 
 export function isConfigured(providerId, keys) {

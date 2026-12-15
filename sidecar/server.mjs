@@ -2,7 +2,7 @@
 // 前端(浏览器/Tauri webview)连 ws://127.0.0.1:8975,每个 session 独立跑一个 SDK query,天然支持并行任务。
 import { WebSocketServer } from "ws";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { PROVIDERS, providerOf, modelArg, envForModel, COLLAB, collabOn, collabOpts, extraModels, resolvedProvider, endpointsOf, variantsOf, setProxyPort, isCnMachine, sanitizeCatalogModels, sanitizeClaudeCatalog, applyClaudeCatalog, visibleCatalog, effectiveDefault, defaultArg, claudeBaseId, capModelFamilies, setCodexAvailable, isCodex } from "./providers.mjs";
+import { PROVIDERS, providerOf, modelArg, envForModel, COLLAB, collabOn, collabOpts, extraModels, resolvedProvider, endpointsOf, variantsOf, setProxyPort, isCnMachine, sanitizeCatalogModels, sanitizeClaudeCatalog, applyClaudeCatalog, visibleCatalog, effectiveDefault, defaultArg, claudeBaseId, capModelFamilies, setCodexAvailable, setCodexModels, isCodex } from "./providers.mjs";
 import { codexQuery, findCodex, readCodexRateLimits, readCodexAccount, toCodexUsage } from "./codex-agent.mjs";
 import { accumulate, emptySpend, priceTable, ledgerAdd, ledgerStats } from "./spend.mjs";
 import { startProxy } from "./openai-proxy.mjs";
@@ -1380,6 +1380,12 @@ async function authStatus() {
   // 设置页刚装上 codex 也能当场进模型菜单,不用重启 ChatCode;登上 ChatGPT 后顺手刷一次额度
   setCodexAvailable(codex.installed);
   if (codex.subscription) refreshCodexUsage(true);
+  // 菜单跟账号走:Plus 和 Pro 能用的模型不一样,写死的表会选到用不了的
+  if (codex.models?.length && JSON.stringify(codex.models) !== JSON.stringify(loadSettings().codexModels)) {
+    saveSettings({ ...loadSettings(), codexModels: codex.models });
+    setCodexModels(codex.models);
+    for (const [sid, sess] of sessions) reportModels(null, sid, sess.q);
+  }
   claudeLoggedIn = claude.loggedIn; // 登录/登出后前端都会调这里,用量探针据此起停(见 isClaudeLoggedIn)
   const settings = loadSettings();
   const keys = settings.providerKeys || {};
@@ -2792,7 +2798,7 @@ async function restartAgentCwd(ws, sess, id, newCwd, keepRunning = false) {
   sess.generation++;            // 立即作废旧循环:不再转发消息、不做清理
   sess.agentCwd = newCwd;
   sess.sdkSessionId = null;     // 全新会话,丢弃旧 session id
-  try { oldQ?.interrupt?.(); } catch {}
+  oldQ?.interrupt?.()?.catch?.(() => {}); // 异步 reject(旧进程先关)不接住会掀翻 sidecar
   oldQueue?.end();
   await Promise.race([oldLoop, new Promise((r) => setTimeout(r, 5000))]); // 等旧进程退出
   spawnAgent(ws, sess, { id, resume: undefined });
@@ -2807,7 +2813,7 @@ async function restartAgent(ws, sess, id, keepRunning = false) {
   const oldLoop = sess.loopDone;
   const resume = sess.sdkSessionId ?? undefined;
   sess.generation++;            // 立即作废旧循环
-  try { oldQ?.interrupt?.(); } catch {}
+  oldQ?.interrupt?.()?.catch?.(() => {}); // 异步 reject(旧进程先关)不接住会掀翻 sidecar
   oldQueue?.end();
   await Promise.race([oldLoop, new Promise((r) => setTimeout(r, 5000))]);
   spawnAgent(ws, sess, { id, resume });
@@ -3019,6 +3025,7 @@ const PROXY_PORT = PORT + 100;
 setProxyPort(PROXY_PORT);
 // 装了 codex 才把 ChatGPT 订阅的模型放进菜单。只探一次:装完要重启 ChatCode 才出现。
 setCodexAvailable(!!findCodex());
+setCodexModels(loadSettings().codexModels);
 startProxy({
   port: PROXY_PORT,
   // 按 providerId 给出真正的上游 OpenAI 兼容 baseUrl(合并用户覆盖)

@@ -193,13 +193,19 @@ export async function readCodexRateLimits(opts) {
 const PLAN = { free: "Free", go: "Go", plus: "Plus", pro: "Pro", prolite: "Pro Lite", promax: "Pro Max", team: "Team", business: "Business", enterprise: "Enterprise", edu: "Edu" };
 export async function readCodexAccount(opts = {}) {
   if (!(opts.codexBin || findCodex())) return { installed: false, loggedIn: false, method: "", version: "" };
-  const r = await codexRpc([["account/read"]], opts);
+  const r = await codexRpc([["account/read"], ["model/list", {}]], { ...opts, stop: (i, res) => i === 0 && !res?.account });
   const acc = r?.results[0]?.account;
   const version = /\/(\d+\.\d+\.\d+)/.exec(r?.userAgent || "")?.[1] || "";
   if (!acc) return { installed: true, loggedIn: false, method: "", version };
   const method = acc.type === "chatgpt" ? `ChatGPT${PLAN[acc.planType] ? " " + PLAN[acc.planType] : ""}` : acc.type === "apiKey" ? "API Key" : acc.type;
-  return { installed: true, loggedIn: true, method, account: acc.email || "", version, subscription: acc.type === "chatgpt" };
+  return { installed: true, loggedIn: true, method, account: acc.email || "", version, subscription: acc.type === "chatgpt", models: toCodexModels(r.results[1]?.data) };
 }
+
+// model/list → 菜单行(形状同 providers.mjs 里 codex 那几条)
+export const toCodexModels = (data) => (data || []).filter((m) => !m.hidden).map((m) => ({
+  value: `codex/${m.id}`, model: m.id, displayName: m.displayName || m.id, description: `${m.id} · ChatGPT 订阅`, provider: "codex",
+  supportedEffortLevels: (m.supportedReasoningEfforts || []).map((e) => e.reasoningEffort),
+}));
 
 export function codexQuery({ prompt, options = {} }) {
   const bin = options.codexBin || findCodex(); // 用 sidecar 自己的 env:options.env 剔掉了 CHAT_CODE_* 覆盖项

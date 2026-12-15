@@ -23,6 +23,7 @@ if (process.argv[2] === "--fake") {
       if (m.method === "initialize") out({ id: m.id, result: { userAgent: "chatcode/0.177.4 (test)" } });
       else if (m.method === "account/read") out({ id: m.id, result: { account: { type: "chatgpt", email: "a@b.c", planType: "plus" }, requiresOpenaiAuth: true } });
       else if (m.method === "thread/start") out({ id: m.id, result: { thread: { id: T, model: "gpt-x" }, model: "gpt-x" } });
+      else if (m.method === "model/list") out({ id: m.id, result: { data: [{ id: "gpt-a", displayName: "GPT-A", hidden: false, supportedReasoningEfforts: [{ reasoningEffort: "low" }] }, { id: "gpt-h", hidden: true }] } });
       else if (m.method === "account/rateLimits/read") out({ id: m.id, result: { rateLimits: SNAP } });
       else if (m.method === "turn/interrupt") { out({ id: m.id, result: {} }); out({ method: "turn/completed", params: { threadId: T, turn: { id: U, status: "interrupted" } } }); }
       else if (m.method === "turn/start") {
@@ -119,7 +120,8 @@ if (process.argv[2] === "--fake") {
   assert.equal((await readCodexRateLimits({ codexBin: bin })).primary.usedPercent, 42);
   assert.equal(await readCodexRateLimits({ codexBin: path.join(dir, "nope") }), null);
   // 设置页登录状态:套餐名、版本号从 userAgent 里抠
-  assert.deepEqual(await readCodexAccount({ codexBin: bin }), { installed: true, loggedIn: true, method: "ChatGPT Plus", account: "a@b.c", version: "0.177.4", subscription: true });
+  assert.deepEqual(await readCodexAccount({ codexBin: bin }), { installed: true, loggedIn: true, method: "ChatGPT Plus", account: "a@b.c", version: "0.177.4", subscription: true,
+    models: [{ value: "codex/gpt-a", model: "gpt-a", displayName: "GPT-A", description: "gpt-a · ChatGPT 订阅", provider: "codex", supportedEffortLevels: ["low"] }] }); // 隐藏模型不进菜单
   fs.rmSync(dir, { recursive: true, force: true });
   console.log("codex-agent ok");
 }
