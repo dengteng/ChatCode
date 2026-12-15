@@ -95,6 +95,7 @@
     "qwen4-max"
   ],
   "minimax": [
+    "DeepSeek-Flash",
     "MiniMax-M2",
     "MiniMax-M2.1",
     "MiniMax-M2.5",
@@ -103,7 +104,8 @@
     "MiniMax-M2.7-highspeed",
     "MiniMax-M3",
     "MiniMax-M3.1-Flash",
-    "MiniMax-M4"
+    "MiniMax-M4",
+    "MiniMax-M4-Highspeed"
   ],
   "grok": [
     "grok-4.20-0309-non-reasoning",
