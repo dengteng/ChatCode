@@ -159,16 +159,18 @@ export const PROVIDERS = {
     id: "minimax", label: "MiniMax", transport: "anthropic", subscriptionUsage: false, vision: false,
     baseUrl: "https://api.minimax.io/anthropic",
     baseUrlCN: "https://api.minimaxi.com/anthropic",
-    smallFast: "MiniMax-M3.1-Flash",
+    smallFast: "MiniMax-M4-Highspeed",
     models: [
       // MiniMax-M4(2026-12-03 发布)。新一代旗舰,取代 M3。原生多模态,vision: true 覆盖 provider 级的 false。
       // 未写 price:同家现有条目都没写价(见顶部 price 说明)。
       { value: "minimax/MiniMax-M4", model: "MiniMax-M4", displayName: "MiniMax M4", description: "MiniMax-M4 · 最强 · 看图", provider: "minimax", contextWindow: 1_000_000, vision: true },
+      // MiniMax-M4-Highspeed(2026-12-14 发布)。M4 代高速档,取代 M3.1-Flash。原生多模态,vision: true 覆盖 provider 级的 false。
+      // 未写 price:同家现有条目都没写价(见顶部 price 说明)。
+      { value: "minimax/MiniMax-M4-Highspeed", model: "MiniMax-M4-Highspeed", displayName: "MiniMax M4 Highspeed", description: "MiniMax-M4-Highspeed · 快 · 看图", provider: "minimax", contextWindow: 1_000_000, vision: true },
       // 2026-12-03 下架:被 MiniMax-M4 取代(新一代旗舰)。加 hidden,老会话仍可用。
       { value: "minimax/MiniMax-M3", model: "MiniMax-M3", displayName: "MiniMax M3", description: "MiniMax-M3 · 最强 · 看图", provider: "minimax", contextWindow: 1_000_000, vision: true, hidden: true },
-      // MiniMax-M3.1-Flash(2026-10-19 发布)。新一代 flash 档,原生多模态,vision: true 覆盖 provider 级的 false。
-      // 未写 price:同家现有条目都没写价(见顶部 price 说明)。
-      { value: "minimax/MiniMax-M3.1-Flash", model: "MiniMax-M3.1-Flash", displayName: "MiniMax M3.1 Flash", description: "MiniMax-M3.1-Flash · 快 · 看图", provider: "minimax", contextWindow: 1_000_000, vision: true },
+      // 2026-12-14 下架:被 MiniMax-M4-Highspeed 取代(新一代高速档)。加 hidden,老会话仍可用。smallFast 已改指 MiniMax-M4-Highspeed。
+      { value: "minimax/MiniMax-M3.1-Flash", model: "MiniMax-M3.1-Flash", displayName: "MiniMax M3.1 Flash", description: "MiniMax-M3.1-Flash · 快 · 看图", provider: "minimax", contextWindow: 1_000_000, vision: true, hidden: true },
       // 2026-10-20 下架:models.dev 标 deprecated,被 MiniMax-M3.1-Flash 取代。加 hidden,老会话仍可用。
       { value: "minimax/MiniMax-M2", model: "MiniMax-M2", displayName: "MiniMax M2", description: "MiniMax-M2 · 编码", provider: "minimax", contextWindow: 200_000, hidden: true },
     ],
