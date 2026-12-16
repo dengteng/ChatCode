@@ -251,6 +251,13 @@
         "vision": true
       },
       {
+        "model": "MiniMax-M4-Highspeed",
+        "displayName": "MiniMax M4 Highspeed",
+        "description": "MiniMax-M4-Highspeed · 快 · 看图",
+        "contextWindow": 1000000,
+        "vision": true
+      },
+      {
         "model": "MiniMax-M3",
         "displayName": "MiniMax M3",
         "description": "MiniMax-M3 · 最强 · 看图",
@@ -263,7 +270,8 @@
         "displayName": "MiniMax M3.1 Flash",
         "description": "MiniMax-M3.1-Flash · 快 · 看图",
         "contextWindow": 1000000,
-        "vision": true
+        "vision": true,
+        "hidden": true
       },
       {
         "model": "MiniMax-M2",
