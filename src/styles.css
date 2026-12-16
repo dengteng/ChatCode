@@ -1820,6 +1820,8 @@ kbd { font: 10px Menlo, monospace; color: var(--muted); }
 /* 分栏方向切换:只有一个图标,左右 padding 收窄成方块,别顶着"保存"撑成一条 */
 .feditor-actions button.feditor-layout { padding: 4px 8px; display: flex; align-items: center; color: var(--muted); }
 .feditor-actions button.feditor-layout:hover { color: var(--text); }
+/* 查看模式下拉:和旁边按钮同高同边框,别用 perm-picker 的透明边框和 margin-left:auto */
+.feditor-actions .feditor-mode { margin-left: 0; padding: 3px 6px; border-color: var(--border); background: var(--bg); color: var(--text); border-radius: 7px; }
 .feditor-err { padding: 6px 14px; color: #e5484d; font: 11px Menlo, monospace; border-bottom: 1px solid var(--border); }
 .feditor-err button { margin-left: 10px; }
 /* 服务器文件:头部换成橙色,和本机文件一眼区分开(改服务器的代价更大) */

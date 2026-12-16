@@ -15,7 +15,6 @@ import { html } from "@codemirror/lang-html";
 import { json } from "@codemirror/lang-json";
 import { javascript } from "@codemirror/lang-javascript";
 import { useTranslation } from "react-i18next";
-import { Eye, EyeOff } from "lucide-react";
 import { remoteCall } from "../lib/remote";
 
 // app 内可编辑的文本类型;md 额外支持实时渲染预览。CodeMirror 6 对无对应语言包的类型也能纯文本编辑,
@@ -131,6 +130,7 @@ const detectDark = () => {
  *  两条约束同时管两边:谁也不能窄于 SPLIT_MIN_PX,谁也不能吃掉 90% 以上 ——
  *  面板窄于 500px 时 50px 比 10% 还大,那就是 50px 说了算。
  *  面板窄到 100px 以下两条约束会打架(下限反超上限),这种时候退回五五开,别乱夹。 */
+type ViewMode = "src" | "prev" | "split";
 const SPLIT_MIN_PX = 50;
 export const clampFrac = (f: number, size: number) => {
   const lo = Math.max(0.1, SPLIT_MIN_PX / size), hi = Math.min(0.9, 1 - SPLIT_MIN_PX / size);
@@ -155,14 +155,17 @@ export function FileEditor({ path, name, onClose, windowed, remote }: { path: st
   const sum = useRef("");
   const backedUp = useRef(false);
   const [conflict, setConflict] = useState(false);
-  // 用户手动开关。记进 localStorage:关掉的人多半是想专心写源码,每开一个文件再关一次很烦(同 vert)。
-  // 默认开 —— 只有显式存过 "0" 才算关。
-  const [previewOn, setPreviewOn] = useState(() => localStorage.getItem("ChatCode-feditor-preview") !== "0");
-  const togglePreview = () => setPreviewOn((v) => {
-    localStorage.setItem("ChatCode-feditor-preview", v ? "0" : "1");
-    return !v;
+  // 查看模式:只看源码 / 只看预览 / 对比查看。记进 localStorage(同 vert),每开一个文件再切一次很烦。
+  // 默认对比;旧版预览开关存过 "0"(关预览)的,迁成只看源码。
+  const [viewMode, setViewModeState] = useState<ViewMode>(() => {
+    const m = localStorage.getItem("ChatCode-feditor-mode");
+    if (m === "src" || m === "prev" || m === "split") return m;
+    return localStorage.getItem("ChatCode-feditor-preview") === "0" ? "src" : "split";
   });
-  const preview = canPreview && previewOn;   // 真的要分栏吗(下游的分栏/拖动条/同步滚动全看它)
+  const setViewMode = (m: ViewMode) => { localStorage.setItem("ChatCode-feditor-mode", m); setViewModeState(m); };
+  const preview = canPreview && viewMode !== "src";        // 预览栏在不在(资源读盘/预览渲染看它)
+  const srcOnlyHidden = canPreview && viewMode === "prev"; // 只看预览:源码栏藏起来(不卸载,保住撤销历史)
+  const splitView = preview && !srcOnlyHidden;             // 两栏并排(拖动条/方向切换/同步滚动看它)
   const [dark, setDark] = useState(detectDark);
   // 主题实时切换时跟着换 CodeMirror 配色(data-theme 变化用 MutationObserver 监听)
   useEffect(() => {
@@ -306,11 +309,11 @@ export function FileEditor({ path, name, onClose, windowed, remote }: { path: st
   // 浮窗拖角缩放会改可用宽高,存着的比例可能把某一边压到 50px 以下 —— 跟着回夹一次
   useEffect(() => {
     const el = bodyRef.current;
-    if (!el || !preview) return;
+    if (!el || !splitView) return;
     const ro = new ResizeObserver(() => setSplit((f) => clampFrac(f, vert ? el.clientHeight : el.clientWidth)));
     ro.observe(el);
     return () => ro.disconnect();
-  }, [preview, vert]);
+  }, [splitView, vert]);
 
   // 浮窗位置(初始居中);宽高交给 CSS resize 拖角缩放,不受控免打架
   const [pos, setPos] = useState(() => ({ x: Math.max(20, (window.innerWidth - 1100) / 2), y: Math.max(20, (window.innerHeight - 760) / 2) }));
@@ -478,18 +481,17 @@ export function FileEditor({ path, name, onClose, windowed, remote }: { path: st
           <span className="feditor-path" title={remote ? `${remote.host}:${realPath}` : path}>{remote ? `${remote.host}:${realPath}` : path}</span>
           <div className="feditor-actions">
             {status && <span className="muted">{status}</span>}
-            {/* 预览开关。只在有预览可看的类型上出现(md/html);关掉后整个右栏连同拖动条一起消失,
-                源码栏铺满。这个状态是记住的 —— 图标画当前状态(眼睛开/闭),和下面那个方向按钮不同,
-                因为"预览现在是开是关"一眼要能看出来。 */}
+            {/* 查看模式:只在有预览可看的类型上出现(md/html) */}
             {canPreview && (
-              <button className="ghost feditor-layout" title={previewOn ? t("关闭预览") : t("开启预览")}
-                onMouseDown={(e) => { if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); togglePreview(); }}>
-                {previewOn ? <Eye size={13} /> : <EyeOff size={13} />}
-              </button>
+              <select className="perm-picker feditor-mode" value={viewMode}
+                onMouseDown={(e) => e.stopPropagation()}
+                onChange={(e) => setViewMode(e.target.value as ViewMode)}>
+                <option value="src">{t("只看源码")}</option>
+                <option value="prev">{t("只看预览")}</option>
+                <option value="split">{t("对比查看")}</option>
+              </select>
             )}
-            {/* 分栏方向切换。图标画的是切过去之后的样子(两块并排 / 两块上下),不是当前状态 ——
-                按钮上画"你会得到什么"比画"你现在是什么"少一层脑内转换。 */}
-            {preview && (
+            {splitView && (
               <button className="ghost feditor-layout" title={vert ? t("切换为左右并列") : t("切换为上下并列")}
                 onMouseDown={(e) => { if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); toggleLayout(); }}>
                 <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4">
@@ -513,8 +515,8 @@ export function FileEditor({ path, name, onClose, windowed, remote }: { path: st
         {text === null && !err ? (
           <div className="feditor-body"><div className="muted" style={{ padding: 16 }}>{t("加载中…")}</div></div>
         ) : text !== null && (
-          <div ref={bodyRef} className={`feditor-body ${preview ? "split" : ""} ${preview && vert ? "vert" : ""}`}>
-            <div className="feditor-input-wrap" style={preview ? { flex: `0 0 ${split * 100}%` } : undefined}>
+          <div ref={bodyRef} className={`feditor-body ${splitView ? "split" : ""} ${splitView && vert ? "vert" : ""}`}>
+            <div className="feditor-input-wrap" style={srcOnlyHidden ? { display: "none" } : splitView ? { flex: `0 0 ${split * 100}%` } : undefined}>
               <CodeMirror
                 value={text}
                 onChange={setText}
@@ -527,7 +529,7 @@ export function FileEditor({ path, name, onClose, windowed, remote }: { path: st
                 className="feditor-cm"
               />
             </div>
-            {preview && <div className="feditor-split-bar" onMouseDown={startSplit} title={t("拖动调节两栏比例")} />}
+            {splitView && <div className="feditor-split-bar" onMouseDown={startSplit} title={t("拖动调节两栏比例")} />}
             {preview && isMd && (
               <div className="feditor-preview md" ref={prevRef}
                 onMouseEnter={() => (driver.current = "prev")} onScroll={() => align("prev")}>
