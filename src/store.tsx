@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useReducer, useRef, useS
 import { flushSync } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import type { AccountUsage, AuthStatus, ClosedEntry, ContextUsage, EffortLevel, GitCommitDetail, GitDiffData, GitInfo, GitLogData, IndexEntry, LimitUsage, ModelInfo, PermissionSuggestion, ResumeChoice, SearchResult, Session, SessionGroup, SessionInfo, Spend, SshHost, TimelineItem, Wallet } from "./types";
-import { sessionProvider, modelName, modelLabel, modelInList } from "./types";
+import { sessionProvider, modelName, modelLabel, modelInList, ARCHIVE_ID } from "./types";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { toast, dismissToast } from "./components/Toast";
 import i18n, { getLang } from "./i18n";
@@ -829,7 +829,8 @@ interface Api {
   extUsage: () => Promise<string[][] | null>; // 近30天每轮用到的 skill / MCP / agent 键(设置页「近30天使用N次」);拿不到回 null
   favExists: (id: string, text: string) => Promise<boolean>; // 收藏的原消息是否还在会话日志里(/clear 会清掉)
   askBtw: (id: string, text: string) => Promise<string>; // 抽屉侧问:走 CLI 的 side_question,任务跑着也能问,不排队、不进主线上下文
-  deleteSession: (id: string) => void;
+  archiveSession: (id: string) => void; // 放进「归档」组顶部
+  purgeSession: (id: string) => void; // 彻底删除:不进「最近历史」,本地文件全删
   renameSession: (id: string, title: string) => void;
   setAutoAllow: (id: string, on: boolean) => void; // 会话级"自动同意"
   setPermissionPreset: (id: string, key: string) => void; // 权限档位:一次写「自动同意」+ SDK 权限模式两个旋钮
@@ -1539,10 +1540,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setTimeout(() => { if (btwWaiters.current.delete(rid)) reject(new Error(i18n.t("等待回答超时"))); }, 120000);
       });
     },
-    deleteSession(id) {
+    archiveSession(id) {
+      const idx = stateRef.current.index;
+      const top = idx.find((e) => e.groupId === ARCHIVE_ID && e.id !== id && (!e.inheritFrom || !idx.some((p) => p.id === e.inheritFrom)));
+      dispatch({ type: "move_session", sessionId: id, groupId: ARCHIVE_ID, beforeId: top?.id ?? null }); // 乐观,sidecar 广播确认
+      send({ type: "archive_session", sessionId: id });
+    },
+    purgeSession(id) {
       try { localStorage.removeItem(ctxKey(id)); } catch {} // 会话没了,缓存的上下文体积跟着走(id 不复用,留着永远读不到)
       dispatch({ type: "remove_session", id }); // 乐观移除,sidecar 再广播确认
-      send({ type: "delete_session", sessionId: id });
+      send({ type: "purge_session", sessionId: id });
     },
     renameSession(id, title) {
       dispatch({ type: "rename", id, title }); // 乐观改名,sidecar 落盘后再广播 index

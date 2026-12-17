@@ -3,23 +3,16 @@ import { stripQuote } from "../lib/quote";
 import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
-import { LoaderCircle, CircleCheck, CircleAlert, Circle, Plus, Search, Settings as SettingsIcon, Blocks, X, GripVertical, FolderPlus, ChevronRight, ChevronDown, Trash2, Clock } from "lucide-react";
+import { LoaderCircle, CircleCheck, CircleAlert, Circle, Plus, Search, Settings as SettingsIcon, Archive, GripVertical, FolderPlus, ChevronRight, ChevronDown, Trash2, Clock } from "lucide-react";
 import { useStore, blockingBg } from "../store";
 import { useEnsureMemory } from "../memory";
 import { clockOf } from "./Composer";
 import type { VersionCheck } from "../version";
 import { onEdgeGlow } from "../lib/edgeGlow";
 import { btnPress } from "../lib/utils";
-import { ModelAvatar } from "./Avatar";
 import { replayBrandIntro } from "./BrandIntro";
 import type { IndexEntry, Session } from "../types";
-
-// 品牌 logo 内联 SVG:lucide v1 已移除品牌图标。单色 currentColor,尺寸与其它 lucide 图标一致(14)。
-const GithubMark = () => (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
-    <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23A11.509 11.509 0 0 1 12 5.803c1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222 0 1.606-.014 2.898-.014 3.293 0 .322.216.694.825.576C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
-  </svg>
-);
+import { ARCHIVE_ID } from "../types";
 
 // 最早一条定时待发的时刻,没有就 undefined
 const timedAt = (s?: Session) => s?.pending?.reduce<number | undefined>((m, p) => (p.at && (!m || p.at < m) ? p.at : m), undefined);
@@ -46,12 +39,12 @@ function StatusIcon({ status, freshDone, bg }: { status?: Session["status"]; fre
 export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
   { onSearch: () => void; onOpenSettings: (tab?: string) => void; update?: VersionCheck | null; onShowUpdate?: () => void }) {
   const { t } = useTranslation();
-  const { state, createSession, reopenSession, deleteSession, renameSession, dispatch, requestAuthStatus,
+  const { state, createSession, reopenSession, archiveSession, purgeSession, renameSession, dispatch, requestAuthStatus,
     moveSession, createGroup, renameGroup, deleteGroup, stopTask } = useStore();
   const [cwd, setCwd] = useState("");
   const [casual, setCasual] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
-  // 待确认关闭的会话(Tauri 的 confirm() 不可靠,自己弹);有活跃进程时多给一档"是否一并结束"。
+  // 待确认彻底删除的会话(Tauri 的 confirm() 不可靠,自己弹);有活跃进程时多给一档"是否一并结束"。
   // procs 是开弹窗那一刻的快照:runtime 靠轮询刷新,若弹窗内容跟着实时值变,
   // 一次刷新落在 mousedown 与 mouseup 之间就会挪动/重挂载按钮,click 直接丢掉(表现为"点一下没反应,再点才行")。
   const [killPrompt, setKillPrompt] = useState<{ e: IndexEntry; procs: number } | null>(null);
@@ -169,6 +162,11 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
   const groupIds = new Set(state.groups.map((g) => g.id));
   const rootGroup = (e: IndexEntry) => (e.groupId && groupIds.has(e.groupId) ? e.groupId : null);
   const rootsInGroup = (gid: string | null) => roots.filter((r) => rootGroup(r) === gid);
+  const rootOf = (e: IndexEntry): IndexEntry => { const p = e.inheritFrom && state.index.find((x) => x.id === e.inheritFrom); return p ? rootOf(p) : e; };
+  const archived = (e: IndexEntry) => rootGroup(rootOf(e)) === ARCHIVE_ID;
+  const removeOp = (e: IndexEntry) => archived(e)
+    ? setKillPrompt({ e, procs: procCount(e.id) })
+    : archiveSession(rootOf(e).id);
   const commitGroupRename = () => {
     const t = groupEditRef.current?.value.trim();
     if (editGroupId && t) renameGroup(editGroupId, t);
@@ -194,13 +192,13 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
   };
 
 
-  // 关闭一律先弹窗确认(删历史不可撤销)。有没有活跃进程只改弹窗里给几个选项,不改这条路径。
-  // 调用点直接写在行内的 × 上(btnPress 自带 stopPropagation,不会连带把会话切过去)。
+  // 归档组外的行:按钮是「归档」(可拖回,不确认);归档组里:按钮才是彻底删除,一律先弹窗确认。
+  // 有没有活跃进程只改弹窗里给几个选项,不改这条路径。子会话跟母会话走:归档子会话 = 归档整棵树。
   const procCount = (id: string) => {
     const rt = state.git[id]?.runtime;
     return (rt?.processes.length || 0) + (rt?.ports.length || 0);
   };
-  // 关闭会话:killProcs 时先结束其名下所有进程/端口,再删会话历史
+  // 彻底删除:killProcs 时先结束其名下所有进程/端口,再删会话和本地文件
   const doClose = (e: IndexEntry, killProcs: boolean) => {
     if (killProcs) {
       const rt = state.git[e.id]?.runtime;
@@ -208,8 +206,8 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
       rt?.processes.forEach((p) => (p.task ? stopTask(e.id, p.task) : invoke("kill_pid", { pid: p.pid }).catch(() => {})));
       rt?.ports.forEach((p) => invoke("kill_port", { port: p.port }).catch(() => {}));
     }
-    childrenOf(e.id).forEach((c) => deleteSession(c.id)); // 先删子,避免孤儿
-    deleteSession(e.id);
+    childrenOf(e.id).forEach((c) => purgeSession(c.id)); // 先删子,避免孤儿
+    purgeSession(e.id);
     setKillPrompt(null);
   };
 
@@ -292,11 +290,14 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
             {/* 有定时待发(定时回查 / 额度续跑)就挂个钟点:人走开了,回来扫一眼就知道哪个会话几点会自己动 */}
             {timedAt(live) && <span className="session-timer" title={t("定时消息 {{clock}} 自动发出", { clock: clockOf(timedAt(live)!) })}><Clock size={11} />{clockOf(timedAt(live)!)}</span>}
           </div>
-          {/* 不挂 title:整段 agent 回复当原生 tooltip 弹出来会盖住半个屏幕,列表里那行截断预览已经够了 */}
-          <div className="session-cwd">{lastPreview(e) || e.cwd.replace(/^\/Users\/[^/]+/, "~")}</div>
+          {/* 不挂 title:整段 agent 回复当原生 tooltip 弹出来会盖住半个屏幕,列表里那行截断预览已经够了。
+              闲聊的目录是后台临时目录,对用户没意义,没消息时宁可空着 */}
+          <div className="session-cwd">{lastPreview(e) || (e.casual ? "" : e.cwd.replace(/^\/Users\/[^/]+/, "~"))}</div>
         </div>
         <div className="session-actions">
-          <button className="ghost close" title={t("关闭会话")} {...btnPress(() => setKillPrompt({ e, procs: procCount(e.id) }))}><X size={14} /></button>
+          {archived(e)
+            ? <button className="ghost close" title={t("删除")} aria-label={t("删除")} {...btnPress(() => removeOp(e))}><Trash2 size={14} /></button>
+            : <button className="ghost close" title={t("归档")} aria-label={t("归档")} {...btnPress(() => removeOp(e))}><Archive size={14} /></button>}
         </div>
       </div>
     );
@@ -361,7 +362,9 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
                       <button className="group-caret" {...btnPress(() => toggleCollapse(g.id))} title={isCol ? t("展开") : t("折叠")}>
                         {isCol ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
                       </button>
-                      {editGroupId === g.id ? (
+                      {g.fixed ? (
+                        <span className="group-name">{t("归档")} <span className="group-count">{members.length}</span></span>
+                      ) : editGroupId === g.id ? (
                         <input className="group-rename" autoFocus ref={groupEditRef} defaultValue={g.name}
                           onFocus={(ev) => ev.currentTarget.select()}
                           onBlur={commitGroupRename}
@@ -376,9 +379,9 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
                           {g.name} <span className="group-count">{members.length}</span>
                         </span>
                       )}
-                      <span className="group-actions">
+                      {!g.fixed && <span className="group-actions">
                         <button className="ghost group-del" title={t("删除分组(会话回到未分组)")} {...btnPress(() => deleteGroup(g.id))}><Trash2 size={13} /></button>
-                      </span>
+                      </span>}
                     </div>
                     {!isCol && (
                       <div className={`group-body ${dropHint === `group:${g.id}` ? "drop-into" : ""}`}
@@ -395,36 +398,6 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
         })()}
       </div>
       <div className="global-status">
-        {/* Agent 服务:连接状态 + 右侧列出「当前已连接的所有 LLM」的 logo(不是当前会话那一个)。
-            连接的 = Claude(始终) + 已配置 key 的其他 provider(auth.providers[*].configured)。 */}
-        {(() => {
-          const g = state.auth?.github;
-          const providers = state.auth?.providers ?? {};
-          // claude 始终在;其余按是否配置了 key。dedup 保序。
-          const connected = ["claude", ...Object.keys(providers).filter((id) => id !== "claude" && providers[id].configured)];
-          return <>
-            <button className="footer-row" onMouseDown={(e) => { if (e.button === 0) onOpenSettings(); }} title={t("打开设置")}>
-              <span className="footer-row-l">
-                <span className={`conn-dot ${state.connected ? "on" : "off"}`} />
-                {t("大模型")}
-              </span>
-              <span className="footer-model-logos">
-                {connected.map((id) => (
-                  // ModelAvatar 认识各家(有官方图用图,没有的用品牌色字母徽标),别再一律回退 Claude 图
-                  <ModelAvatar key={id} model={id} className="footer-brand-badge" />
-                ))}
-              </span>
-            </button>
-            <button className="footer-row" onMouseDown={(e) => { if (e.button === 0) onOpenSettings("github"); }} title={t("打开设置")}>
-              <span className="footer-row-l"><GithubMark /> GitHub</span>
-              <span className="muted">{!g ? "…" : g.loggedIn ? (g.account || t("已登录")) : t("未登录")}</span>
-            </button>
-          </>;
-        })()}
-        {/* 点击直接开设置弹窗的"扩展"页看清单,不再在侧栏内联展开 */}
-        <button className="footer-row" onMouseDown={(e) => { if (e.button === 0) onOpenSettings("extensions"); }} title={t("查看插件")}>
-          <span className="footer-row-l"><Blocks size={14} /> Plugin</span>
-        </button>
         <button className="footer-row" onMouseDown={(e) => { if (e.button === 0) onOpenSettings(); }} title={t("设置")}>
           <span className="footer-row-l"><SettingsIcon size={14} /> {t("设置")}</span>
           {/* 有新版时在"设置"右侧挂一个入口:弹窗关掉了也随时能点回来看更新内容 */}
@@ -450,13 +423,15 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
                     {state.groups.length === 0 && <div className="ctx-item muted-item">{t("先用顶部 📁 新建分组")}</div>}
                     {state.groups.map((g) => (
                       <div key={g.id} className={`ctx-item ${rootGroup(e) === g.id ? "checked" : ""}`}
-                        {...menuItem(() => { setMenu(null); moveSession(e.id, g.id, null); })}>{g.name}</div>
+                        {...menuItem(() => { setMenu(null); moveSession(e.id, g.id, null); })}>{g.fixed ? t("归档") : g.name}</div>
                     ))}
                   </div>
                 )}
               </div>
             )}
-            <div className="ctx-item danger" {...menuItem(() => { setMenu(null); setKillPrompt({ e, procs: procCount(e.id) }); })}>{t("关闭会话…")}</div>
+            {archived(e)
+              ? <div className="ctx-item danger" {...menuItem(() => { setMenu(null); removeOp(e); })}>{t("删除…")}</div>
+              : <div className="ctx-item" {...menuItem(() => { setMenu(null); removeOp(e); })}>{t("归档")}</div>}
           </div>
         );
       })()}
@@ -495,18 +470,16 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
       {killPrompt && createPortal(
         <div className="workspace-shade" onMouseDown={() => setKillPrompt(null)}>
           <div className="workspace-dialog kill-dialog" onMouseDown={(e) => e.stopPropagation()}>
-            <div className="workspace-title">{t("关闭「{{title}}」", { title: killPrompt.e.title })}</div>
+            <div className="workspace-title">{t("删除「{{title}}」", { title: killPrompt.e.title })}</div>
             {/* 两种情形共用同一层 dom/class,尺寸自然一致(宽度来自 .workspace-dialog),差别只在中间这几个按钮 */}
             <p>{killPrompt.procs > 0
-              ? t("该会话仍有 {{count}} 个活跃进程/端口。关闭后要一并结束它们吗？", { count: killPrompt.procs })
-              : killPrompt.e.casual
-                ? t("闲聊会话没有项目目录，关闭后历史与临时目录一并删除，无法恢复。")
-                : t("关闭后会移出列表，可在首页「最近历史」里恢复（只留最近 20 个）。")}</p>
+              ? t("该会话仍有 {{count}} 个活跃进程/端口。删除后要一并结束它们吗？", { count: killPrompt.procs })
+              : t("会话和它的本地记录会彻底删除，无法恢复，也搜不到。项目目录不受影响。")}</p>
             <div className="kill-dialog-ops">
               {killPrompt.procs > 0 ? <>
-                <button className="kill-yes" {...btnPress(() => doClose(killPrompt.e, true))}>{t("结束进程并关闭")}</button>
-                <button {...btnPress(() => doClose(killPrompt.e, false))}>{t("保留进程，仅关闭")}</button>
-              </> : <button className="kill-yes" {...btnPress(() => doClose(killPrompt.e, false))}>{t("确认关闭")}</button>}
+                <button className="kill-yes" {...btnPress(() => doClose(killPrompt.e, true))}>{t("结束进程并删除")}</button>
+                <button {...btnPress(() => doClose(killPrompt.e, false))}>{t("保留进程，仅删除")}</button>
+              </> : <button className="kill-yes" {...btnPress(() => doClose(killPrompt.e, false))}>{t("确认删除")}</button>}
               <button className="ghost" {...btnPress(() => setKillPrompt(null))}>{t("取消")}</button>
             </div>
           </div>

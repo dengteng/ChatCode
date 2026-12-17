@@ -333,7 +333,8 @@ export interface IndexEntry {
 }
 
 // 会话分组(左侧列表的文件夹)。顺序 = 数组顺序,持久化在 sidecar 的 groups.json
-export interface SessionGroup { id: string; name: string }
+export interface SessionGroup { id: string; name: string; fixed?: boolean } // fixed = 固定的「归档」组,不能删/改名
+export const ARCHIVE_ID = "archive";
 
 // 已关闭的会话(首页「最近历史」)。sidecar 的 closed.json 里留着完整条目与 jsonl 日志,
 // 这里只带够渲染一行的字段;点开走 restore_session 原地恢复(id 不变,上下文接得上)。

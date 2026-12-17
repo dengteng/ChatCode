@@ -234,8 +234,14 @@ function loadIndex() {
   return idx;
 }
 function saveIndex(idx) { fs.writeFileSync(INDEX, JSON.stringify(idx, null, 2)); }
-function loadGroups() { try { return JSON.parse(fs.readFileSync(GROUPS, "utf8")); } catch { return []; } }
-function saveGroups(g) { fs.writeFileSync(GROUPS, JSON.stringify(g, null, 2)); }
+// 固定的「归档」组:不落盘也不能删/改名,读出来永远补在最后。前端按 id 认它(名字走 i18n)
+const ARCHIVE_ID = "archive";
+function loadGroups() {
+  let g = [];
+  try { g = JSON.parse(fs.readFileSync(GROUPS, "utf8")); } catch {}
+  return [...g.filter((x) => x.id !== ARCHIVE_ID), { id: ARCHIVE_ID, name: "归档", fixed: true }];
+}
+function saveGroups(g) { fs.writeFileSync(GROUPS, JSON.stringify(g.filter((x) => x.id !== ARCHIVE_ID), null, 2)); }
 
 // 关闭会话的回收站:关闭 = 从 index 移走但**留着** jsonl 与 sdkSessionId,首页「最近历史」列出来,
 // 点一条就搬回 index 原地恢复(id 不变 → 旧日志与 SDK 上下文都能接上)。
@@ -246,6 +252,73 @@ function loadClosed() { try { return JSON.parse(fs.readFileSync(CLOSED, "utf8"))
 function saveClosed(list) { fs.writeFileSync(CLOSED, JSON.stringify(list, null, 2)); }
 // 前端只需要够渲染一行的字段;整条 entry(含 spend/ssh/sdkSessionId)留在盘上,恢复时原样搬回
 const closedForClient = (list) => list.map((e) => ({ id: e.id, title: e.title, cwd: e.cwd, lastUser: e.lastUser, closedAt: e.closedAt }));
+
+// 彻底删除(归档组里的删除):ChatCode 日志、CLI 调试日志、回收站条目、SDK 转录全删,找不回也搜不到。
+// 项目目录本身不碰;闲聊的临时目录是我们建的,一起删。
+// SDK 转录还有别的条目指着同一个 ID(子会话 resume 母会话)就留着,删了那条会接不上。
+function purgeSessionFiles(entry, id) {
+  for (const f of [path.join(SESS_DIR, `${id}.jsonl`), path.join(CLI_DEBUG_DIR, `${id}.log`)]) { try { fs.rmSync(f, { force: true }); } catch {} }
+  if (entry?.casual && entry.cwd?.startsWith(path.join(DATA_DIR, "casual") + path.sep)) { try { fs.rmSync(entry.cwd, { recursive: true, force: true }); } catch {} }
+  const sid = entry?.sdkSessionId;
+  if (!sid || isCodex(entry.model) || [...loadIndex(), ...loadClosed()].some((e) => e.id !== id && e.sdkSessionId === sid)) return;
+  const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects");
+  let dirs = [];
+  try { dirs = fs.readdirSync(root); } catch {}
+  for (const d of dirs) {
+    try { fs.rmSync(path.join(root, d, `${sid}.jsonl`), { force: true }); fs.rmSync(path.join(root, d, sid), { recursive: true, force: true }); } catch {}
+  }
+}
+
+// 闲聊进归档:用会话自己那家模型把对话总结成一句话当标题。
+// Claude 订阅换 haiku 省额度;ChatGPT(codex)不走 Claude CLI,和模型调用失败一样退回首条用户消息。
+const titling = new Set();
+const isCasualTitle = (t) => t === "闲聊" || t === "Casual"; // 建会话时按当时界面语言起的名
+function userText(msg) {
+  const c = msg?.message?.content;
+  return typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b.type === "text").map((b) => b.text).join(" ") : "";
+}
+async function summarizeCasualTitle(id) {
+  if (titling.has(id)) return;
+  titling.add(id);
+  try {
+    const entry = loadIndex().find((e) => e.id === id);
+    if (!entry?.casual || !isCasualTitle(entry.title)) return;
+    const lines = [];
+    for (const msg of readLog(id)) {
+      const t = (msg?.type === "user" && !msg.message?.content?.some?.((b) => b?.type === "tool_result") ? userText(msg)
+        : msg?.type === "assistant" ? userText(msg) : "").replace(/\s+/g, " ").trim();
+      if (t) lines.push(`${msg.type === "user" ? "用户" : "助手"}:${t.slice(0, 500)}`);
+    }
+    if (!lines.some((l) => l.startsWith("用户"))) return; // 一句没聊过:留着「闲聊」
+    let title = "";
+    const mv = entry.model && entry.model !== "default" ? entry.model : defaultArg(loadSettings());
+    if (!isCodex(mv)) {
+      const env = envForModel(mv, loadSettings());
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 60000);
+      try {
+        const q = query({
+          prompt: `下面是一段对话。用一句不超过 20 字的中文概括它在聊什么,只输出这句话,不加引号和句号。\n\n${lines.join("\n").slice(0, 8000)}`,
+          options: {
+            cwd: os.tmpdir(), tools: [], maxTurns: 1, persistSession: false, abortController: ac,
+            ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}),
+            env: agentEnv(env), model: env.ANTHROPIC_BASE_URL ? modelArg(mv) : "haiku", stderr: () => {},
+          },
+        });
+        for await (const m of q) if (m.type === "result" && m.subtype === "success") title = String(m.result || "");
+      } catch {} finally { clearTimeout(timer); }
+    }
+    title = title.split("\n").map((s) => s.trim()).find(Boolean)?.replace(/^["'“「《]+|["'”」》。.!！]+$/g, "") || "";
+    if (!title) title = lines.find((l) => l.startsWith("用户")).slice(3);
+    title = title.slice(0, 30);
+    const idx = loadIndex();
+    const e = idx.find((x) => x.id === id);
+    if (!e || !isCasualTitle(e.title)) return; // 总结期间用户自己改了名,别盖掉
+    e.title = title;
+    saveIndex(idx);
+    broadcastIndex();
+  } finally { titling.delete(id); }
+}
 
 // commit 小结水位:记录每个会话「已提交到第几条本轮小结」,下次 commit 只汇总其后的新小结。
 const COMMIT_WM = path.join(DATA_DIR, "commit-watermark.json");
@@ -3749,14 +3822,16 @@ wss.on("connection", (ws) => {
         if (sess) {
           try { fs.writeFileSync(path.join(SESS_DIR, `${m.sessionId}.jsonl`), ""); } catch {} // 清历史,重连不再带回旧对话
           const wm = loadCommitWm(); if (m.sessionId in wm) { delete wm[m.sessionId]; saveCommitWm(wm); } // 日志清空,小结水位一并归零
-          // 列表副标题的 lastUser 也一起抹掉并广播,否则侧栏还挂着清空前的最近消息
+          // 列表副标题换成清空提示并广播,否则侧栏还挂着清空前的最近消息(或空着退回显示目录)
+          const note = tr("🧹 上下文已清空,开始全新对话");
           {
             const idx = loadIndex();
             const entry = idx.find((e) => e.id === m.sessionId);
-            if (entry && entry.lastUser) { delete entry.lastUser; saveIndex(idx); broadcastIndex(); }
+            const preview = note.replace(/^\S+\s*/u, ""); // 去掉打头的 🧹
+            if (entry && entry.lastUser !== preview) { entry.lastUser = preview; saveIndex(idx); broadcastIndex(); }
           }
           restartAgentCwd(ws, sess, m.sessionId, sess.agentCwd);
-          send(ws, { type: "system_note", sessionId: m.sessionId, text: tr("🧹 上下文已清空,开始全新对话") });
+          send(ws, { type: "system_note", sessionId: m.sessionId, text: note });
         }
         break;
       }
@@ -3951,6 +4026,29 @@ wss.on("connection", (ws) => {
         const idx = moveSessionInIndex(loadIndex(), m.sessionId, m.groupId ?? null, m.beforeId ?? null);
         saveIndex(idx);
         broadcastIndex();
+        if (m.groupId === ARCHIVE_ID) summarizeCasualTitle(m.sessionId).catch(() => {}); // 拖进归档也算归档
+        break;
+      }
+      case "archive_session": { // 放进归档组最顶上
+        const idx = loadIndex();
+        const top = idx.find((e) => e.groupId === ARCHIVE_ID && e.id !== m.sessionId && (!e.inheritFrom || !idx.some((p) => p.id === e.inheritFrom)));
+        saveIndex(moveSessionInIndex(idx, m.sessionId, ARCHIVE_ID, top?.id ?? null));
+        broadcastIndex();
+        summarizeCasualTitle(m.sessionId).catch(() => {});
+        break;
+      }
+      case "purge_session": { // 归档组里的删除:不进「最近历史」,文件全删
+        sessions.get(m.sessionId)?.queue.end();
+        sessions.delete(m.sessionId);
+        timedOrphans.delete(m.sessionId);
+        saveTimed();
+        const idx = loadIndex();
+        const entry = idx.find((e) => e.id === m.sessionId) ?? loadClosed().find((e) => e.id === m.sessionId);
+        saveIndex(idx.filter((e) => e.id !== m.sessionId));
+        saveClosed(loadClosed().filter((e) => e.id !== m.sessionId));
+        purgeSessionFiles(entry, m.sessionId);
+        broadcast({ type: "session_deleted", sessionId: m.sessionId });
+        broadcastIndex();
         break;
       }
       case "create_group": {
@@ -3967,6 +4065,7 @@ wss.on("connection", (ws) => {
         break;
       }
       case "delete_group": {
+        if (m.id === ARCHIVE_ID) break;
         saveGroups(loadGroups().filter((g) => g.id !== m.id));
         // 组内会话回落到未分组,顺序保持不变
         const idx = loadIndex();

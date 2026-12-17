@@ -1955,13 +1955,7 @@ kbd { font: 10px Menlo, monospace; color: var(--muted); }
 .profile-name { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); max-width: 260px; }.profile-name input { width: 100%; }
 .profile-kb { display: flex; align-items: center; gap: 6px; margin-top: 14px; font-size: 12px; color: var(--text); cursor: pointer; }
 
-/* Agent 连接状态圆点:绿=已连, 红=断开 */
-/* 不带 margin:它现在坐在 .footer-row-l 那个 14px 的图标列里,居中对齐,间距由 gap 统一给 */
-.conn-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
-.conn-dot.on { background: var(--green); }
-.conn-dot.off { background: #e5484d; }
-.conn-dot.idle { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); } /* 未登录/加载:空心圈,尺寸与已连接点一致 */
-/* 底部这五行(连接状态 / Claude / GitHub / 扩展 / 设置)共用一套样式:一个字号、一样的内边距、
+/* 底部「设置」行的样式(大模型 / GitHub / Plugin 三行已删,设置弹窗里都有):一个字号、一样的内边距、
    左图标右状态。之前是 .conn / .global-row / .footer-menu 三套各写各的,字号 11 与 12 混着、
    有的名字在左有的在右,所以看着不齐 —— 现在合成 .footer-row 一条。
    关掉 appearance / outline:否则点一下会留一圈蓝色 focus ring 盖在灰 hover 上。 */
@@ -1973,14 +1967,7 @@ button.footer-row:focus-visible { box-shadow: none; }
 /* 图标列固定 14px,五行文字的左边缘才真的对得齐。
    圆点只有 7px:两侧各补 3.5px 让它占满同一列 —— 不能直接把它 width 撑到 14,那会变成个大圆 */
 .footer-row-l > svg { flex: none; width: 14px; height: 14px; }
-.footer-row-l > .conn-dot { margin: 0 3.5px; }
 .footer-row .muted { flex: none; }
-/* Agent服务 行右侧的大模型账号 logo */
-.footer-model-logo { flex: none; width: 18px; height: 18px; border-radius: 4px; object-fit: contain; }
-.footer-model-logos { flex: none; display: inline-flex; align-items: center; gap: 4px; }
-/* 侧栏底部品牌徽标:复用 ModelAvatar,但缩到 18px、字号更小 */
-.avatar.footer-brand-badge { width: 18px; height: 18px; border-radius: 4px; font-size: 8px; }
-.avatar.footer-brand-badge img { width: 18px; height: 18px; }
 /* 整组只留这一条横线:横在主题图标下方、连接状态上方(GitHub 下面那条已去掉) */
 .footer-row.conn { border-top: 1px solid var(--border); border-radius: 0; }
 /* 扩展页里的清单容器:不需要侧栏那套滚动高度限制 */
@@ -2741,13 +2728,6 @@ body.dragging-session, body.dragging-session * { cursor: grabbing !important; us
 [data-sb-narrow] .footer-row-l { font-size: 0; gap: 0; }
 [data-sb-narrow] .footer-row .muted,
 [data-sb-narrow] .footer-update { display: none; }
-/* 大模型那行只留 logo:左边的连接圆点 + "大模型"整块收掉 */
-[data-sb-narrow] .footer-row:has(.footer-model-logos) .footer-row-l { display: none; }
-[data-sb-narrow] .footer-model-logos { gap: 4px; }
-[data-sb-narrow] .avatar.footer-brand-badge,
-[data-sb-narrow] .avatar.footer-brand-badge img { width: 16px; height: 16px; }
-[data-sb-narrow] .footer-model-logos > :nth-child(n+4) { display: none; }
-
 /* 引导页的一键安装:按钮 + 源选择一行,结果消息压在下面 */
 .depgate-install { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
 .depgate-go { padding: 5px 14px; font-size: 12px; font-weight: 600; border-radius: 7px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
