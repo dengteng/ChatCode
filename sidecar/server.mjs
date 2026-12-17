@@ -1245,6 +1245,7 @@ const EN_DICT = {
   "⚠️ 原对话上下文无法恢复,已在当前目录开启全新上下文继续": "⚠️ Couldn't restore the previous conversation, started fresh in the current directory",
   "⛔ 打断没生效,已强制重启 agent(上下文保留)": "⛔ Interrupt didn't take, force-restarted the agent (context kept)",
   "🔀 已切换到 {{label}}(换 provider 会开启全新对话)": "🔀 Switched to {{label}} (switching provider starts a new conversation)",
+  "🔑 已换上新 key,重启 agent(上下文保留),请重新发送": "🔑 New key applied — agent restarted (context kept). Please resend your message.",
   // ---- 审批 / 推送 ----
   "用户拒绝了此操作": "The user declined this action",
   "当前会话没有可用的 agent 进程,无法顺便问": "No live agent process for this session — side questions need one",
@@ -2487,6 +2488,9 @@ function spawnAgent(ws, sess, { id, resume }) {
         // 登录失效:记下来,下一条消息先重启 CLI(见 user_message)。常驻的 CLI 进程这时手里是过期令牌,
         // 用户去终端重新登录后,新会话能用、这个会话却不一定肯重读钥匙串 —— 重启换进程最稳,resume 上下文不丢。
         if (msg.type === "assistant" && msg.error === "authentication_failed") sess.authFailed = true;
+        // 正在因 key 无效(401/403)重试:换 key 时据此判断能不能直接重启这一轮(见 set_provider_key)
+        if (msg.type === "system" && msg.subtype === "api_retry") sess.authRetrying = msg.error_status === 401 || msg.error_status === 403;
+        else if (msg.type === "assistant" || msg.type === "result") sess.authRetrying = false;
         if (msg.type === "assistant" && msg.message?.content?.some?.((b) => b.type === "tool_use" && CRON_TOOLS.has(b.name))) sess.keepAlive = true;
         // 后台任务跑完,CLI 自己起一轮续跑,不经过 user_message,running 没人置 —— 空闲回收会把它当闲着,
         // 在半轮里结束输入流,前端永远等不到 result、卡在运行中(打断按钮也只回 turn_ended)。
@@ -3617,6 +3621,19 @@ wss.on("connection", (ws) => {
         for (const [sid, sess] of sessions) reportModels(ws, sid, sess.q);
         // 探端点(哪个域名认这把 key)→ 探完再刷用量/余额,顺带把定下来的 baseUrl 推给前端
         reprobeProvider(m.provider, ws);
+        // 已起的会话进程手里还是旧 key(env 只在启动时注入),不重启会一直拿旧 key 报 401。
+        // 空闲的:下一条消息前 resume 重启(modelRestart 那条路,上下文不丢);
+        // 正卡在 401/403 重试里的:这轮注定失败,立刻 resume 重启;正常在跑的不打扰,跑完下一条再换。
+        const models = loadIndex();
+        for (const [sid, sess] of sessions) {
+          const model = models.find((e) => e.id === sid)?.model;
+          if (!model || providerOf(model) !== m.provider || isCodex(model)) continue;
+          if (sess.running && sess.authRetrying) {
+            sess.authRetrying = false;
+            broadcast({ type: "system_note", sessionId: sid, text: tr("🔑 已换上新 key,重启 agent(上下文保留),请重新发送") });
+            restartAgent(ws, sess, sid).catch(() => endTurn(sid, sess));
+          } else sess.modelRestart = true;
+        }
         break;
       }
       case "set_provider_config": {

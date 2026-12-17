@@ -218,6 +218,8 @@
   "未安装 codex": "codex not installed",
   "安装并登录": "Install & log in",
   "登录": "Sign in",
+  "{{name}} 的 API Key 无效。到设置里换新 key 后再发一次这条消息。": "{{name}} API key is invalid. Update the key in Settings, then resend this message.",
+  "去设置": "Open Settings",
   "Claude 登录已失效。重新授权后再发一次这条消息。": "Claude sign-in has expired. Re-authorize, then send this message again.",
   "去登录": "Sign in",
   "Claude 已重新登录,重发这条消息即可继续。": "Claude is signed in again. Resend this message to continue.",

@@ -13,7 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { openPath, openUrl, revealPath } from "../native";
 import type { ApiRetry, IndexEntry, PermissionSuggestion, ResumeChoice, ResumePrompt, Session, TimelineItem } from "../types";
-import { modelDisplayName, shortModelName } from "../types";
+import { modelDisplayName, providerBrand, shortModelName } from "../types";
 import { useStore, useApi, fetchBlob, sessionBusy, blockingBg, PENDING_MAX, type RememberChoice } from "../store";
 import { applyEdgeGlow } from "../lib/edgeGlow";
 import { pushCmd } from "../lib/gitcmd";
@@ -752,7 +752,7 @@ const pokeRepaint = (el: HTMLElement, top: () => number, ok: () => boolean = () 
 type ScrollPos = { top: number; cap: number; stick: boolean; ts: number; off: number };
 const scrollMem = new Map<string, ScrollPos>();
 
-export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { session: Session; onToggleInfo: (tab?: "project" | "branches" | "files") => void; onShowTurn: (anchor: number) => void; onOpenSettings: () => void }) {
+export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { session: Session; onToggleInfo: (tab?: "project" | "branches" | "files") => void; onShowTurn: (anchor: number) => void; onOpenSettings: (tab?: string) => void }) {
   const { t } = useTranslation();
   const { state, respondPermission, sshReconnect, sshClose, configureSsh, chooseResume, bindProjectDir, requestGitInfo, runTerminal, listSshHosts, sendMessage, enqueuePending, loadOlderHistory } = useStore();
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -1386,7 +1386,7 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
                       每次上下文一变就把整排卡片顶掉重渲。 */}
                   {isActive
                     ? <ActiveAgentBubble items={g.agent} running showFull={false} cwd={session.termCwd || session.cwd} liveInput={session.contextTokens} anchorTs={anchor} turnStart={anchor || undefined} retry={session.apiRetry} onShowTurn={onShowTurn} onPermission={onPerm} agentLabel={t("{{name}} 的回复", { name: nameOf(turnModel) })} />
-                    : <AgentTurnCard items={g.agent} running={false} showFull sid={session.id} cwd={session.termCwd || session.cwd} anchorTs={anchor} bgWait={bgWait} waiting={lastIdle && waitingBg} authCredAt={claudeCredAt} onResend={lastIdle ? onResendLast : undefined} onShowTurn={onShowTurn} onPermission={onPerm} agentLabel={t("{{name}} 的回复", { name: nameOf(turnModel) })} />}
+                    : <AgentTurnCard items={g.agent} running={false} showFull sid={session.id} cwd={session.termCwd || session.cwd} anchorTs={anchor} bgWait={bgWait} waiting={lastIdle && waitingBg} authCredAt={claudeCredAt} keyProvider={keyProviderOf(turnModel)} onOpenKeys={() => onOpenSettings("account")} onResend={lastIdle ? onResendLast : undefined} onShowTurn={onShowTurn} onPermission={onPerm} agentLabel={t("{{name}} 的回复", { name: nameOf(turnModel) })} />}
                   {/* 建议 chips(左)和复制/贴回按钮(右)同占一行 —— 分两行时按钮被 chips 顶得离气泡老远 */}
                   {!isActive && (
                     <div className="turn-foot">
@@ -1683,6 +1683,13 @@ function TurnChoice({ answer }: { answer?: string }) {
 // authAction(拉起系统终端跑真实 OAuth,webview 里做不了交互式授权)。
 // 只认 Claude CLI 自己的这几句:第三方 provider 的 key 失效是另一回事(该去设置改 key),别把人往 OAuth 上引。
 const AUTH_FAIL = /failed to authenticate|oauth (session|token) (has )?expired|please run\s*\/login|not logged in/i;
+// 回合模型走的是用 API Key 的第三方 provider(值带 "<id>/" 前缀,如 deepseek/deepseek-flash)时返回厂商名。
+// 这类 401 是 key 无效,和 Claude 登录无关 —— 提示「去登录」会把人引到完全不相干的地方。
+// codex 走 ChatGPT 账号登录,不是 key,不算。
+const keyProviderOf = (model?: string) => {
+  const id = model?.includes("/") ? model.split("/")[0] : "";
+  return id && id !== "claude" && id !== "codex" ? providerBrand(id) : undefined;
+};
 
 // 历史里的图片服务端解不开时,API 每轮都回这句并把图剔掉。关键在于它**不是偶发**:
 // Claude API 无状态,每轮都重发整段历史,那张坏图会一直躺在里面 —— 重试多少次都是同一个结果,
@@ -1694,7 +1701,7 @@ const BAD_IMAGE = /image in the conversation could not be processed/i;
 // memo:一条长会话里这张卡片有几十份,而每次流式 chunk 都会重渲整个 <Chat>。
 // 历史轮的 props 全是稳定值(见调用处注释),浅比较一过就整棵子树跳过 —— 卡片里有 Markdown 整树渲染,
 // 这是聊天页最贵的一块。注意别再往它的 props 里塞每次新建的对象/数组/箭头函数,塞一个就全废。
-const AgentTurnCard = memo(function AgentTurnCard({ items, running, showFull, sid, cwd, liveInput, anchorTs, bgWait, waiting, turnStart, retry, authCredAt, onResend, onShowTurn, onPermission, agentLabel }: { items: TimelineItem[]; running: boolean; showFull?: boolean; sid?: string; cwd: string; liveInput?: number; anchorTs: number; bgWait?: BgTask[]; waiting?: boolean; turnStart?: number; retry?: ApiRetry | null; authCredAt?: number; onResend?: () => void; onShowTurn: (ts: number) => void; onPermission: OnPermission; agentLabel?: string }) {
+const AgentTurnCard = memo(function AgentTurnCard({ items, running, showFull, sid, cwd, liveInput, anchorTs, bgWait, waiting, turnStart, retry, authCredAt, keyProvider, onOpenKeys, onResend, onShowTurn, onPermission, agentLabel }: { items: TimelineItem[]; running: boolean; showFull?: boolean; sid?: string; cwd: string; liveInput?: number; anchorTs: number; bgWait?: BgTask[]; waiting?: boolean; turnStart?: number; retry?: ApiRetry | null; authCredAt?: number; keyProvider?: string; onOpenKeys?: () => void; onResend?: () => void; onShowTurn: (ts: number) => void; onPermission: OnPermission; agentLabel?: string }) {
   const { t } = useTranslation();
   const { authAction } = useApi();
   // 详情按钮。放这儿而不是让调用方传 () => onShowTurn(anchor):那样每轮都是新函数,memo 白做。
@@ -1777,7 +1784,12 @@ const AgentTurnCard = memo(function AgentTurnCard({ items, running, showFull, si
       {settle?.isError && items.some((it) => it.kind === "agent_text" && AUTH_FAIL.test(it.text)) && (
         // 凭证在这轮失败之后被重写过 = 已重新登录(切回窗口时侧栏会刷新 auth_status,这条跟着变)。
         // 只认凭证时刻、不认 loggedIn:令牌在服务端过期时本地凭证还在,loggedIn 一直是 true。
-        (authCredAt ?? 0) > (items[items.length - 1]?.ts ?? 0)
+        keyProvider
+          ? <div className="bubble-warn auth-fail">
+              <span>{t("{{name}} 的 API Key 无效。到设置里换新 key 后再发一次这条消息。", { name: keyProvider })}</span>
+              {onOpenKeys && <button className="primary" {...btnPress(onOpenKeys)}>{t("去设置")}</button>}
+            </div>
+          : (authCredAt ?? 0) > (items[items.length - 1]?.ts ?? 0)
           ? <div className="bubble-warn auth-fail ok">
               <span>{onResend ? t("Claude 已重新登录,重发这条消息即可继续。") : t("Claude 已重新登录。")}</span>
               {onResend && <button className="primary" {...btnPress(onResend)}>{t("重发")}</button>}

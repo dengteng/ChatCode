@@ -247,7 +247,7 @@ export default function App() {
         {active ? (
           <Chat session={active} onToggleInfo={(tab = "branches") => { // 同一个 tab 再点一次 = 关抽屉
             setShowInfo((open) => !(open && tab === infoTab)); setInfoTab(tab);
-          }} onShowTurn={setTurnAnchor} onOpenSettings={() => setShowSettings(true)} />
+          }} onShowTurn={setTurnAnchor} onOpenSettings={(tab) => { if (tab) setSettingsTab(tab); setShowSettings(true); }} />
         ) : (
           <div className="empty-wrap">
             <div className="empty">
