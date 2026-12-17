@@ -888,7 +888,7 @@ function ExtGroup({ items, empty, onToggle, onDelete, onUpdate, naTag, naHint }:
                 {it.on === undefined && it.synced
                   ? <span className="ext-tag na" title={t("claude.ai 同步下发的技能,请到 claude.ai 里管理;本地停用会被下次同步覆盖")}>claude.ai</span>
                   : it.on === undefined && naTag && <span className="ext-tag na" title={naHint ? t(naHint) : undefined}>{t(naTag)}</span>}
-                {it.uses !== undefined && <span className="ext-uses">{t("近30天使用{{count}}次", { count: it.uses })}</span>}
+                {!!it.uses && <span className="ext-uses">{t("近30天使用{{count}}次", { count: it.uses })}</span>}
               </span>
               {editing === it.name ? (
                 <input className="ext-note-input" autoFocus value={draft} placeholder={t("添加备注…")}
