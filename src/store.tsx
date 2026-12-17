@@ -1141,6 +1141,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const acts: Action[] = [];
             // 分页:没发过来的那段用量由 sidecar 合计好(base),先记上当底数,token 总数才是整个会话的
             if (m.base) acts.push({ type: "add_usage", id: m.sessionId, ...m.base });
+            // 整段回放从头起算游标。会话关掉再重开(或删后恢复)时,模块级 tsSeq 还留着上次最后一条的时间,
+            // 不清的话整段历史都比它早、全被顶成「那一刻+k」:气泡时间全错,搜索结果按真实时间跳过来落到第一条
+            tsSeq.delete(m.sessionId);
             for (const msg of m.messages) handleSdkMessage((x) => acts.push(x), m.sessionId, msg, false, stateRef);
             acts.push({ type: "patch", id: m.sessionId, patch: { histMore: m.more ?? null } });
             dispatch({ type: "batch", id: m.sessionId, actions: acts });
