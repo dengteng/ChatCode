@@ -432,7 +432,8 @@ export function resolvedProvider(id, settings, { keepHidden = false } = {}) {
     baseUrl: cfg.baseUrl || v.baseUrl || def.baseUrl,
     smallFast: cfg.smallFast || v.smallFast || def.smallFast,
     models: finalize(id, mergeModels(
-      mergeCatalog(id, v.models || def.models, settings?.modelCatalog?.[id]),
+      mergeCatalog(id, v.models || def.models, settings?.modelCatalog?.[id])
+        .filter((m) => id !== "codex" || !CODEX_ACCOUNT_IDS || CODEX_ACCOUNT_IDS.has(m.model)),
       Array.isArray(cfg.models) ? cfg.models : [],
     ), keepHidden),
   };
@@ -442,7 +443,10 @@ export function resolvedProvider(id, settings, { keepHidden = false } = {}) {
 let CODEX_ON = false;
 export function setCodexAvailable(v) { CODEX_ON = !!v; }
 // 账号实际能用的模型(model/list),读到才替换上面的默认表
-export function setCodexModels(list) { if (list?.length) PROVIDERS.codex.models = list; }
+// 账号的 model/list 是权威:远程清单(models.dev)只能给这些模型补价格/上下文,不能往菜单里加账号用不了的
+// (Free 账号只开 Luna,清单却带着 Astra/Sol/Terra,选了就报 "not supported when using Codex with a ChatGPT account")
+let CODEX_ACCOUNT_IDS = null;
+export function setCodexModels(list) { if (list?.length) { PROVIDERS.codex.models = list; CODEX_ACCOUNT_IDS = new Set(list.map((m) => m.model)); } }
 export const isCodex = (modelValue) => PROVIDERS[providerOf(modelValue)]?.transport === "codex";
 
 export function isConfigured(providerId, keys) {
