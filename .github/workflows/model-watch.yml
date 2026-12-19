@@ -1,8 +1,8 @@
-# 每天对一遍各家新模型 / 弃用模型。有变化就让 Claude Code(模型用 DeepSeek)按现有写法改 providers.mjs,
+# 每天对一遍各家新模型 / 弃用模型。有变化就让 Claude Code(用哪家哪个模型由 tt-center 场景 model-watch 定)按现有写法改 providers.mjs,
 # 开 PR 等人合并,再推一条通知到 tt-center 手机端。合并后 catalog/models.json 进 main,客户端一天内自动拉到。
 #
 # 需要的 Secrets(Settings → Secrets and variables → Actions):
-#   TT_NOTIFY_KEY     tt-center 的机器 key,scopes 要含 cron、chatcode、llm:deepseek(DeepSeek key 从它现领)、
+#   TT_NOTIFY_KEY     tt-center 的机器 key,scopes 要含 cron、chatcode、scene:model-watch(模型配置和 key 从它现领)、
 #                     model-catalog(合并后 catalog-sync.yml 用它把改动同步进后台清单;Claude 新模型也用它直接写进后台)
 # 还要在 Settings → Actions → General 勾上「Allow GitHub Actions to create and approve pull requests」。
 name: model-watch
@@ -55,32 +55,38 @@ jobs:
           OPEN_PR: ${{ steps.open.outputs.pr }}
         run: node scripts/model-watch.mjs model-watch-report.json "$RUNNER_TEMP/seen.json"
 
-      # 模型走 DeepSeek 的 Anthropic 兼容端点。key 不存 GitHub,每次从 tt-center 现领
-      # (TT_NOTIFY_KEY 要带 llm:deepseek scope),后台换号、停号这里自动跟上。
-      - name: 领 DeepSeek key
+      # 用哪家、哪个模型由 tt-center 后台「API 密钥 › 场景 › 模型巡检」定,key 每次现领、不存 GitHub。
+      # Claude Code 只认 Anthropic 协议:这家没有 Anthropic 兼容端点(anthropicBaseUrl 为空)就直接报错,去后台换一家。
+      # 场景的备用不用:Claude Code 跑到一半没法换家。
+      - name: 领模型配置
         id: llm
         if: steps.diff.outputs.changed == 'true'
         run: |
-          r=$(curl -sf -m 10 -H "x-notify-key: $TT_KEY" "$TT/api/llm/key?provider=deepseek")
+          r=$(curl -sf -m 10 -H "x-notify-key: $TT_KEY" "$TT/api/llm/route?scene=model-watch")
           key=$(jq -r .key <<<"$r")
           echo "::add-mask::$key"
-          echo "DEEPSEEK_KEY=$key" >> "$GITHUB_ENV"
+          base=$(jq -r '.anthropicBaseUrl // empty' <<<"$r")
+          [ -n "$base" ] || { echo "::error::场景 model-watch 配的 $(jq -r .provider <<<"$r") 没有 Anthropic 兼容端点,去 tt-center 后台换一家"; exit 1; }
+          echo "LLM_KEY=$key" >> "$GITHUB_ENV"
+          echo "LLM_BASE=$base" >> "$GITHUB_ENV"
+          echo "LLM_MODEL=$(jq -r .model <<<"$r")" >> "$GITHUB_ENV"
           echo "key_id=$(jq -r '.keyId // empty' <<<"$r")" >> "$GITHUB_OUTPUT"
+          echo "模型巡检用 $(jq -r '.provider + " / " + .model' <<<"$r")"
 
-      - name: DeepSeek 改模型表
+      - name: 大模型改模型表
         id: agent
         if: steps.diff.outputs.changed == 'true'
         uses: anthropics/claude-code-action@v1
         env:
-          ANTHROPIC_BASE_URL: https://api.deepseek.com/anthropic
-          ANTHROPIC_DEFAULT_HAIKU_MODEL: deepseek-flash
+          ANTHROPIC_BASE_URL: ${{ env.LLM_BASE }}
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ env.LLM_MODEL }} # 后台小任务也用同一个,别家不认 haiku 名
         with:
-          anthropic_api_key: ${{ env.DEEPSEEK_KEY }}
+          anthropic_api_key: ${{ env.LLM_KEY }}
           github_token: ${{ github.token }}
           prompt: 按 .github/model-watch-prompt.md 的要求处理 model-watch-report.json。
           # 工具收窄到只能读写文件、查网页、跑两个固定脚本:报告来自外部,不给它任意 Bash
           claude_args: >-
-            --model deepseek-v4-pro[1m] --max-turns 80
+            --model ${{ env.LLM_MODEL }} --max-turns 80
             --allowedTools "Read,Edit,Write,Glob,Grep,WebFetch,WebSearch,Bash(node scripts/gen-catalog.mjs),Bash(node sidecar/providers.check.mjs)"
 
       # token 用量回报给 tt-center,后台按项目看得到这次烧了多少
@@ -91,8 +97,8 @@ jobs:
           EXEC: ${{ steps.agent.outputs.execution_file }}
         run: |
           [ -s "$EXEC" ] || exit 0
-          jq --arg k "$KEY_ID" '[.[] | select(.type == "result")] | last | .usage as $u |
-            {keyId:$k, model:"deepseek-v4-pro", calls:(.num_turns // 1),
+          jq --arg k "$KEY_ID" --arg m "$LLM_MODEL" '[.[] | select(.type == "result")] | last | .usage as $u |
+            {keyId:$k, model:$m, calls:(.num_turns // 1),
              inputTokens:(($u.input_tokens // 0) + ($u.cache_read_input_tokens // 0) + ($u.cache_creation_input_tokens // 0)),
              outputTokens:($u.output_tokens // 0)}' "$EXEC" |
             curl -s -m 10 -o /dev/null -H "x-notify-key: $TT_KEY" -H 'content-type: application/json' -d @- "$TT/api/llm/usage" || true
