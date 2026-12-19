@@ -388,10 +388,17 @@
         "hidden": true
       },
       {
+        "model": "gemini-helium",
+        "displayName": "Gemini Helium",
+        "description": "gemini-helium · 快",
+        "contextWindow": 1048576
+      },
+      {
         "model": "gemini-4-hydrogen",
         "displayName": "Gemini 4 Hydrogen",
         "description": "gemini-4-hydrogen · 快",
-        "contextWindow": 1048576
+        "contextWindow": 1048576,
+        "hidden": true
       },
       {
         "model": "gemini-3.8-flash",
