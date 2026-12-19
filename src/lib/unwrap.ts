@@ -74,3 +74,15 @@ export function closeTyping(root: HTMLElement | null) {
   sel.removeAllRanges(); sel.addRange(z);
   sel.removeAllRanges(); sel.addRange(r);
 }
+
+/**
+ * 输入框取文本时,DIV 走完要不要补一个换行:后面还有内容才补(否则每条多行消息末尾都多个 \n)。
+ * 只在 DIV 前补不够 —— 行首按 Shift+Enter 再粘贴,WebKit 会造出 `<div>上一行</div>下一行`,
+ * div 后面那行就和它粘成一行发出去了。零宽字符(图片 chip 后的光标垫)不算内容。
+ */
+export function textAfterDiv(n: Node): boolean {
+  if (n.nodeName !== "DIV") return false;
+  for (let s = n.nextSibling; s; s = s.nextSibling)
+    if (s.nodeType !== Node.TEXT_NODE || (s.textContent ?? "").replace(/​/g, "")) return true;
+  return false;
+}

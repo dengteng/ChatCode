@@ -6,7 +6,7 @@ import { ModelLogo } from "./Avatar";
 import { useStore } from "../store";
 import { openImageWindow } from "../popout";
 import { onEdgeGlow } from "../lib/edgeGlow";
-import { unwrapSoftBreaks, htmlHasBlocks, closeTyping } from "../lib/unwrap";
+import { unwrapSoftBreaks, htmlHasBlocks, closeTyping, textAfterDiv } from "../lib/unwrap";
 import { HomeInfoPanel } from "./InfoPanel";
 import { useTranslation } from "react-i18next";
 import { btnPress } from "../lib/utils";
@@ -295,6 +295,7 @@ export function EmptyComposer() {
       } else if (n instanceof HTMLElement) {
         if (n.nodeName === "DIV" && buf && !buf.endsWith("\n")) buf += "\n";
         walk(n);
+        if (buf && !buf.endsWith("\n") && textAfterDiv(n)) buf += "\n"; // <div>上一行</div>下一行(见 lib/unwrap.ts)
       }
     });
     walk(ed); flush();

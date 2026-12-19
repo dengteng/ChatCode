@@ -525,7 +525,7 @@ function emptySession(id: string, title: string, cwd: string, inheritFrom?: stri
 // 搜索结果(按日志时间)点进来就定位不到,只能落到最后一条。按会话各自单调:全局单调会把旧日志的
 // 早时间全顶成"现在+1",等于没用。
 const tsSeq = new Map<string, number>();
-const olderInflight = new Set<string>(); // 正在要更早历史的会话,防重复请求
+const olderInflight = new Map<string, number>(); // 正在要更早历史的会话 → 发出时刻,防重复请求
 function nextTs(id: string, at?: string) {
   const raw = at ? +new Date(at) : Date.now();
   const prev = tsSeq.get(id) ?? 0;
@@ -1187,10 +1187,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             olderInflight.delete(m.sessionId);
             const tmp = `${m.sessionId}#older`;
             tsSeq.delete(tmp);
-            const acts: Action[] = [];
-            for (const msg of m.messages) handleSdkMessage((x) => acts.push(x), tmp, msg, false);
-            const st = replayBatch({ ...initial, sessions: { [tmp]: emptySession(tmp, "", "") } }, tmp, acts);
-            dispatch({ type: "prepend_history", id: m.sessionId, items: st.sessions[tmp].timeline, more: m.more ?? null });
+            try {
+              const acts: Action[] = [];
+              for (const msg of m.messages) handleSdkMessage((x) => acts.push(x), tmp, msg, false);
+              const st = replayBatch({ ...initial, sessions: { [tmp]: emptySession(tmp, "", "") } }, tmp, acts);
+              dispatch({ type: "prepend_history", id: m.sessionId, items: st.sessions[tmp].timeline, more: m.more ?? null });
+            } catch (e) { clientDiag(`older-throw ${m.sessionId.slice(0, 8)} n=${m.messages?.length} ${(e as Error)?.stack?.slice(0, 600)}`); }
             break;
           }
           case "blob": { // 历史图片的按需取数回包(见 fetchBlob)
@@ -1472,9 +1474,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     requestModels(id) { send({ type: "get_models", sessionId: id }); },
     loadOlderHistory(id, untilTs) {
       const more = stateRef.current.sessions[id]?.histMore;
-      if (!more || olderInflight.has(id)) return; // 一次只要一段:滚动/跳转会连着触发
-      olderInflight.add(id);
-      send({ type: "history_older", sessionId: id, before: more.before, untilTs });
+      // 一次只要一段:滚动/跳转会连着触发。sidecar 正常几十毫秒就回,10s 没回当丢了,放行重发 ——
+      // 不然一次丢包(没发出去也记了在途、回包没到)之后往上翻永远停在「正在加载」
+      const t0 = olderInflight.get(id);
+      if (!more || (t0 && Date.now() - t0 < 10_000)) return;
+      if (t0) clientDiag(`older-retry ${id.slice(0, 8)} before=${more.before} age=${Date.now() - t0}`);
+      if (send({ type: "history_older", sessionId: id, before: more.before, untilTs })) olderInflight.set(id, Date.now());
     },
     clearContext(id) {
       saveCtx(id, { t: 0 }); // 上下文清空,缓存也归零,重开别回填旧值

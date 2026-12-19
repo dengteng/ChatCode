@@ -844,6 +844,12 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
     if (el) histRestore.current = { h: el.scrollHeight, top: el.scrollTop };
     setHistCap((c) => c + HIST_STEP);
   }, [turns.length]);
+  // 回包丢了就等不到上面那一下:12s 后撤掉「正在加载」,按钮回到可点,再点会重发(store 那边 10s 放行)
+  useEffect(() => {
+    if (!olderWant) return;
+    const t = setTimeout(() => setOlderWant(false), 12_000);
+    return () => clearTimeout(t);
+  }, [olderWant]);
   // 搜索面板点结果:切到会话后要滚到那条消息。ts 由搜索结果给(ISO → 毫秒),命中的可能是
   // 工具调用这种没有独立行的条目,所以取"不晚于它的最后一行"——落到所在回合的卡片上。
   const [focusTs, setFocusTs] = useState<number | null>(null);
@@ -1439,7 +1445,7 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
                 setHistCap((c) => c + HIST_STEP);
                 if (start <= HIST_STEP && session.histMore) loadOlderHistory(session.id);
               } else {
-                // 不禁用按钮:请求丢在断线里时(olderInflight 断线即清)还能再点一次重发
+                // 不禁用按钮:请求丢了(断线即清、10s 没回也放行)还能再点一次重发
                 setOlderWant(true);
                 loadOlderHistory(session.id);
               }

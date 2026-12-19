@@ -9,7 +9,7 @@ import { useStore, fetchBlob, clientDiag, sessionBusy, PENDING_MAX, usageFor } f
 import { UsageBar, rollReset, fmtReset } from "./UsageBar";
 import { openImageWindow } from "../popout";
 import { onEdgeGlow } from "../lib/edgeGlow";
-import { unwrapSoftBreaks, htmlHasBlocks, closeTyping } from "../lib/unwrap";
+import { unwrapSoftBreaks, htmlHasBlocks, closeTyping, textAfterDiv } from "../lib/unwrap";
 import { toast } from "./Toast";
 import i18n from "../i18n";
 import { extNote, skillDescs } from "../extensions";
@@ -104,6 +104,7 @@ function serializeFragment(frag: Node, imgs: Map<string, Img>): { plain: string;
     } else if (n instanceof HTMLElement) {
       if (n.nodeName === "DIV" && plain && !plain.endsWith("\n")) { plain += "\n"; html += "<br>"; }
       walk(n);
+      if (plain && !plain.endsWith("\n") && textAfterDiv(n)) { plain += "\n"; html += "<br>"; }
     }
   });
   walk(frag);
@@ -455,6 +456,7 @@ export function Composer({ session }: { session: Session }) {
         if (n.classList.contains("img-tag")) return; // 图片占位,不算文本
         if (n.nodeName === "DIV" && out && !out.endsWith("\n")) out += "\n";
         out += nodeText(n);
+        if (out && !out.endsWith("\n") && textAfterDiv(n)) out += "\n";
       }
     });
     return out;
@@ -959,6 +961,7 @@ export function Composer({ session }: { session: Session }) {
       } else if (n instanceof HTMLElement) {
         if (n.nodeName === "DIV" && buf && !buf.endsWith("\n")) buf += "\n";
         walk(n);
+        if (buf && !buf.endsWith("\n") && textAfterDiv(n)) buf += "\n"; // <div>上一行</div>下一行(见 lib/unwrap.ts)
       }
     });
     walk(ed); flush();
