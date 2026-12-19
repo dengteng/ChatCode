@@ -6,7 +6,7 @@ import { ModelLogo } from "./Avatar";
 import { useStore } from "../store";
 import { openImageWindow } from "../popout";
 import { onEdgeGlow } from "../lib/edgeGlow";
-import { unwrapSoftBreaks, htmlHasBlocks } from "../lib/unwrap";
+import { unwrapSoftBreaks, htmlHasBlocks, closeTyping } from "../lib/unwrap";
 import { HomeInfoPanel } from "./InfoPanel";
 import { useTranslation } from "react-i18next";
 import { btnPress } from "../lib/utils";
@@ -152,6 +152,7 @@ export function EmptyComposer() {
     r.setStart(t.node, t.start); r.setEnd(t.node, t.start + 1 + t.query.length);
     sel.removeAllRanges(); sel.addRange(r);
     document.execCommand("insertText", false, replacement);
+    closeTyping(edRef.current); // 之后再打的字不并进这次替换(见 lib/unwrap.ts)
     refresh();
   }
   function pickMention(e: FileEntry, enter: boolean) {
@@ -242,7 +243,11 @@ export function EmptyComposer() {
     const txt = e.clipboardData.getData("text/plain");
     // 和会话输入框一致:段内的排版折行并回去;带块级 HTML 的换行是结构性的,不并(见 lib/unwrap.ts)
     const html = e.clipboardData.getData("text/html");
-    if (txt) { e.preventDefault(); document.execCommand("insertText", false, htmlHasBlocks(html) ? txt : unwrapSoftBreaks(txt)); refresh(); }
+    if (txt) {
+      e.preventDefault(); closeTyping(edRef.current);
+      document.execCommand("insertText", false, htmlHasBlocks(html) ? txt : unwrapSoftBreaks(txt));
+      closeTyping(edRef.current); refresh();
+    }
   };
 
   // 点 × 删图;点标签其余部分看大图(和会话输入框一致,mousedown 避免 WKWebView 首点只挪光标)

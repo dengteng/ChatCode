@@ -62,3 +62,15 @@ export function unwrapSoftBreaks(src: string): string {
   }
   return out.join("\n");
 }
+
+// 断开 WebKit 的打字合并:execCommand("insertText") 会并进前面还开着的打字撤销步,
+// 先打字再粘贴,⌘Z 一下全清空。脚本改一次选区(挪到别处再挪回)会关掉这个打字步。
+// 粘贴前后各调一次:粘贴自成一步,之后再打的字也不并进粘贴。WKWebView 实测有效。
+export function closeTyping(root: HTMLElement | null) {
+  const sel = window.getSelection();
+  if (!root || !sel?.rangeCount) return;
+  const r = sel.getRangeAt(0).cloneRange(), z = document.createRange();
+  z.setStart(root, 0);
+  sel.removeAllRanges(); sel.addRange(z);
+  sel.removeAllRanges(); sel.addRange(r);
+}

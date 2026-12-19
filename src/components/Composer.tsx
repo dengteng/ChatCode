@@ -9,7 +9,7 @@ import { useStore, fetchBlob, clientDiag, sessionBusy, PENDING_MAX, usageFor } f
 import { UsageBar, rollReset, fmtReset } from "./UsageBar";
 import { openImageWindow } from "../popout";
 import { onEdgeGlow } from "../lib/edgeGlow";
-import { unwrapSoftBreaks, htmlHasBlocks } from "../lib/unwrap";
+import { unwrapSoftBreaks, htmlHasBlocks, closeTyping } from "../lib/unwrap";
 import { toast } from "./Toast";
 import i18n from "../i18n";
 import { extNote, skillDescs } from "../extensions";
@@ -344,6 +344,7 @@ export function Composer({ session }: { session: Session }) {
     r.setStart(t.node, t.start); r.setEnd(t.node, t.start + 1 + t.query.length);
     sel.removeAllRanges(); sel.addRange(r);
     document.execCommand("insertText", false, replacement);
+    closeTyping(edRef.current); // 之后再打的字不并进这次替换(见 lib/unwrap.ts)
     syncText(); refreshMention();
   }
   // enter=true:文件夹 → 进去接着挑;false(Tab) → 直接把文件夹路径插进去
@@ -583,7 +584,7 @@ export function Composer({ session }: { session: Session }) {
     const sel = window.getSelection();
     const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false);
     sel?.removeAllRanges(); sel?.addRange(r);
-    document.execCommand("insertText", false, suggestion);
+    closeTyping(ed); document.execCommand("insertText", false, suggestion); closeTyping(ed);
     setSuggestion("");
     syncText();
   }
@@ -1235,7 +1236,7 @@ export function Composer({ session }: { session: Session }) {
         } else if (n instanceof HTMLElement && n.dataset.ccSnip !== undefined) insertSnippetChip(n.dataset.ccSnip || "");
         else walk(n); // WebKit 会在外面套一层 <span style=…>,穿过去继续找
       });
-      walk(doc.body);
+      closeTyping(edRef.current); walk(doc.body); closeTyping(edRef.current);
       syncText();
       return;
     }
@@ -1265,7 +1266,11 @@ export function Composer({ session }: { session: Session }) {
     // unwrapSoftBreaks:从窄栏(终端/markdown 源/邮件)复制来的文字每行都带硬换行,贴进来右侧空一大片,
     // 还得手动删换行。段内折行并回去,列表/空行/代码原样(见 lib/unwrap.ts)。
     // 剪贴板带块级 HTML(列表/段落)时换行是结构性的,跳过合并(见 htmlHasBlocks)
-    if (txt) { e.preventDefault(); document.execCommand("insertText", false, htmlHasBlocks(ccHtml) ? txt : unwrapSoftBreaks(txt)); syncText(); }
+    if (txt) {
+      e.preventDefault(); closeTyping(edRef.current);
+      document.execCommand("insertText", false, htmlHasBlocks(ccHtml) ? txt : unwrapSoftBreaks(txt));
+      closeTyping(edRef.current); syncText();
+    }
   }
 
   // 点标签看大图(事件委托)。删除只靠退格 —— chip 不再画 × 按钮。
