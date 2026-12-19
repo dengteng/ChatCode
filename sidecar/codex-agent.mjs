@@ -129,16 +129,19 @@ const anthropicUsage = (t) => ({
 const windowOf = (w) => {
   if (!w) return { usedPct: null, resetAt: null };
   const ms = w.resetsAt == null ? null : w.resetsAt < 1e12 ? w.resetsAt * 1000 : w.resetsAt;
-  return { usedPct: Number.isFinite(w.usedPercent) ? w.usedPercent : null, resetAt: ms && ms > Date.now() ? ms : null };
+  return { usedPct: Number.isFinite(w.usedPercent) ? w.usedPercent : null, resetAt: ms && ms > Date.now() ? ms : null,
+    ...(w.windowDurationMins ? { windowMins: w.windowDurationMins } : {}) };
 };
+// 账号压根没有这个窗口(Pro 只有周、Free 只有 30 天那一个):用量条不画这格,别挂个空条
+const ABSENT = { usedPct: null, resetAt: null, absent: true };
 export function toCodexUsage(snap) {
   const ws = [snap?.primary, snap?.secondary].filter(Boolean);
   const five = ws.find((w) => w.windowDurationMins && w.windowDurationMins <= 6 * 60);
   const week = ws.find((w) => w.windowDurationMins && w.windowDurationMins >= 24 * 60);
   const known = five || week;
   return {
-    session: windowOf(five ?? (known ? null : snap?.primary)),
-    weekly: windowOf(week ?? (known ? null : snap?.secondary)),
+    session: five ? windowOf(five) : known ? ABSENT : windowOf(snap?.primary),
+    weekly: week ? windowOf(week) : known ? ABSENT : windowOf(snap?.secondary),
   };
 }
 // 滚动更新是稀疏的:没带的窗口沿用上一份
@@ -154,6 +157,7 @@ export function codexRpc(calls, { codexBin, env, timeoutMs = 15000, stop } = {})
     let done = false, buf = "", userAgent = "";
     const results = [];
     const child = spawn(bin, ["app-server"], { env: env || process.env, stdio: ["pipe", "pipe", "ignore"] });
+    child.stdin.on("error", () => {}); // codex 先退出时写入报 EPIPE 走 error 事件,try/catch 接不住,不接会打死 sidecar
     const end = (v) => { if (done) return; done = true; clearTimeout(t); try { child.kill(); } catch {} resolve(v); };
     const t = setTimeout(() => end(null), timeoutMs);
     const send = (o) => { try { child.stdin.write(JSON.stringify(o) + "\n"); } catch {} };
@@ -413,6 +417,7 @@ export function codexQuery({ prompt, options = {} }) {
   async function main() {
     if (!bin) throw new Error("找不到 codex。先在终端运行 npm i -g @openai/codex,再运行 codex login 登录 ChatGPT 账号,然后重连。");
     child = spawn(bin, ["app-server"], { cwd: options.cwd, env: options.env || process.env, stdio: ["pipe", "pipe", "pipe"] });
+    child.stdin.on("error", () => {}); // codex 先退出时写入报 EPIPE 走 error 事件,try/catch 接不住,不接会打死 sidecar
     let buf = "";
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); onLine(l); } });

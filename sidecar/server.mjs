@@ -19,6 +19,11 @@ import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { extUsage } from "./extusage.mjs";
 
+// 一个漏接的 reject 不该掀掉整个后台:Node 默认直接退出,前端只能一直「正在重连」,所有会话跟着断。
+// 带时间戳写进 sidecar.log(Rust 起新进程前会把上一份挪成 sidecar.prev.log),事后才对得上是哪次断连。
+process.on("unhandledRejection", (e) => console.error(`[sidecar] ${new Date().toISOString()} 未接住的 reject:`, e?.stack || e));
+process.on("uncaughtException", (e) => { console.error(`[sidecar] ${new Date().toISOString()} 未捕获异常,退出:`, e?.stack || e); process.exit(1); });
+
 // Finder / Tauri 拉起的进程通常没有用户 zsh 的 Homebrew PATH。补齐常见目录，
 // 让 sidecar、! 终端命令以及 Claude Code 子进程看到相同的 gh / brew 等可执行文件。
 const commonBinDirs = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", path.join(os.homedir(), ".local/bin")].filter((dir) => fs.existsSync(dir));
@@ -405,18 +410,19 @@ function collectRoundSummaries(id, ownCommit = () => true) {
   let roundCommitted = false; // 这一轮 agent 自己提交过:本轮随后的小结也已进仓库,不收
   // 本轮改过的文件(和 out 里的条目共享引用:轮末再改的文件、小结之后才到的快照都算进这一轮)。
   // snap = 这一轮有轮首/轮末快照(result.changes),files 就是准的,不用再按 mtime 猜
-  let round = { files: [], snap: false };
+  let round = { files: [], snap: false, ch: [] };
   let roundFrom; // 本轮开始时间
   for (const msg of readLog(id)) {
     if (msg?.type === "user") {
       // 工具结果也走 type:"user"(带 tool_result),不算新一轮;真人 prompt(字符串或纯 text/image 块)才重置
       const c = msg.message?.content;
       const isToolResult = Array.isArray(c) && c.some((b) => b?.type === "tool_result");
-      if (!isToolResult) { roundChanged = false; roundCommitted = false; round = { files: [], snap: false }; roundFrom = msg.timestamp; } // 新对象,别 clear:已 push 的条目还引用着旧的
+      if (!isToolResult) { roundChanged = false; roundCommitted = false; round = { files: [], snap: false, ch: [] }; roundFrom = msg.timestamp; } // 新对象,别 clear:已 push 的条目还引用着旧的
       continue;
     }
     if (msg?.type === "result" && msg.changes) {
       round.snap = true;
+      round.ch.push(msg.changes);
       for (const f of msg.changes.files) round.files.push(path.join(msg.changes.root, f.file));
       continue;
     }
@@ -771,18 +777,23 @@ async function repoVisibility(url, cwd) {
   const m = String(url || "").match(/github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/);
   if (!m) return null;
   const hit = visCache.get(url);
-  if (hit && Date.now() - hit.at < 3600e3) return hit.v;
+  if (hit && (hit.pending || Date.now() - hit.at < 3600e3)) return hit.v;
+  // 没缓存就后台查、这轮先不带标签:冷启动时网络慢,gh api + 匿名兜底最多 16s,
+  // 等它的话整个分支页一直「正在读取 Git 状态…」。下一轮 15s 轮询就有了。
+  visCache.set(url, { v: hit?.v ?? null, pending: true });
+  lookupVisibility(url, m, cwd);
+  return hit?.v ?? null;
+}
+async function lookupVisibility(url, m, cwd) {
   const r = await execOut("gh", ["api", `repos/${m[1]}/${m[2]}`, "--jq", ".visibility"], cwd,
     { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN }, 8000);
   let v = r.ok ? r.stdout.trim() || null : null;
   if (!v) v = await fetch(`https://api.github.com/repos/${m[1]}/${m[2]}`, { signal: AbortSignal.timeout(8000) })
     .then((res) => (res.ok ? res.json() : null)).then((j) => j?.visibility || null).catch(() => null);
   visCache.set(url, { v, at: Date.now() });
-  return v;
 }
 async function gitInfo(cwd, sessionId) {
   const root = await execOut("git", ["rev-parse", "--show-toplevel"], cwd);
-  const github = await ghInfo(cwd);
   if (!root.ok) {
     // 「git 自己跑不起来」和「这儿确实不是仓库」是两回事。典型:macOS 更新后没同意 Xcode 许可,
     // 任何 git 都以 69 退出 —— 明明有 .git 的目录会被报成"不是 Git 仓库",用户点「关联」又静默失败,死循环。
@@ -790,7 +801,7 @@ async function gitInfo(cwd, sessionId) {
     const why = (root.stderr || "").trim().split("\n")[0];
     const broken = why && !/not a git repository/i.test(why);
     return { cwd, isRepo: false, ...(broken ? { error: why } : {}),
-      local: [], remote: [], remotes: [], github, runtime: await runtimeInfo(cwd, sessionId) };
+      local: [], remote: [], remotes: [], runtime: await runtimeInfo(cwd, sessionId) };
   }
   const repo = root.stdout.trim();
   maybeFetch(repo); // 后台刷新 remote-tracking ref,让顶部 领先/落后 计数不至于长期过期
@@ -859,7 +870,7 @@ async function gitInfo(cwd, sessionId) {
     // 远端名 → public/private/internal;非 GitHub 或查不到的不给
     remoteVis: Object.fromEntries((await Promise.all([...urlByRemote].map(async ([n, u]) => [n, await repoVisibility(u, repo)])))
       .filter(([, v]) => v)),
-    remoteUrl: (urlRemote && urlByRemote.get(urlRemote)) || urlByRemote.get("origin") || [...urlByRemote.values()][0], github, runtime };
+    remoteUrl: (urlRemote && urlByRemote.get(urlRemote)) || urlByRemote.get("origin") || [...urlByRemote.values()][0], runtime };
 }
 // 分支 Tab 的提交拓扑图数据:全部分支的提交(含 parents,供前端画分叉线)+ 各分支头(全长 sha,和 %H 对齐)。
 async function gitLog(cwd, limit = 80) {
@@ -1050,9 +1061,10 @@ async function buildCommitMessage(cwd, id, force) {
   // (过滤放在 slice 之后:水位存的是「全部小结」里的位置,先过滤会让下标对不上)
   const wm = loadCommitWm()[id] || 0;
   const from = force || wm > all.length ? 0 : wm;
-  const pending = all.slice(from).filter((e) => e.round.files.some(hit) || touched(e)).map((e) => e.text);
-  const join = (a) => (a.length === 1 ? a[0] : a.map((s) => `- ${s}`).join("\n"));
-  if (pending.length) return join(pending);
+  const pending = all.slice(from).filter((e) => e.round.files.some(hit) || touched(e));
+  const join = (a) => (a.length === 1 ? a[0].text : a.map((e) => `- ${e.text}`).join("\n"));
+  // merge:后面的轮次改过前面轮次写的代码,直接拼的小结会重复/前后打架,前端再让 AI 对照 diff 收一遍(见 CommitDialog)
+  if (pending.length) return { message: join(pending), merge: await roundsOverlap(pending) };
   // 本会话没动过这些文件(改动是别的会话 / 手动改的):看其他会话的小结,谁的改动文件落在当前未提交文件里就取谁的。
   // 不用水位 —— 「文件仍是脏的」本身就说明那轮改动还没进仓库。只在本会话无小结时才扫,避免白读大日志。
   if (dirty.length) {
@@ -1061,15 +1073,58 @@ async function buildCommitMessage(cwd, id, force) {
     for (const e of loadIndex()) {
       if (e.id === id) continue;
       try { if (fs.statSync(path.join(SESS_DIR, `${e.id}.jsonl`)).mtimeMs < minM) continue; } catch { continue; } // 日志比最老的脏文件还旧 = 不可能改过它们
-      for (const s of collectRoundSummaries(e.id, own)) if (s.round.files.some(hit) && !others.includes(s.text)) others.push(s.text);
+      for (const s of collectRoundSummaries(e.id, own)) if (s.round.files.some(hit) && !others.some((o) => o.text === s.text)) others.push(s);
     }
-    if (others.length) return join(others);
+    others.sort((a, b) => Date.parse(a.from) - Date.parse(b.from)); // 多个会话交错改的,按时间排,roundsOverlap 认先后
+    if (others.length) return { message: join(others), merge: await roundsOverlap(others) };
   }
   // 没有对得上的小结(改动来自别的会话还没跑完的一轮 / 手动改的):直接让 AI 读 diff 写,
   // 文件清单只说「改了哪些文件」不说「改了什么」。AI 不可用时才退到文件清单。
-  if (dirty.length) { try { return await aiCommitMessage(cwd); } catch {} }
+  if (dirty.length) { try { return { message: await aiCommitMessage(cwd, undefined, sessionModel(id)) }; } catch {} }
   const names = dirty.map((d) => path.basename(d.replace(/\/$/, "")));
-  return names.length ? `修改 ${names.slice(0, 3).join("、")}${names.length > 3 ? ` 等 ${names.length} 个文件` : ""}` : "";
+  return { message: names.length ? `修改 ${names.slice(0, 3).join("、")}${names.length > 3 ? ` 等 ${names.length} 个文件` : ""}` : "" };
+}
+// 后面的轮次删改了前面轮次写下的行 = 同一处逻辑前后改过,拼出来的小结会重复或前后打架,这时才值得让 AI 收一遍。
+// 按行内容比,不按行号:中间轮次插删行会让行号错位。太短的行(括号、空行)撞上不说明什么,不算。
+// 拿不到逐行改动(老日志没快照 / 快照 tree 被 gc 了)就退到「同一个文件被两轮改过」。
+// ponytail: 两轮各自碰到一行同样内容的通用语句(如 `return null;`)会误判成重叠,代价只是多调一次模型。
+async function roundsOverlap(entries) {
+  const rounds = [...new Set(entries.map((e) => e.round))];
+  if (rounds.length < 2) return false;
+  const diffs = await Promise.all(rounds.map(async (r) => {
+    if (!r.snap) return null;
+    const out = new Map(); // 仓库根\0相对路径 → { add: Set, del: [] }
+    for (const c of r.ch) {
+      if (!c.files.length) continue;
+      const d = await execOut("git", ["-c", "core.quotepath=off", "diff", "-U0", "--no-renames", "--no-color", c.from, c.to], c.root, null, 5000);
+      if (!d.ok) return null;
+      let cur = null, head = false;
+      for (const line of d.stdout.split("\n")) {
+        if (line.startsWith("diff --git ")) { head = true; continue; }
+        if (line.startsWith("@@")) { head = false; continue; }
+        if (head) { const f = /^(?:---|\+\+\+) [ab]\/(.+)$/.exec(line); if (f) { cur = `${c.root}\0${f[1]}`; if (!out.has(cur)) out.set(cur, { add: new Set(), del: [] }); } continue; }
+        const t = line.slice(1).trim();
+        if (!cur || t.length < 8 || !/\w/.test(t)) continue;
+        if (line[0] === "+") out.get(cur).add.add(t); else if (line[0] === "-") out.get(cur).del.push(t);
+      }
+    }
+    return out;
+  }));
+  if (diffs.some((d) => !d)) {
+    const seen = new Set();
+    for (const r of rounds) {
+      const fs_ = new Set(r.files.map((f) => path.resolve(f)));
+      for (const f of fs_) if (seen.has(f)) return true;
+      for (const f of fs_) seen.add(f);
+    }
+    return false;
+  }
+  const written = new Map(); // 前面各轮新写的行
+  for (const d of diffs) {
+    for (const [f, { del }] of d) { const w = written.get(f); if (w && del.some((l) => w.has(l))) return true; }
+    for (const [f, { add }] of d) { const w = written.get(f) || new Set(); for (const l of add) w.add(l); written.set(f, w); }
+  }
+  return false;
 }
 // 未提交文件(相对仓库根;未跟踪目录带尾 /)
 async function dirtyFiles(root) {
@@ -1079,7 +1134,8 @@ async function dirtyFiles(root) {
 // commit 弹窗「重新AI生成」:小结拼出来不对时,让模型直接读「上次提交至今」的真实改动重写一条。
 // 范围和提交命令 `git add -A` 一致 = HEAD 到工作区 + 未跟踪文件。走用量探针的 side_question:不跑工具、不进任何会话。
 // ponytail: diff 超过 BUDGET 直接截断,模型只看到 stat + 前半截;真要覆盖巨型改动再改成分文件摘要。
-async function aiCommitMessage(cwd) {
+// hints = 各轮小结拼成的初稿(弹窗打开时自动去重那条路):只借它的意图和措辞,内容以 diff 为准
+async function aiCommitMessage(cwd, hints, modelValue) {
   const root = await repoRoot(cwd);
   const BUDGET = 40000;
   const [stat, diff, untracked] = await Promise.all([
@@ -1098,18 +1154,57 @@ async function aiCommitMessage(cwd) {
   const prompt = "根据下面「上次提交至今」的全部代码改动,写一条 git commit 说明。只依据下面的 diff,diff 里没有的事一律不写。只输出说明本身(纯文本),不要解释、不要代码块、不要任何标签或引用标记。\n"
     + `要求:${LANG === "en" ? "English" : "中文"};写用户能感知到的改了什么/修了什么,不写文件名和实现细节;`
     + "一件事就一行(≤60字);多件互不相关的事每件一行、以「- 」开头;不写测试、打包、格式化这类例行动作。\n\n"
+    + (hints ? "## 各轮小结(仅供参考)\n下面是各轮对话写的小结,会有重复、被后面的改动推翻、或根本不是代码改动(排查结论、账户问题)。"
+      + "只借它理解意图和措辞:重复的合成一条,diff 里看不出的丢掉,被后来改掉的按最终代码写。\n"
+      + `${String(hints).slice(0, 4000)}\n\n` : "")
     + `## 改动统计\n${stat.stdout}${newFiles.length ? `新文件:\n${newFiles.join("\n")}\n` : ""}\n## 改动内容\n${body.slice(0, BUDGET)}`;
-  // 只借用量探针:side_question 会带上宿主会话的整段对话,借会话进程问,模型会把对话里聊过、
-  // 却不在 diff 里的事(别的任务、已提交的旧活)也写进说明。探针从不收 prompt,上下文是空的。
-  const host = ensureUsageProbe()?.q;
-  if (typeof host?.askSideQuestion !== "function") throw new Error(tr("没有可用的 agent 进程"));
-  const r = await host.askSideQuestion(prompt);
+  const r = await askModel(modelValue, prompt);
   // 第三方模型会夹带带命名空间的私有标记(如 grok 的 <grok:render type="render_inline_citation">…</grok:render>),整段剥掉
   const text = String(r?.response ?? "").trim().replace(/^```\w*\n?|\n?```$/g, "")
     .replace(/<([a-z]+:[\w-]+)\b[^>]*>[\s\S]*?<\/\1>/gi, "").replace(/<\/?[a-z]+:[\w-]+\b[^>]*\/?>/gi, "").trim();
   // 上游报错(CLI 版本太旧/额度用完)也是装在 response 里正常回来的,不拦就被当成提交说明填进框
   if (!text || r?.synthetic || /^API Error\b/.test(text)) throw new Error(text || tr("生成失败"));
   return text;
+}
+
+const sessionModel = (id) => loadIndex().find((e) => e.id === id)?.model;
+// 一次性问答(提交说明):用会话当前选的模型 —— 会话在用 DeepSeek 就别去花 Claude 的额度,没登录 Claude 的人也能用。
+// 都不带会话上下文:借会话进程的 side_question 会带上整段对话,模型会把聊过、却不在 diff 里的事也写进去。
+// claude:借用量探针(从不收 prompt,上下文是空的);ChatGPT:起一次性 codex,只读跑一轮;
+// 其余第三方:直接 POST 它的 Anthropic 兼容端点(openai 传输的几家走本地代理,同一个口)。返回 { response }。
+async function askModel(modelValue, prompt) {
+  if (isCodex(modelValue)) {
+    // shortcut: 超时只是不再等,codex 子进程跑完这一轮自己退;真卡住要杀再给 codexQuery 加 close
+    const q = codexQuery({
+      prompt: (async function* () { yield { type: "user", message: { role: "user", content: [{ type: "text", text: prompt }] } }; })(),
+      options: { cwd: os.tmpdir(), model: modelArg(modelValue), permissionMode: "plan", env: agentEnv() },
+    });
+    const run = (async () => {
+      let text = "";
+      for await (const m of q) {
+        if (m.type === "assistant") text = m.message.content.filter((b) => b.type === "text").map((b) => b.text).join("") || text;
+        if (m.type === "result" && m.is_error) throw new Error(String(m.result || m.subtype));
+      }
+      return { response: text };
+    })();
+    return Promise.race([run, new Promise((_, j) => setTimeout(() => j(new Error(tr("生成失败"))), 120000))]);
+  }
+  if (providerOf(modelValue || "") !== "claude") {
+    const env = envForModel(modelValue, loadSettings());
+    if (!env.ANTHROPIC_AUTH_TOKEN) throw new Error(tr("生成失败"));
+    const r = await fetch(`${env.ANTHROPIC_BASE_URL.replace(/\/+$/, "")}/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": env.ANTHROPIC_AUTH_TOKEN, authorization: `Bearer ${env.ANTHROPIC_AUTH_TOKEN}`, "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({ model: env.ANTHROPIC_MODEL, max_tokens: 4096, messages: [{ role: "user", content: prompt }] }), // 推理模型先花 token 想,给够
+      signal: AbortSignal.timeout(120000),
+    });
+    const j = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(String(j?.error?.message || j?.message || `HTTP ${r.status}`).slice(0, 300));
+    return { response: (j?.content || []).filter((b) => b.type === "text").map((b) => b.text).join("") };
+  }
+  const host = ensureUsageProbe()?.q;
+  if (typeof host?.askSideQuestion !== "function") throw new Error(tr("没有可用的 agent 进程"));
+  return host.askSideQuestion(prompt);
 }
 
 // 纯交互式 shell:cwd 命中只是因为用户在这个目录开了个终端,不是"会话跑起来的进程",
@@ -1204,17 +1299,6 @@ async function dockerContainers(cwd) {
     list.push({ id: (id || "").slice(0, 12), name: name || "container", status: status || "", ports });
   }
   return list;
-}
-async function ghInfo(cwd) {
-  const version = await execOut("gh", ["--version"], cwd);
-  if (!version.ok) return { installed: false, loggedIn: false, detail: "未安装 gh" };
-  // gh 认证可以来自 GH_TOKEN/GITHUB_TOKEN 环境变量,被 safeEnv 挡掉的话这类用户会显示成"未登录"。
-  // 只有 gh 自己需要,显式白名单传回(它就是这个 token 的正主,不算外泄)。
-  const auth = await execOut("gh", ["auth", "status"], cwd,
-    { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN });
-  const raw = `${auth.stdout}\n${auth.stderr}`;
-  const account = (raw.match(/account\s+([^\s]+)/i) || raw.match(/Logged in to .* account ([^\s]+)/i) || [])[1];
-  return { installed: true, loggedIn: auth.ok, account, detail: raw.trim().slice(0, 300) };
 }
 // 「优先国内节点」没有显式设过时按机器所在地给默认(见 providers.mjs 的 isCnMachine)。
 // 只在 undefined 时补:用户手动勾/取消后 settings 里是显式 true/false,判断不再介入。
@@ -1842,12 +1926,14 @@ async function isClaudeLoggedIn() {
   if (claudeLoggedIn === null) claudeLoggedIn = (await claudeAuth()).loggedIn;
   return claudeLoggedIn;
 }
-// 停掉探针,放掉那个 CLI 子进程。end() 让 prompt 迭代器收尾,SDK 随之退出子进程。
+// 停掉探针,放掉那个 CLI 子进程。end() 让 prompt 迭代器收尾;卡死的 CLI 不读 stdin、收不到 EOF,
+// 再 close() 让 SDK 直接杀进程、拒掉挂着的请求。
 function stopUsageProbe() {
   const p = usageProbe;
   if (!p) return;
   usageProbe = null;
   try { p.queue.end(); } catch {}
+  try { p.q.close(); } catch {}
 }
 
 function ensureUsageProbe() {
@@ -1900,7 +1986,14 @@ function usageSources() {
   const probe = ensureUsageProbe();
   return probe ? [...idle, probe] : idle;
 }
-async function refreshSubscriptionUsage() {
+// 同一时刻只跑一份:刷新入口有七八处,探针 CLI 一卡住,每次刷新都在它身上挂一个永不回的请求 ——
+// 2026-12-19 实测挂了 24 万个、stdin 积压 21MB,堆涨到 4GB OOM,界面报「与后端断开」。
+let usageInflight = null;
+function refreshSubscriptionUsage() {
+  return (usageInflight ??= refreshSubscriptionUsageOnce().finally(() => { usageInflight = null; }));
+}
+const USAGE_CALL_MS = 20_000;
+async function refreshSubscriptionUsageOnce() {
   // 没登录 Claude 就别往下走。这里问的是 Claude 账户的订阅额度,没登录本来就读不到 ——
   // 而 usageSources() 会顺手 ensureUsageProbe() 拉起一个常驻 CLI 子进程去打 Anthropic 的
   // /api/oauth/usage。只用 DeepSeek/Kimi/GLM 的用户(尤其国内)因此白养一个连不上的进程,
@@ -1939,8 +2032,17 @@ async function refreshSubscriptionUsage() {
     const tag = s === usageProbe ? "probe" : `sess:${s.id ?? "?"}`;
     let j;
     const t0 = Date.now();
-    try { j = await s.q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET.call(s.q); }
-    catch (e) { errs.push(String(e?.message ?? e)); continue; }
+    let timer;
+    try {
+      j = await Promise.race([
+        s.q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET.call(s.q),
+        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`${tag} 超时`)), USAGE_CALL_MS); }),
+      ]);
+    } catch (e) {
+      errs.push(String(e?.message ?? e));
+      if (s === usageProbe && /超时$/.test(e?.message)) stopUsageProbe(); // 卡死的探针换新的,下次刷新会重起
+      continue;
+    } finally { clearTimeout(timer); }
     // 只在拿到真值时记一行,方便日后排查;null 的常态不刷屏(失败汇总仍走下面的 [usage] 刷新失败)。
     if (j?.rate_limits?.five_hour) console.error(`[usage] ${tag} ${Date.now() - t0}ms 5h=${j.rate_limits.five_hour.utilization}% 7d=${j.rate_limits.seven_day?.utilization}%`);
     if (j && !j.rate_limits_available) { unavailable = true; errs.push("非订阅会话"); continue; }
@@ -2353,6 +2455,7 @@ function pushTurn(sess, msg) {
   sess.userInterrupted = false; // 新一轮开始,清掉上一轮的打断标记
   sess.quietTurn = false;       // 见 startSession 的 compactFirst
   sess.queue.push(msg);
+  sess.turnMsg = msg; // 见 spawnAgent 的 No conversation found 兜底
   broadcastIndex(); // 列表图标转「运行中」
 }
 
@@ -2593,7 +2696,9 @@ function spawnAgent(ws, sess, { id, resume }) {
           clearTimeout(sess.interruptWatch); // interrupt() 已经把 result 逼出来了,不用再走强制重启看门狗
           // 每轮改动卡片:挂在 result 上一起落盘、一起广播。必须在 drainMsgQueue 之前算完:
           // 排队的下一条一送出去就会拍新的轮首快照。累计的是「这条用户消息起」的改动,后台任务续跑轮的 result 也一样。
+          const tc0 = Date.now();
           const changes = await turnChanges(await sess.turnSnap, sess.agentCwd || resolveCwd(id));
+          if (Date.now() - tc0 > 5000) console.error(`[slow] ${new Date().toISOString()} ${id.slice(0, 8)} 轮末改动快照 ${Date.now() - tc0}ms(这期间 running 不复位,新消息全排队)`);
           if (gen !== sess.generation) break;
           if (changes) msg = { ...msg, changes };
           sess.running = false;
@@ -2629,6 +2734,8 @@ function spawnAgent(ws, sess, { id, resume }) {
         if (entry) { entry.sdkSessionId = null; saveIndex(idx); }
         broadcast({ type: "system_note", sessionId: id, text: tr("⚠️ 原对话上下文无法恢复,已在当前目录开启全新上下文继续") });
         spawnAgent(ws, sess, { id, resume: undefined });
+        // 触发这次 resume 的那条消息还压在旧队列里,没人收 —— 不补进新进程就一直转圈、永远没回复
+        if (sess.running && sess.turnMsg) sess.queue.push({ ...sess.turnMsg, session_id: "" });
         return; // 已重建,不走下面的清理
       }
       const detail = stderrBuf.trim().split("\n").filter(Boolean).slice(-3).join(" · ");
@@ -3159,6 +3266,9 @@ if (process.env.CHAT_CODE_PORT) {
 
 // 定时刷新订阅限额(账户级,广播给所有窗口)。跑起来的时候额度掉得快 —— 一轮就能吃掉几个百分点,
 // 60s 一刷会明显落后于 Claude 官方客户端;而这个请求不花额度,加密不亏。空闲时没人烧额度,慢点无所谓。
+// 事件循环迟到监测。2026-12-19:sidecar 整体慢了约 20s(用量读数 CLI 秒回、这边记 13–31s),
+// 发消息和打断压了几分钟才处理,sidecar.log 没时间戳、事后查不出是谁占着。
+{ let last = Date.now(); setInterval(() => { const late = Date.now() - last - 1000; last = Date.now(); if (late > 1000) console.error(`[lag] ${new Date().toISOString()} 事件循环迟到 ${late}ms`); }, 1000).unref(); }
 const USAGE_POLL_BUSY = 15_000, USAGE_POLL_IDLE = 60_000;
 function scheduleUsagePoll() {
   // stale 时也按 busy 的快节奏轮询,尽快从"刷不上的旧快照"里恢复(探针需要几拍才热起来)。
@@ -3192,6 +3302,9 @@ wss.on("connection", (ws) => {
   else { refreshSubscriptionUsage(); refreshKimiUsage(); refreshCodexUsage(); }
   send(ws, { type: "wallet", wallet: walletPayload() }); // 今日/本月来自落盘账本,新窗口开着就有
 
+  // 同一事件的监听器按注册顺序同步跑:这条记起点,主处理之后那条量耗时(见下面 [slow] ws)
+  let msgT0 = 0;
+  ws.on("message", () => { msgT0 = Date.now(); });
   ws.on("message", (raw) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
@@ -3316,13 +3429,13 @@ wss.on("connection", (ws) => {
       case "commit_suggest": { // commit 弹窗打开时:汇总各轮 AI 已写的「本轮小结」回填输入框(不再二次调 AI,秒回)
         const cwd = resolveCwd(m.sessionId);
         if (m.ai) { // 「重新AI生成」:读真实 diff 调模型,慢但准
-          aiCommitMessage(cwd).then(
+          aiCommitMessage(cwd, typeof m.hints === "string" ? m.hints : undefined, sessionModel(m.sessionId)).then(
             (message) => send(ws, { type: "commit_suggest", sessionId: m.sessionId, ok: true, message }),
             (e) => send(ws, { type: "commit_suggest", sessionId: m.sessionId, ok: false, error: String(e?.message || e) }));
           break;
         }
-        buildCommitMessage(cwd, m.sessionId, !!m.force).then((message) =>
-          send(ws, { type: "commit_suggest", sessionId: m.sessionId, ok: !!message, message, error: message ? undefined : tr("暂无可汇总的改动小结") }));
+        buildCommitMessage(cwd, m.sessionId, !!m.force).then(({ message, merge }) =>
+          send(ws, { type: "commit_suggest", sessionId: m.sessionId, ok: !!message, message, merge, error: message ? undefined : tr("暂无可汇总的改动小结") }));
         break;
       }
       case "git_file_diff": {
@@ -3648,7 +3761,8 @@ wss.on("connection", (ws) => {
         const idx = loadIndex();
         const entry = idx.find((e) => e.id === m.sessionId);
         const prev = entry?.model;
-        if (entry) { entry.model = m.model; saveIndex(idx); }
+        // Claude 和 codex 的会话 id 互不认:留着旧的,下次 resume 必然失败
+        if (entry) { entry.model = m.model; if (isCodex(prev) !== isCodex(m.model)) entry.sdkSessionId = null; saveIndex(idx); }
         const sess = sessions.get(m.sessionId);
         // 换 provider(如 Claude ↔ DeepSeek)必须带新 env 重启 query —— setModel 只能在同一 provider 内切模型,
         // 且换 provider = 新对话(Claude 的上下文接不到 DeepSeek)。同 provider 内切模型仍走 setModel,保上下文。
@@ -3852,7 +3966,9 @@ wss.on("connection", (ws) => {
         const script = `${m.command}\n__ec=$?; printf '\\0%s\\0%s' "$PWD" "$__ec"`;
         userCmdsRunning++; // 跑着期间挡掉后台 fetch,别跟用户的 push/pull 抢同一个远端(见 maybeFetch)
         // ponytail: 等的是所有仓库的后台 fetch,不分仓库;最坏多等一次 fetch 超时(12s),真碍事再按仓库分
-        const ready = /\bgit\b/.test(m.command) ? Promise.all(fetching) : Promise.resolve();
+        // 只有碰远端的(pull 抢 FETCH_HEAD、push 抢 packed-refs)才等;丢弃改动、commit 这类纯本地命令不陪等,
+        // 网络慢时后台 fetch 要卡满 12s,「丢弃改动」就跟着转 17 秒(2026-12-19)
+        const ready = /\bgit\b[\s\S]*\b(pull|push|fetch)\b/.test(m.command) ? Promise.all(fetching) : Promise.resolve();
         ready.then(() => runShell(script, cwd0, 30000, (err, stdout, stderr) => {
           userCmdsRunning--;
           let output = stdout || "", newCwd = cwd0, ec = err?.code ?? 0;
@@ -4115,5 +4231,11 @@ wss.on("connection", (ws) => {
         break;
       }
     }
+  });
+  ws.on("message", (raw) => {
+    const ms = Date.now() - msgT0;
+    if (ms < 300) return;
+    let t = "?"; try { t = JSON.parse(raw).type; } catch {}
+    console.error(`[slow] ${new Date().toISOString()} ws ${t} 同步处理 ${ms}ms`);
   });
 });

@@ -23,7 +23,10 @@ assert.throws(() => git(cwd, "rev-parse", "--verify", "-q", "FETCH_HEAD"), "前�
 fs.mkdirSync(path.join(DATA, "sessions"), { recursive: true });
 fs.writeFileSync(path.join(DATA, "index.json"), JSON.stringify([{ id: SID, cwd }]));
 
-const COMMAND = "git rev-parse --verify -q FETCH_HEAD";
+// 只有碰远端的命令(pull/push/fetch)才等;末尾注释里的 pull 让它被认成那一类,命令本身只读 FETCH_HEAD
+const COMMAND = "git rev-parse --verify -q FETCH_HEAD # pull";
+// 纯本地命令(丢弃改动这类)不陪等:回包时后台 fetch 还睡在 upload-pack 里,FETCH_HEAD 还没有
+const LOCAL = "git rev-parse --verify -q FETCH_HEAD || echo nofetch";
 const env = { ...process.env, CHAT_CODE_PORT: String(PORT), CHAT_CODE_DATA_DIR: DATA };
 for (const k of ["CHAT_CODE_TOKEN", "CHAT_CODE_RELAY_URL", "CHAT_CODE_HOST_TOKEN"]) delete env[k];
 const srv = spawn(process.execPath, [path.join(import.meta.dirname, "server.mjs")], { env, stdio: "ignore" });
@@ -39,9 +42,15 @@ const tryConnect = (n = 0) => {
     const m = JSON.parse(String(raw));
     if (m.type === "git_info" && !sent) {
       sent = true; // 此刻后台 fetch 已经起跑(gitInfo 先调 maybeFetch 再读状态),还睡在 upload-pack 里
+      ws.send(JSON.stringify({ type: "terminal_command", sessionId: SID, command: LOCAL }));
       ws.send(JSON.stringify({ type: "terminal_command", sessionId: SID, command: COMMAND }));
     }
     if (m.type !== "terminal_result") return;
+    if (m.command === LOCAL) {
+      if (!/nofetch/.test(m.output)) { console.error(`FAIL: 本地命令也等了后台 fetch,输出: ${m.output}`); done(1); }
+      console.log("PASS: 本地 git 命令不等后台 fetch");
+      return;
+    }
     try {
       assert.strictEqual(m.exitCode, 0, `git 命令没等后台 fetch 就跑了(读不到 FETCH_HEAD),输出: ${m.output}`);
       console.log("PASS: git 命令等到后台 fetch 跑完才执行");

@@ -20,6 +20,20 @@
   `src-tauri/target/release/bundle/macos/ChatCode.app`
 - 签名身份**不写进 `tauri.conf.json` / `package.json`**（会把开发者真名 + 证书 ID 提交进仓库）。
 
+## 功能改动要过各家模型（重要）
+- 只管 ChatCode 本身（本仓库）的功能改动；用 ChatCode 开发别的项目时不适用。
+- ChatCode 每个功能改动，打包前都要用各厂商模型实测一遍：
+  ```sh
+  node sidecar/providers.e2e.mjs                                   # 默认一句「回 ok」冒烟
+  PV_PROMPT="<能触发本次改动的一句话>" node sidecar/providers.e2e.mjs   # 验具体功能
+  PV_ONLY=deepseek,codex node sidecar/providers.e2e.mjs            # 只重跑失败的几家
+  ```
+  要放开沙箱跑。覆盖本机配了 key 的厂商 + Claude + ChatGPT（登录了才跑）。
+- 省 token：每家只用 smallFast 档（Claude 用 haiku），一家一轮，串行跑；prompt 要短，输出要短。
+  一轮的底座开销约 1.2–3.8 万 input token（CLI 系统提示 + 工具定义），别多轮、别长输出。
+  纯前端样式、文案改动不涉及模型调用的，可以只跑一次默认冒烟，或者跳过，但要在回复里说明。
+- 欠费、限流（429）脚本会立即判失败并打印原因，这算厂商账户问题，不算功能回归；回复里写明哪家没测成。
+
 ## 产品介绍图出完就上传（重要）
 - 用 `product-intro-pic` skill 出完一期图后**自动上传**，不用等用户开口：
   ```sh

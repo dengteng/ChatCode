@@ -39,8 +39,8 @@ export function UsageBar({ session, auto, mode, onPreset }:
           onClick={(e) => setCtxAt(ctxAt ? null : e.currentTarget.getBoundingClientRect())} />
         {ctxAt && <ContextPanel sid={session.id} anchor={ctxAt} onClose={() => setCtxAt(null)} />}
         {hasLimits ? <>
-          <LimitMeter label="5h" limit={usage.session} fetchedAt={fetchedAt} stale={stale} />
-          <LimitMeter label="周" limit={usage.weekly} fetchedAt={fetchedAt} stale={stale} />
+          {!usage.session.absent && <LimitMeter label={winLabel(usage.session, "5h")} limit={usage.session} fetchedAt={fetchedAt} stale={stale} />}
+          {!usage.weekly.absent && <LimitMeter label={winLabel(usage.weekly, "周")} limit={usage.weekly} fetchedAt={fetchedAt} stale={stale} />}
         </> : <><SpendChip spend={spend} /><WalletChip w={state.wallet[prov]} /></>}
       </div>
       {/* 挪出 usage-bar(它有 max-width 上限),靠 margin-left:auto 顶到输入框右缘。
@@ -113,7 +113,7 @@ function LimitMeter({ label, limit, fetchedAt, stale }:
   const effReset = rollReset(limit.resetAt, label); // 过点后按固定周期推进到下一个未来边界,倒计时立即重启(不干等 API 推进 resets_at)
   const left = effReset ? fmtReset(effReset) : null;
   const pct = Math.min(100, limit.usedPct); // 超额时 API 会回 >100(如 103%),条封顶 100
-  const scope = label === "5h" ? t("本 session (5h)") : t("本周");
+  const scope = label === "5h" ? t("本 session (5h)") : label === "月" ? t("本月") : t("本周");
   // 窗口已经翻篇(resetAt 过点),但服务端还在回上一窗口的 utilization —— 倒计时被本地 rollReset 重启成
   // "剩 4h59m",百分比却还是旧窗口的 94%,连起来读就是"新窗口一开就用掉 94%",纯属误导。
   // 这段时间的真实占用是「未知」,如实标出来,别拿旧数字冒充。上面的 effect 正每 15s 追新值。
@@ -204,7 +204,9 @@ function fmtAge(ms: number) {
 // 窗口固定 5h / 7d 滚动。resetAt 一旦过点(账户 API 常滞后才推进 resets_at),
 // 就按周期补到下一个未来边界,让倒计时立即重启,不再卡在"剩 0m"。
 // ponytail: 固定周期假设;探针拿到真·新窗口后,后端 better() 会用精确值覆盖显示。
-const WIN_PERIOD: Record<string, number> = { "5h": 5 * 3600_000, "周": 7 * 24 * 3600_000 };
+const WIN_PERIOD: Record<string, number> = { "5h": 5 * 3600_000, "周": 7 * 24 * 3600_000, "月": 30 * 24 * 3600_000 };
+// 窗口标签按真实时长出(ChatGPT 各档不同:Plus 5h+周、Pro 只有周、Free 一个 30 天);没给时长就用槽位默认名
+const winLabel = (l: LimitUsage, dflt: string) => !l.windowMins ? dflt : l.windowMins <= 6 * 60 ? "5h" : l.windowMins >= 28 * 1440 ? "月" : "周";
 export function rollReset(resetAt: number | null, label: string): number | null {
   if (!resetAt) return null;
   const now = Date.now();

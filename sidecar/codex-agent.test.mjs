@@ -59,9 +59,12 @@ if (process.argv[2] === "--fake") {
   // 额度窗口:按长度认 5h / 周,不管 primary/secondary 谁先;过去的重置时刻丢掉;秒转毫秒
   const future = Math.floor(Date.now() / 1000) + 3600;
   assert.deepEqual(toCodexUsage({ primary: { usedPercent: 9, windowDurationMins: 10080, resetsAt: future }, secondary: { usedPercent: 30, windowDurationMins: 300, resetsAt: 1 } }),
-    { session: { usedPct: 30, resetAt: null }, weekly: { usedPct: 9, resetAt: future * 1000 } });
-  // Pro 没有 5h 窗:只有周的那格有数
-  assert.deepEqual(toCodexUsage({ primary: { usedPercent: 3, windowDurationMins: 10080, resetsAt: null }, secondary: null }).session, { usedPct: null, resetAt: null });
+    { session: { usedPct: 30, resetAt: null, windowMins: 300 }, weekly: { usedPct: 9, resetAt: future * 1000, windowMins: 10080 } });
+  // Pro 没有 5h 窗:那格标 absent,用量条不画
+  assert.deepEqual(toCodexUsage({ primary: { usedPercent: 3, windowDurationMins: 10080, resetsAt: null }, secondary: null }).session, { usedPct: null, resetAt: null, absent: true });
+  // Free 只有一个 30 天窗:落在长窗那格,带上时长给前端出「月」
+  assert.deepEqual(toCodexUsage({ primary: { usedPercent: 3, windowDurationMins: 43200, resetsAt: null }, secondary: null }),
+    { session: { usedPct: null, resetAt: null, absent: true }, weekly: { usedPct: 3, resetAt: null, windowMins: 43200 } });
   // 窗口长度缺失:按先后
   assert.equal(toCodexUsage({ primary: { usedPercent: 1 }, secondary: { usedPercent: 2 } }).weekly.usedPct, 2);
   // 稀疏更新:没带的窗口沿用

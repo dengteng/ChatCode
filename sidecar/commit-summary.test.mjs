@@ -65,7 +65,21 @@ fs.writeFileSync(path.join(DATA, "sessions", `${SID}.jsonl`), log(
    user("问问"), said("答\n\n本轮小结：纯问答不该进")]));
 // 全部小结都对不上待提交文件:退文件清单,不能拿用户原话凑
 fs.writeFileSync(path.join(DATA, "sessions", "s2.jsonl"), log(bashRound("ls", "只是看了看", OLD)));
-fs.writeFileSync(path.join(DATA, "index.json"), JSON.stringify([{ id: SID, cwd: repoA }, { id: "s2", cwd: repoC }]));
+
+// 去重判定(roundsOverlap)要真 tree:D 仓库按轮拍快照。t0→t1 x.ts 加一行;t1→t3 只动 y.ts;t3→t2 改掉 t1 加的那行
+const repoD = path.join(tmp, "D");
+fs.mkdirSync(repoD); execFileSync("git", ["init", "-q"], { cwd: repoD });
+const gitD = (...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: repoD }).toString().trim();
+const put = (f, t) => fs.writeFileSync(path.join(repoD, f), t);
+const snapD = () => { gitD("add", "-A"); return gitD("write-tree"); };
+put("x.ts", "base content line\n"); put("y.ts", "base y line here\n"); gitD("add", "-A"); gitD("commit", "-qm", "init");
+put("x.ts", "base content line\nconst value = computeSomething();\n"); const t1 = snapD(); const t0 = gitD("rev-parse", "HEAD^{tree}");
+put("y.ts", "base y line here\nconst other = unrelatedThing();\n"); const t3 = snapD();
+put("x.ts", "base content line\nconst value = computeOther();\n"); const t2 = snapD();
+const snapRound = (file, summary, from, to, ts) => [...round(path.join(repoD, file), summary, ts), { type: "result", timestamp: iso(ts), changes: { root: repoD, from, to, files: [{ file, add: 1, del: 0 }] } }];
+fs.writeFileSync(path.join(DATA, "sessions", "s3.jsonl"), log([...snapRound("x.ts", "加了计算", t0, t1, OLD), ...snapRound("x.ts", "改了计算", t3, t2, OLD + 1000)]));
+fs.writeFileSync(path.join(DATA, "sessions", "s4.jsonl"), log([...snapRound("x.ts", "加了计算", t0, t1, OLD), ...snapRound("y.ts", "加了别的", t1, t3, OLD + 1000)]));
+fs.writeFileSync(path.join(DATA, "index.json"), JSON.stringify([{ id: SID, cwd: repoA }, { id: "s2", cwd: repoC }, { id: "s3", cwd: repoD }, { id: "s4", cwd: repoD }]));
 
 // 清掉握手令牌和 relay:继承外面的 env 会让本地连接被 verifyClient 拒掉,还会顺手连上真 relay
 const env = { ...process.env, CHAT_CODE_PORT: String(PORT), CHAT_CODE_DATA_DIR: DATA };
@@ -77,12 +91,17 @@ setTimeout(() => { console.error("超时:sidecar 没回包"); done(1); }, 20000)
 const want = new Map([
   [SID, "- 改了A项目\n- 中文文件名也要认\n- 又改了A项目\n- 粗体标签也要认\n- Bash 改的也要认\n- heredoc 里的字样不算提交\n- 快照说改了就收"],
   ["s2", "修改 f.ts"],
+  ["s3", "- 加了计算\n- 改了计算"],
+  ["s4", "- 加了计算\n- 加了别的"],
 ]);
+// 只有后面的轮次改了前面轮次写的行,才让前端再交 AI 去重。SID 各轮文件互不相交(快照是假 tree,退到按文件比)
+const wantMerge = new Set(["s3"]);
 const onMsg = (raw) => {
   const m = JSON.parse(String(raw));
   if (m.type !== "commit_suggest") return;
   try {
     assert.strictEqual(m.message, want.get(m.sessionId));
+    assert.strictEqual(!!m.merge, wantMerge.has(m.sessionId), `merge 判错:${m.sessionId}`);
     console.log("PASS:", m.sessionId, JSON.stringify(m.message));
     want.delete(m.sessionId);
     if (!want.size) done(0);

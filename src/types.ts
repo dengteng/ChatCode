@@ -130,7 +130,8 @@ export interface Wallet {
 }
 
 // c: 订阅限额(session 5h / weekly)—— SDK 消息流不含,需 sidecar 另接 OAuth usage 端点
-export interface LimitUsage { usedPct: number | null; resetAt: number | null; unavailableReason?: string } // null = 暂无数据
+// windowMins = 窗口时长(目前只有 ChatGPT 给,用量条据此标 5h/周/月);absent = 账号没有这个窗口,不画
+export interface LimitUsage { usedPct: number | null; resetAt: number | null; unavailableReason?: string; windowMins?: number; absent?: boolean } // null = 暂无数据
 // 账号级订阅限额。fetchedAt = 这份数字是什么时候从服务端拿到的;stale = 最近一次刷新失败,现在显示的是旧值。
 // 两者都要暴露给界面:限额是"账户级"的,别的客户端(claude.ai / 另一个 CLI)烧掉的额度我们只能靠刷新才看得到,
 // 数字天然滞后 —— 至少得让人知道滞后了多久。
@@ -408,7 +409,6 @@ export interface GitInfo {
   pushSpecs?: Record<string, string[]>;
   // task 有值 = agent 起的后台任务(SDK 报的),没有真 pid,停止走 stopTask 而非 kill_pid
   runtime?: { processes: { pid: string; name: string; elapsed: string; task?: string }[]; ports: { process: string; port: string }[] };
-  github?: { installed: boolean; loggedIn: boolean; account?: string; detail?: string };
 }
 
 // cmd 前缀命令。

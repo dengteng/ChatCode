@@ -315,6 +315,8 @@ fn spawn_sidecar(script: &Path) -> Result<Child, String> {
     // SDK 默认从 node_modules 解析原生 CLI,打包后没有 node_modules,必须显式指定
     let claude = find_claude(p).ok_or("找不到 claude 可执行文件。请先安装 Claude Code。")?;
 
+    // 上一个 sidecar 的死因就在旧日志里,直接覆盖就没了;留一份 sidecar.prev.log
+    let _ = fs::rename(log_path(), log_path().with_file_name("sidecar.prev.log"));
     let log = File::create(log_path()).map_err(|e| e.to_string())?;
     let errlog = log.try_clone().map_err(|e| e.to_string())?;
 

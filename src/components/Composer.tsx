@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Folder, File, CornerLeftUp, RotateCw, ChevronDown, X, Sparkles, Clock, Send, Reply } from "lucide-react";
-import { quoteBlock, type Quote } from "../lib/quote";
+import { quoteBlock, splitQuote, type Quote } from "../lib/quote";
 import { invoke } from "@tauri-apps/api/core";
 import type { Session } from "../types";
 import { BUILTIN_COMMANDS, EFFORT_LEVELS, type EffortLevel, modelLabel, modelRow, modelProvider, providerBrand, contextWindowOf, canSendImage, sessionProvider, sessionModel, shortModelName } from "../types";
@@ -639,6 +639,10 @@ export function Composer({ session }: { session: Session }) {
     const onDown = (e: MouseEvent) => {
       const ed = edRef.current;
       if (!ed || e.button !== 0) return;
+      // 「打断 / 取消定时点了没反应」(2026-12-19):点在输入区范围内,命中的却不是输入区里的元素 = 被别的层盖住
+      const box = ed.closest(".composer"), hitEl = e.target as Element | null, br = box?.getBoundingClientRect();
+      if (box && br && !box.contains(hitEl) && e.clientX >= br.left && e.clientX <= br.right && e.clientY >= br.top && e.clientY <= br.bottom)
+        clientDiag(`composer-covered hit=${hitEl?.tagName.toLowerCase()}.${String((hitEl as HTMLElement)?.className || "").trim().replace(/\s+/g, ".")}`);
       const r = ed.getBoundingClientRect();
       if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
       const hit = e.target as HTMLElement | null;
@@ -839,6 +843,13 @@ export function Composer({ session }: { session: Session }) {
   // 没有快照(历史回放的老消息)则从 blocks 重建:图片可还原,引用已并进纯文本、退化为普通文字。
   function fillComposer(detail: any) {
     const ed = edRef.current; if (!ed) return;
+    // 引用不在编辑器里(发送时才作为第一个 text block 打头),快照 html 里没有:从 blocks 拆回来挂回引用条
+    if (Array.isArray(detail?.blocks)) {
+      const first = detail.blocks.find((b: any) => b.type === "text");
+      const { quote: q, rest } = splitQuote(first?.text ?? "");
+      setQuote(q ?? null);
+      if (q) detail = { ...detail, blocks: detail.blocks.map((b: any) => (b === first ? { ...b, text: rest } : b)).filter((b: any) => b.type !== "text" || b.text) };
+    }
     if (typeof detail?.html === "string") {
       ed.innerHTML = detail.html;
       imgData.current = new Map(Object.entries(detail.imgs ?? {}));

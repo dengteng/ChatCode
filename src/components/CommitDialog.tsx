@@ -40,7 +40,13 @@ export function CommitDialog({ scope, sessionId, onSubmit, onCancel }: { scope: 
     setSuggesting(true);
     let alive = true;
     suggestCommit(sessionId, force)
-      .then((msg) => { if (alive && !touched.current) setValue(msg); })
+      .then(({ message: msg, merge }) => {
+        if (!alive || touched.current) return;
+        setValue(msg);
+        // 多轮小结直接拼的初稿会有重复、过时(后一轮改了前一轮)、非代码条目:自动让 AI 对照 diff 收一遍。
+        // 失败就留着初稿;用户这期间动过输入框就不覆盖
+        if (merge) runAi(msg);
+      })
       .catch(() => {})   // 汇总失败就留空,用户手写
       .finally(() => { if (alive) setSuggesting(false); });
     return () => { alive = false; };
@@ -49,11 +55,11 @@ export function CommitDialog({ scope, sessionId, onSubmit, onCancel }: { scope: 
   // 「重新AI生成」:小结拼出来不对时,让模型读上次提交至今的真实 diff 重写。用户主动点的,直接覆盖输入框。
   const [aiBusy, setAiBusy] = useState(false);
   const [aiErr, setAiErr] = useState("");
-  const runAi = () => {
+  const runAi = (hints?: string) => {
     setAiBusy(true); setAiErr("");
-    suggestCommit(sessionId, true, true)
-      .then((msg) => { touched.current = false; setValue(msg); })
-      .catch((e) => setAiErr(String(e?.message || e)))
+    suggestCommit(sessionId, true, true, hints)
+      .then(({ message: msg }) => { if (hints && touched.current) return; touched.current = false; setValue(msg); })
+      .catch((e) => { if (!hints) setAiErr(String(e?.message || e)); })
       .finally(() => setAiBusy(false));
   };
   const done = () => { const m = value.trim(); if (!m) return; remember(scope, m); onSubmit(m); };

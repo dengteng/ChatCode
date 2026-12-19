@@ -218,7 +218,7 @@ function reducer(s: State, a: Action): State {
     case "set_usage": {
       // 广播偶尔拿不到额度(usedPct=null)时,保留上一次的有效值,别让用量条突然空掉。
       // 但 fetchedAt/stale 一定要用新的 —— 界面靠它告诉用户"这个数字是几分钟前的了"。
-      const keep = (prev: LimitUsage, next: LimitUsage) => next.usedPct === null && prev.usedPct !== null ? prev : next;
+      const keep = (prev: LimitUsage, next: LimitUsage) => next.usedPct === null && !next.absent && prev.usedPct !== null ? prev : next;
       // undefined = 这条消息没带这个 provider(不动);null = 后端明确清掉(如 key 已删)
       const mergeU = (prev: AccountUsage, next: AccountUsage | null | undefined) =>
         next === undefined ? prev : next === null ? emptyUsage : {
@@ -825,7 +825,7 @@ interface Api {
   requestGitFileDiff: (id: string, from: string, to: string, file: string, tree?: boolean) => void; // tree:from/to 是每轮改动卡片的快照 tree,不是提交
   contextUsage: (id: string) => Promise<ContextUsage>; // 底栏「上下文」构成面板
   compareBranches: (id: string, base: string, head: string) => void;
-  suggestCommit: (id: string, force?: boolean, ai?: boolean) => Promise<string>; // commit 弹窗:总结待提交改动;无新对话复用缓存,force 强制重跑;ai = 让模型读 diff 重写
+  suggestCommit: (id: string, force?: boolean, ai?: boolean, hints?: string) => Promise<{ message: string; merge?: boolean }>; // commit 弹窗:总结待提交改动;无新对话复用缓存,force 强制重跑;ai = 让模型读 diff 重写;hints = 给 AI 参考的小结初稿
   extUsage: () => Promise<string[][] | null>; // 近30天每轮用到的 skill / MCP / agent 键(设置页「近30天使用N次」);拿不到回 null
   favExists: (id: string, text: string) => Promise<boolean>; // 收藏的原消息是否还在会话日志里(/clear 会清掉)
   askBtw: (id: string, text: string) => Promise<string>; // 抽屉侧问:走 CLI 的 side_question,任务跑着也能问,不排队、不进主线上下文
@@ -863,6 +863,17 @@ const dropBlob = (id: string, full: boolean) => { if (full) { if (fullHit?.id ==
 /** 前端现场追加进 sidecar 的 ~/.ChatCode/client-diag.log(不随重启覆盖)。只给偶发、难复现的问题留证据用。 */
 export const clientDiag = (text: string) => blobSend?.({ type: "client_diag", text });
 
+// 主线程卡顿:1s 一拍,拍子迟到 >2s 就是 JS 被占住(按钮点了不响、计时停走)。后台节流也会迟到,只记可见时的。
+// ponytail: 查清「打断/取消定时没反应」(2026-12-19)后删掉
+{
+  let last = performance.now();
+  setInterval(() => {
+    const now = performance.now(), gap = now - last;
+    last = now;
+    if (gap > 3000 && document.visibilityState === "visible") clientDiag(`main-stall ${Math.round(gap)}ms`);
+  }, 1000);
+}
+
 export function fetchBlob(key: string, mediaType: string, full: boolean): Promise<string | null> {
   const id = `${key}:${full ? "full" : "thumb"}`;
   // 原图这一格同时兼作"飞行中"去重:连点两下不会发两次请求
@@ -879,6 +890,11 @@ export function fetchBlob(key: string, mediaType: string, full: boolean): Promis
   return p;
 }
 
+// 已要历史、还没到的会话。请求发在断线里 / 回包丢了,会话就一直空白(2026-12-19 重启后点开 ChatCode 会话只剩压缩卡片),
+// 见 StoreProvider 里按它补要的那个 effect
+const histWant = new Set<string>();
+// 历史已回放进 timeline 的会话(新建会话没有历史,建时也记上)。不在这里的 = 还空着,切过去就补要
+const histDone = new Set<string>();
 let switchPerf = null as { id: string; t0: number; frame: number; hist: number; lag: number } | null; // 见 StoreProvider 里的切会话计时
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, initial);
@@ -893,7 +909,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
   stateRef.current = state;
   // commit 自动总结的待响应 promise(按 sessionId 存,一个会话同时最多一个弹窗)
-  const commitWaiters = useRef(new Map<string, { resolve: (s: string) => void; reject: (e: Error) => void }>());
+  const commitWaiters = useRef(new Map<string, { resolve: (r: { message: string; merge?: boolean }) => void; reject: (e: Error) => void }>());
   // 侧问的待响应 promise。按 rid 存而不是按 sessionId:侧问不占主线,同一会话可以连着问好几条,
   // 后一条不该把前一条的回答顶掉(commit 总结那种"一个弹窗一条"的按会话存法在这里不成立)。
   const btwWaiters = useRef(new Map<string, { resolve: (s: string) => void; reject: (e: Error) => void }>());
@@ -919,7 +935,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }
 
   useEffect(() => {
-    let stop = false;
+    let stop = false, downTries = 0;
     async function connect() {
       const token = await sidecarToken;
       if (stop) return;
@@ -928,6 +944,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ws.onopen = () => {
         dispatch({ type: "connected", v: true });
         everConnected.current = true;
+        downTries = 0;
         resync.current = true; // 见下面 index 分支:重连后拿 sidecar 的真状态校一次
         dismissToast(WS_DOWN);
         send({ type: "set_lang", lang: getLang() }); // 让 sidecar 一上来就按当前语言出消息
@@ -947,6 +964,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (s.status === "running") dispatch({ type: "patch", id: s.id, patch: { status: "idle" } });
         // 启动时 sidecar 还在起(Rust 后台线程拉起,要 1~2 秒),这时连不上是正常加载,不弹;连上过再断才弹
         if (everConnected.current) toast(i18n.t("与后端断开 —— 正在重连,这期间发不出消息"), "error", WS_DOWN); // 带 key = 常驻,重连时收掉
+        // sidecar 进程死了没人拉,重连只会一直失败、只能重启 app。连不上第 2 次起让 Rust 补起来(还活着时是空操作)
+        if (everConnected.current && ++downTries >= 2) invoke("start_sidecar").catch(() => {});
         if (!stop) setTimeout(connect, 1500);
       };
       ws.onmessage = (ev) => {
@@ -1032,7 +1051,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           case "git_diff": dispatch({ type: "git_diff", id: m.sessionId, data: { from: m.from, to: m.to, ahead: m.ahead, behind: m.behind, files: m.files, error: m.error } }); break;
           case "commit_suggest": {
             const w = commitWaiters.current.get(m.sessionId);
-            if (w) { commitWaiters.current.delete(m.sessionId); m.ok ? w.resolve(m.message) : w.reject(new Error(m.error || i18n.t("生成失败"))); }
+            if (w) { commitWaiters.current.delete(m.sessionId); m.ok ? w.resolve({ message: m.message, merge: m.merge }) : w.reject(new Error(m.error || i18n.t("生成失败"))); }
             break;
           }
           case "context_usage": {
@@ -1106,6 +1125,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           case "session_created": {
             const name = m.title || (m.cwd || "").split("/").filter(Boolean).pop() || i18n.t("新会话");
             const sess = emptySession(m.sessionId, name, m.cwd, m.inheritFrom, m.casual);
+            histDone.add(m.sessionId);
             // 首页选的模型要立刻落进 info.model(同 reopenSession 的做法)。不落的话这里是空,
             // 随后 sdk_init 只回裸 id(deepseek-v4-flash),sdk_init 里那个"带斜杠才保留"的判断就守不住,
             // provider 归属丢失 → sessionProvider 兜底判成 claude → DeepSeek 会话也显示 5h/周用量条。
@@ -1138,18 +1158,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           case "history":
           {
-            // 先收齐再一次 dispatch,别逐条进 React(逐条是 O(n²),大会话重开卡死几秒,见 replayBatch)
-            const acts: Action[] = [];
-            // 分页:没发过来的那段用量由 sidecar 合计好(base),先记上当底数,token 总数才是整个会话的
-            if (m.base) acts.push({ type: "add_usage", id: m.sessionId, ...m.base });
-            // 整段回放从头起算游标。会话关掉再重开(或删后恢复)时,模块级 tsSeq 还留着上次最后一条的时间,
-            // 不清的话整段历史都比它早、全被顶成「那一刻+k」:气泡时间全错,搜索结果按真实时间跳过来落到第一条
-            tsSeq.delete(m.sessionId);
-            for (const msg of m.messages) handleSdkMessage((x) => acts.push(x), m.sessionId, msg, false, stateRef);
-            acts.push({ type: "patch", id: m.sessionId, patch: { histMore: m.more ?? null } });
-            dispatch({ type: "batch", id: m.sessionId, actions: acts });
-            const sp = switchPerf;
-            if (sp && sp.id === m.sessionId && !sp.hist) sp.hist = performance.now() - sp.t0;
+            if (!histWant.delete(m.sessionId)) break; // 补要过一次时两份回包都会到,第二份再回放就是满屏重复
+            try {
+              // 先收齐再一次 dispatch,别逐条进 React(逐条是 O(n²),大会话重开卡死几秒,见 replayBatch)
+              const acts: Action[] = [];
+              // 晚到的(补要来的):实时事件(压缩卡片等)已先进了 timeline。它们 sidecar 都落了日志、history 里本就有,
+              // 接在后面回放 = 重复 + 新旧颠倒。整段换掉
+              if (stateRef.current.sessions[m.sessionId]?.timeline.length) acts.push({ type: "patch", id: m.sessionId, patch: { timeline: [] } });
+              // 分页:没发过来的那段用量由 sidecar 合计好(base),先记上当底数,token 总数才是整个会话的
+              if (m.base) acts.push({ type: "add_usage", id: m.sessionId, ...m.base });
+              // 整段回放从头起算游标。会话关掉再重开(或删后恢复)时,模块级 tsSeq 还留着上次最后一条的时间,
+              // 不清的话整段历史都比它早、全被顶成「那一刻+k」:气泡时间全错,搜索结果按真实时间跳过来落到第一条
+              tsSeq.delete(m.sessionId);
+              for (const msg of m.messages) handleSdkMessage((x) => acts.push(x), m.sessionId, msg, false, stateRef);
+              acts.push({ type: "patch", id: m.sessionId, patch: { histMore: m.more ?? null } });
+              dispatch({ type: "batch", id: m.sessionId, actions: acts });
+              histDone.add(m.sessionId);
+              const sp = switchPerf;
+              if (sp && sp.id === m.sessionId && !sp.hist) sp.hist = performance.now() - sp.t0;
+            } catch (e) { clientDiag(`history-throw ${m.sessionId.slice(0, 8)} n=${m.messages?.length} ${(e as Error)?.stack?.slice(0, 600)}`); }
           }
             dispatch({ type: "patch", id: m.sessionId, patch: { loadingHistory: false } }); // 回放完毕,撤下"加载中"
             break;
@@ -1326,6 +1353,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       // 送达即解除断开态:sidecar 会当场起进程,出错会回 session_error/closed 再关上。
       // 不能等 init —— SDK resume 是懒的,init 要等第一条消息才来,而断开态下输入框不渲染,发不出消息。
+      if (!haveHistory) { histWant.add(id); histDone.delete(id); }
       if (send({ type: "reopen_session", sessionId: id, haveHistory, paged: true })) dispatch({ type: "revive", id }); // paged:只要最近几十轮,更早的 loadOlderHistory 按需要
       // 模型列表平时由 CLI 起来后上报。老会话要先选恢复方式(resume_prompt)才起 CLI,这期间列表是空的,
       // 底部模型名只能显示存着的原始值(opus[1m]),档位也出不来。先要一份缓存列表,不用等 CLI。
@@ -1460,7 +1488,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // 这里是唯一汇合点 —— 统一广播一次,免得每个入口各自设一遍状态(总有漏的)。
       window.dispatchEvent(new CustomEvent("cc-git-op", { detail: { id, command } }));
       opStart.set(`${id}\n${command}`, Date.now());
-      send({ type: "terminal_command", sessionId: id, command });
+      // 气泡只等 terminal_result 收尾,而结果只回发命令的那条 ws:没发出去 / 等的时候断线重连,就永远「运行中」。
+      // sidecar 那边最多 42s(等后台 fetch 12s + 命令超时 30s)必回,60s 还没到 = 结果丢了。
+      // shortcut: 按命令文本认气泡,60s 内连发同一条命令时前一条的计时会提前收掉后一条;真碰到再改成按 ts 认
+      const fail = (output: string) => {
+        if (stateRef.current.sessions[id]?.timeline.some((t) => t.kind === "terminal" && t.pending && t.command === command))
+          dispatch({ type: "resolve_terminal", id, command, cwd, cwdChanged: false, output, exitCode: -1 });
+      };
+      if (!send({ type: "terminal_command", sessionId: id, command })) fail(i18n.t("⚠ 与后端断开,命令没有发出"));
+      else setTimeout(() => fail(i18n.t("⚠ 60 秒没收到结果,命令是否执行未知")), 60_000);
     },
     sshReconnect(id) { send({ type: "ssh_reconnect", sessionId: id }); },
     sshClose(id) { send({ type: "ssh_close", sessionId: id }); },
@@ -1507,11 +1543,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       });
     },
     compareBranches(id, base, head) { send({ type: "git_compare", sessionId: id, base, head }); },
-    suggestCommit(id, force, ai) {
-      return new Promise<string>((resolve, reject) => {
+    suggestCommit(id, force, ai, hints) {
+      return new Promise<{ message: string; merge?: boolean }>((resolve, reject) => {
         commitWaiters.current.get(id)?.reject(new Error(i18n.t("已被新的请求取代"))); // 旧的未决请求作废
         commitWaiters.current.set(id, { resolve, reject });
-        send({ type: "commit_suggest", sessionId: id, force: !!force, ai: !!ai });
+        send({ type: "commit_suggest", sessionId: id, force: !!force, ai: !!ai, hints });
       });
     },
     extUsage() {
@@ -1580,6 +1616,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const iv = setInterval(() => setTimedTick((n) => n + 1), 15_000);
     return () => clearInterval(iv);
   }, [hasTimedPending]);
+
+  // 当前会话有历史、8s 了 timeline 还没回放上(请求发在断线里 / 回包丢了 / 回放出错)就再要一次。sidecar 正常 1s 内回齐。
+  // 切走再切回来会再查一次。clientDiag 留现场:2026-12-19 两次重启后会话空白,根因没抓到
+  useEffect(() => {
+    const id = state.activeId;
+    if (!id || !state.connected) return;
+    const t = setTimeout(() => {
+      const s = stateRef.current, e = s.index.find((x) => x.id === id);
+      if (!s.sessions[id] || histDone.has(id) || !e?.lastUser) return;
+      clientDiag(`history-retry ${id.slice(0, 8)} want=${histWant.has(id)} items=${s.sessions[id].timeline.length}`);
+      histWant.add(id);
+      send({ type: "reopen_session", sessionId: id, haveHistory: false, paged: true });
+    }, 8000);
+    return () => clearTimeout(t);
+  }, [state.activeId, state.connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 切会话计时:点击→首帧、→历史到达、期间主线程最长卡顿,一行写进 sidecar.log([perf] 切会话)。
   // 用来查"切过去输入框点不动"。WKWebView 没有 longtask API,卡顿用 50ms 定时器的迟到量估。

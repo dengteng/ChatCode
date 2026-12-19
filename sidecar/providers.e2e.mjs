@@ -1,0 +1,99 @@
+// 各厂商冒烟:每家用最便宜的模型跑一轮短对话(真花额度,但每家只一句话):
+//   node sidecar/providers.e2e.mjs                       # 本机配了 key 的全部厂商 + Claude + ChatGPT(登录了才跑)
+//   PV_ONLY=deepseek,glm node sidecar/providers.e2e.mjs  # 只跑这几家
+//   PV_PROMPT="用 Bash 跑 ls" node sidecar/providers.e2e.mjs   # 换成要验的功能(保持一轮能完、输出短)
+//   PV_MODE=commit node sidecar/providers.e2e.mjs          # 验提交说明「AI 生成」走各家模型(一次直问,不起会话)
+// key 从本机 ~/.ChatCode/settings.json 拷进临时数据目录,跑完删掉。
+import { spawn, execFileSync } from "node:child_process";
+import path from "node:path";
+import os from "node:os";
+import fs from "node:fs";
+import WebSocket from "ws";
+import { PROVIDERS, resolvedProvider } from "./providers.mjs";
+
+const settings = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".ChatCode/settings.json"), "utf8"));
+const keys = settings.providerKeys || {};
+const only = process.env.PV_ONLY?.split(",").map((s) => s.trim());
+const PROMPT = process.env.PV_PROMPT || "只回复两个字母:ok。不要调用工具。";
+const targets = [];
+for (const p of Object.values(PROVIDERS)) {
+  if (only && !only.includes(p.id)) continue;
+  if (p.id === "claude") targets.push([p.id, "claude-haiku-5-5"]);
+  else if (p.id === "codex") { if (fs.existsSync(path.join(os.homedir(), ".codex/auth.json"))) targets.push([p.id, "codex/gpt-6-luna"]); }
+  else if (keys[p.id]) { const r = resolvedProvider(p.id, settings); targets.push([p.id, `${p.id}/${r.smallFast || r.models?.[0]?.model}`]); }
+}
+
+const PORT = 8800 + Math.floor(Math.random() * 90);
+const TOKEN = "pv-token";
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), "cc-pv-"));
+const CWD = fs.mkdtempSync(path.join(os.tmpdir(), "cc-pv-cwd-"));
+fs.writeFileSync(path.join(DATA, "settings.json"), JSON.stringify(settings));
+const COMMIT = process.env.PV_MODE === "commit";
+if (COMMIT) { // 小仓库 + 一处小改动;会话直接写进 index(不起 agent 进程),模型 = 要验的那家
+  const g = (...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: CWD });
+  g("init", "-q"); fs.writeFileSync(path.join(CWD, "a.js"), "export const add = (a, b) => a + b;\n"); g("add", "-A"); g("commit", "-qm", "init");
+  fs.writeFileSync(path.join(CWD, "a.js"), "export const sum = (a, b) => a + b;\n");
+  fs.mkdirSync(path.join(DATA, "sessions"), { recursive: true });
+  fs.writeFileSync(path.join(DATA, "index.json"), JSON.stringify(targets.map(([p, m]) => ({ id: `pv-${p}`, cwd: CWD, model: m }))));
+}
+const srv = spawn(process.execPath, [path.join(import.meta.dirname, "server.mjs")], {
+  env: { ...process.env, CHAT_CODE_TOKEN: TOKEN, CHAT_CODE_PORT: String(PORT), CHAT_CODE_DATA_DIR: DATA, DT_NOTIFY_URL: "", CHAT_CODE_CLAUDE_BIN: process.env.CHAT_CODE_CLAUDE_BIN || path.join(os.homedir(), ".local/bin/claude") },
+  stdio: "ignore",
+});
+const cleanup = () => { srv.kill(); for (const d of [DATA, CWD]) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} } };
+process.on("exit", cleanup);
+
+function runCommit(ws, provider, model) {
+  return new Promise((resolve) => {
+    const sid = `pv-${provider}`, t0 = Date.now();
+    const done = (ok, why, text = "") => { clearTimeout(t); ws.off("message", on); resolve({ provider, model, ok, why, used: model, text: text.trim().slice(0, 60) }); };
+    const t = setTimeout(() => done(false, "超时 150s"), 150000);
+    const on = (raw) => {
+      const m = JSON.parse(raw);
+      if (m.type !== "commit_suggest" || m.sessionId !== sid) return;
+      done(!!m.ok && !!m.message, m.ok ? `${Date.now() - t0}ms` : m.error, m.message || "");
+    };
+    ws.on("message", on);
+    ws.send(JSON.stringify({ type: "commit_suggest", sessionId: sid, ai: true, hints: "- 加了 add 函数\n- 把 add 改名 sum" }));
+  });
+}
+
+function runOne(ws, provider, model) {
+  return new Promise((resolve) => {
+    let sid = null, text = "", used = "";
+    const done = (ok, why) => { clearTimeout(t); ws.off("message", on); resolve({ provider, model, ok, why, used, text: text.trim().slice(0, 60) }); };
+    const t = setTimeout(() => done(false, "超时 120s"), 120000);
+    const on = (raw) => {
+      const m = JSON.parse(raw);
+      if (m.type === "session_created" && !sid) { sid = m.sessionId; ws.send(JSON.stringify({ type: "user_message", sessionId: sid, content: [{ type: "text", text: PROMPT }] })); return; }
+      if (!sid || m.sessionId !== sid) return;
+      if (m.type === "session_error") return done(false, m.error);
+      if (m.type !== "sdk") return;
+      const s = m.message;
+      // CLI 遇 429/5xx 会退避重试十来次,干等没意义:第一次重试就判失败,把原因带出来(欠费也是 429)
+      if (s.type === "system" && s.subtype === "api_retry") return done(false, `api_retry status=${s.error_status} ${String(s.error ?? "").slice(0, 120)}`);
+      if (s.type === "assistant") { used = s.message?.model || used; text += (s.message?.content || []).filter((b) => b.type === "text").map((b) => b.text).join(""); }
+      if (s.type === "result") {
+        const u = s.usage || {};
+        const tok = `in=${(u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0)} out=${u.output_tokens || 0}`;
+        done(s.subtype === "success" && !s.is_error && !!text.trim(), `${s.subtype}${s.is_error ? " is_error" : ""} ${tok}`);
+      }
+    };
+    ws.on("message", on);
+    ws.send(JSON.stringify({ type: "create_session", cwd: CWD, title: `pv-${provider}`, model }));
+  });
+}
+
+setTimeout(async () => {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${TOKEN}`);
+  await new Promise((r, j) => { ws.on("open", r); ws.on("error", j); });
+  const res = [];
+  for (const [i, [p, m]] of targets.entries()) {
+    const r = await (COMMIT ? runCommit : runOne)(ws, p, m); // 一家一家来,不并发,出问题好认
+    res.push(r);
+    console.log(`##PROGRESS ${i + 1}/${targets.length} ${p}: ${r.ok ? "✓" : "✗"} ${m} 实际=${r.used} ${r.why} 「${r.text}」`);
+  }
+  const bad = res.filter((r) => !r.ok);
+  console.log(bad.length ? `✗ ${bad.map((r) => r.provider).join(",")} 失败` : `✓ ${res.length} 家全过`);
+  process.exit(bad.length ? 1 : 0);
+}, 2500);
