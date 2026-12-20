@@ -265,16 +265,27 @@ assert.strictEqual(isCnMachine("Asia/Hong_Kong", "zh-Hant"), false);
 assert.strictEqual(isCnMachine("", ""), false, "探不到时区/语言就按国际站,不瞎猜");
 console.log("✓ 国内环境判定就位");
 
-// 同系列只留最高 3 个版本;别名按实际版本算、第三方不动、会话正在用的老版本保留
+// 同系列只留最高版;别名按实际版本算;default 行、会话正在用的、手写 hidden: false 的保留
 const ids = (l) => l.map((m) => m.value);
-const fam = [
-  { value: "default", resolvedModel: "claude-opus-5-5" }, { value: "claude-opus-5" }, { value: "claude-opus-4-8" },
-  { value: "claude-opus-4-7" }, { value: "claude-opus-4-6[1m]" }, { value: "sonnet", resolvedModel: "claude-sonnet-5-5" },
-  { value: "claude-haiku-4-5-20251001" }, { value: "deepseek-v4" }, { value: "deepseek-v3" }, { value: "deepseek-v2" }, { value: "deepseek-v1" },
-];
-assert.deepStrictEqual(ids(capModelFamilies(fam)), ["default", "claude-opus-5", "claude-opus-4-8", "sonnet", "claude-haiku-4-5-20251001", "deepseek-v4", "deepseek-v3", "deepseek-v2", "deepseek-v1"]);
-assert.ok(ids(capModelFamilies(fam, 3, ["claude-opus-4-6"])).includes("claude-opus-4-6[1m]"), "会话正在用的老版本不能截掉");
-console.log("✓ 同系列模型截到 3 个");
+{
+  const row = (value, more) => ({ value, model: value.replace(/^.*\//, ""), ...more });
+  const fam = [
+    { value: "default", resolvedModel: "claude-opus-5" }, { value: "claude-opus-5-5" }, { value: "claude-opus-5" }, { value: "claude-opus-4-6[1m]" },
+    { value: "sonnet", resolvedModel: "claude-sonnet-5-5" }, { value: "claude-sonnet-5" }, { value: "claude-haiku-4-5-20251001" },
+  ];
+  assert.deepStrictEqual(ids(capModelFamilies(fam)), ["default", "claude-opus-5-5", "sonnet", "claude-haiku-4-5-20251001"]);
+  assert.ok(ids(capModelFamilies(fam, ["claude-opus-4-6"])).includes("claude-opus-4-6[1m]"), "会话正在用的老版本不能截掉");
+
+  const gpt = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"].map((m) => row(`codex/${m}`));
+  const top = ["codex/gpt-6.3-astra", "codex/gpt-6.2-sol", "codex/gpt-6.1-terra", "codex/gpt-6-luna"];
+  assert.deepStrictEqual(ids(capModelFamilies(gpt)), top);
+  assert.deepStrictEqual(ids(capModelFamilies(gpt, ["codex/gpt-6-sol"])), [...top.slice(0, 3), "codex/gpt-6-sol", top[3]], "会话正在用的老版本不能截掉");
+  assert.ok(ids(capModelFamilies([...gpt, row("openai/gpt-6.2-astra")])).includes("openai/gpt-6.2-astra"), "各家分开算");
+  assert.strictEqual(capModelFamilies([row("glm/glm-5.4"), row("glm/glm-4.6", { hidden: false })]).length, 2, "hidden: false = 用户点名要留");
+  const rest = ["glm/glm-5.4", "glm/glm-5.3-flash", "grok/grok-4.7", "grok/grok-code-fast-1", "deepseek/deepseek-flash", "deepseek/deepseek-v4-pro", "kimi/k3", "minimax/MiniMax-M4", "minimax/MiniMax-M4-Highspeed"];
+  assert.deepStrictEqual(ids(capModelFamilies([...rest, "glm/glm-4.6", "grok/grok-4"].map((v) => row(v)))), rest);
+}
+console.log("✓ 同系列只留最高版");
 
 
 console.log("all ok");

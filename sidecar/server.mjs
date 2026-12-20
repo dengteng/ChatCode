@@ -1764,8 +1764,7 @@ async function reportModels(ws, sessionId, q) {
       if (curRow) claudeRows.push(curRow);
     }
   } else claudeRows = cat.length ? applyClaudeCatalog([...shown, ...manual], cat, cur) : [...shown, ...manual];
-  // 配了 claude 组就不再按系列截前 3 个:留哪些已经由后台说了算
-  broadcast({ type: "models", sessionId, models: capModelFamilies(dedupeModels([...claudeRows, ...extraModels(loadSettings())]), cat.length ? Infinity : 3, cur ? [cur] : []).map((m) => ({
+  broadcast({ type: "models", sessionId, models: capModelFamilies(dedupeModels([...claudeRows, ...extraModels(loadSettings())]), cur ? [cur] : []).map((m) => ({
     ...m, description: m.value === "default" && collabOn("default", loadSettings()) ? tr("Sonnet 5.5 主持 · Opus 顾问 · Haiku 子 agent") : localizeModelDesc(m.description),
     // OpenAI 走转译代理,effort 被翻成 reasoning_effort(只有三档);其他第三方不认 effort,不给档位
     ...(m.provider === "openai" && !m.supportedEffortLevels ? { supportedEffortLevels: ["low", "medium", "high"] } : {}),

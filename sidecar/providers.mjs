@@ -500,22 +500,25 @@ export function extraModels(settings) {
   return out;
 }
 
-// 同系列(opus/sonnet/haiku/fable)只留版本最高的 n 个:SDK 上报的老版本越攒越多,菜单被 4.6/4.7/4.8 挤满。
-// 只认 claude-<系列>-<主>[-<次>] 这种带版本的 id(别名行按 resolvedModel 归到它实际跑的版本);
-// 第三方模型命名五花八门、认不出系列,原样不动。keep:会话正在用的模型,截掉了模型条就只剩裸 id,留着。
+// 同一家的同系列只留最高版:SDK 上报和 ChatGPT 账号的 model/list 都会把历代版本全报上来,菜单被老版本挤满。
+// 系列 = 去掉版本号后剩下的名字(gpt-6.3-astra → gpt + astra;别名行按 resolvedModel 归到它实际跑的版本);认不出版本号的原样不动。
+// tt-center 的 src/lib/modelCatalog.ts 有同一套规则(后台清单),改这里要一起改。
+// 例外:default 行;keep = 会话正在用的模型(截掉了模型条就只剩裸 id);模型表里手写 hidden: false 的。
 const CLAUDE_VER = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/;
-export function capModelFamilies(list, n = 3, keep = []) {
+const OTHER_VER = /^([a-z-]*[a-z])-?(\d+)(?:\.(\d+))?((?:-[a-z]+)*)$/i;
+export function capModelFamilies(list, keep = []) {
   const idOf = (m) => String(m?.resolvedModel || m?.model || m?.value || "").replace(/\[.*$/, "").replace(/-\d{8}$/, "");
-  const keepIds = new Set(keep.map((k) => idOf({ value: k })));
-  const vers = new Map(); // 系列 → 版本号(主*100+次)降序
-  for (const m of list) {
-    const v = idOf(m).match(CLAUDE_VER);
-    if (v) vers.set(v[1], [...(vers.get(v[1]) || []), +v[2] * 100 + +(v[3] || 0)]);
-  }
-  const top = new Map([...vers].map(([f, a]) => [f, new Set([...new Set(a)].sort((x, y) => y - x).slice(0, n))]));
+  const keyOf = (m) => `${providerOf(m?.value)}/${modelArg(idOf(m))}`;
+  const famOfRow = (m) => {
+    const id = idOf(m), v = id.match(CLAUDE_VER) || id.match(OTHER_VER);
+    return v && { fam: `${providerOf(m?.value)}/${v[1]}${v[4] || ""}`.toLowerCase(), ver: +v[2] * 100 + +(v[3] || 0) };
+  };
+  const kept = new Set(keep.map((value) => keyOf({ value })));
+  const best = new Map(); // 系列 → 最高版本号
+  for (const m of list) { const f = famOfRow(m); if (f) best.set(f.fam, Math.max(f.ver, best.get(f.fam) ?? 0)); }
   return list.filter((m) => {
-    const v = idOf(m).match(CLAUDE_VER);
-    return !v || keepIds.has(idOf(m)) || top.get(v[1]).has(+v[2] * 100 + +(v[3] || 0));
+    const f = famOfRow(m);
+    return !f || f.ver === best.get(f.fam) || m.value === "default" || m.hidden === false || kept.has(keyOf(m));
   });
 }
 
