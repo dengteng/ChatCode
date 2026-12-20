@@ -12,6 +12,7 @@ import "./i18n"; // 先初始化多语言,再挂 React 组件
 import "./tailwind.css"; // Tailwind 层在前,styles.css 在后,手写样式冲突时仍占上风
 import "./styles.css";
 import { installActivationDragFix } from "./lib/activationDrag";
+import { openUrl } from "./native";
 
 installActivationDragFix();
 
@@ -74,6 +75,15 @@ window.addEventListener("contextmenu", (e) => {
   const editable = !!el?.closest?.("input, textarea, [contenteditable='true']");
   const selected = !!window.getSelection()?.toString();
   if (!editable && !selected) e.preventDefault();
+});
+
+// Markdown 里的 <a> 默认会让 webview 整页跳走,界面就没了(收藏详情、记忆、插件 README、编辑器预览都渲染外来的 md)。
+// 统一在这儿拦:在线链接交给系统浏览器,页内锚点放行,相对路径在 webview 里无处可去,点了不动。
+window.addEventListener("click", (e) => {
+  const href = (e.target as Element | null)?.closest?.("a[href]")?.getAttribute("href");
+  if (!href || href.startsWith("#")) return;
+  e.preventDefault();
+  if (/^(https?|mailto):/i.test(href)) openUrl(href);
 });
 
 // 弹出的独立窗口(看大图 / 编辑文件)复用同一个 index.html,靠 hash 分流:

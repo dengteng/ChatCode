@@ -18,10 +18,10 @@ assert.ok(/const groups = turns\.slice\(\);/.test(CHAT),
 assert.ok(!/const groups = groupTurns\(/.test(CHAT), "别绕过 turns 又现算一遍");
 
 // ---------- 2. 每张卡片的整轮扫描 ----------
-for (const [fn, why] of [["usedSkillsMcp", "每张历史卡片每次重渲染都重扫一遍整轮"],
-                         ["usedMemories", "同上,而且它还带正则和字符串清洗,更贵"]]) {
-  assert.ok(new RegExp(`useMemo\\(\\(\\) => ${fn}\\(items\\), \\[items\\]\\)`).test(CHAT),
-    `${fn} 要 memo 在 [items] 上 —— ${why}`);
+for (const [fn, deps, why] of [["usedSkillsMcp", "items", "每张历史卡片每次重渲染都重扫一遍整轮"],
+                         ["usedMemories", "items, memDir", "同上,而且它还带正则和字符串清洗,更贵"]]) {
+  assert.ok(new RegExp(`useMemo\\(\\(\\) => ${fn}\\(${deps}\\), \\[${deps}\\]\\)`).test(CHAT),
+    `${fn} 要 memo 在 [${deps}] 上 —— ${why}`);
 }
 
 // ---------- 2b. 卡片 memo,和它赖以生效的那几个稳定 prop ----------
@@ -29,8 +29,6 @@ for (const [fn, why] of [["usedSkillsMcp", "每张历史卡片每次重渲染都
 // 界面一切正常,只是又变回每个 chunk 重渲几十张卡。所以逐个 prop 钉。
 assert.ok(/const AgentTurnCard = memo\(function AgentTurnCard\(/.test(CHAT),
   "AgentTurnCard 要 memo:一条长会话几十张卡,每张里头是整树 Markdown");
-assert.ok(/const NO_BG: BgTask\[\] = \[\];/.test(CHAT) && /: NO_BG;/.test(CHAT),
-  "没有后台任务时要给同一个 NO_BG 常量,现造 [] 会把每张卡的 memo 顶掉");
 assert.ok(/const onPerm = useCallback<OnPermission>\(/.test(CHAT),
   "onPerm 要提到组件顶层 useCallback —— 留在渲染 IIFE 里每次都是新函数");
 assert.ok(/const settle = useMemo\(\(\) => running \? null : aggregateRound\(items, anchorTs \|\| items\[0\]\?\.ts\), \[running, items, anchorTs\]\);/.test(CHAT),
@@ -43,7 +41,7 @@ assert.ok(/const onClick = \(\) => onShowTurn\(anchorTs\);/.test(CHAT),
 const histCard = /: <AgentTurnCard [\s\S]*?\/>\}/.exec(CHAT);
 assert.ok(histCard, "没找到历史卡片那一支的渲染");
 assert.ok(!/liveInput=/.test(histCard[0]), "历史卡片不该收 liveInput(只有 running 那支用得上)");
-for (const p of ["items={g.agent}", "bgWait={bgWait}", "onShowTurn={onShowTurn}", "onPermission={onPerm}"]) {
+for (const p of ["items={g.agent}", "onShowTurn={onShowTurn}", "onPermission={onPerm}"]) {
   assert.ok(histCard[0].includes(p), `历史卡片缺 ${p} —— props 换了就得回头检查 memo 还成不成立`);
 }
 assert.ok(!/onClick=\{\(\) =>/.test(histCard[0]), "历史卡片又传回内联箭头了,memo 会失效");

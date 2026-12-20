@@ -12,14 +12,20 @@ const CHAT = readFileSync("src/components/Chat.tsx", "utf8");
 const COMPOSER = readFileSync("src/components/Composer.tsx", "utf8");
 
 // ---------- 1. sessionBusy:和 store.tsx 里那份保持一致 ----------
+const blockingBg = (s) => (s.bgTasks ?? []).filter((id) => !(s.bgServices ?? []).includes(id));
+const bgResuming = (s) => !!s.bgWait && blockingBg(s).length === 0;
 const sessionBusy = (s) =>
-  s.status === "running" || !!s.bgWait || s.timeline.some((t) => t.kind === "compact" && t.running);
+  s.status === "running" || bgResuming(s) || s.timeline.some((t) => t.kind === "compact" && t.running);
 
 const sess = (over) => ({ status: "idle", timeline: [], ...over });
 
 assert.equal(sessionBusy(sess({})), false, "空闲会话不该算忙");
 assert.equal(sessionBusy(sess({ status: "running" })), true, "模型说话时算忙");
-assert.equal(sessionBusy(sess({ bgWait: true })), true, "后台任务续跑算忙(此时 status 已回 idle)");
+assert.equal(sessionBusy(sess({ bgWait: true, bgTasks: ["a"] })), false, "后台任务还在跑:CLI 空闲,新消息要直接发,不许排队");
+assert.equal(sessionBusy(sess({ bgWait: true, bgTasks: [] })), true, "后台任务刚跑完、续跑马上来:算忙(此时 status 已回 idle)");
+assert.ok(/export const bgResuming = \(s: Session\) => !!s\.bgWait && blockingBg\(s\)\.length === 0;/.test(STORE), "bgResuming 和这里的复刻对不上了");
+assert.ok(/s\.status === "running" \|\| bgResuming\(s\) \|\| runningCompactAt/.test(STORE), "sessionBusy 和这里的复刻对不上了");
+assert.ok(/s\.status === "idle" && !bgResuming\(s\) && !compacting/.test(STORE), "自动出队要用同一个判据,否则忙时排的消息会一直等到后台任务跑完");
 // 这条就是本次的 bug:压缩期 status 是 idle,只拦 running 就会漏
 assert.equal(sessionBusy(sess({ timeline: [{ kind: "compact", running: true }] })), true, "压缩中算忙");
 assert.equal(sessionBusy(sess({ timeline: [{ kind: "compact", running: false }] })), false, "压缩完就不忙了");

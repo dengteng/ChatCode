@@ -3,6 +3,7 @@
 //   PV_ONLY=deepseek,glm node sidecar/providers.e2e.mjs  # 只跑这几家
 //   PV_PROMPT="用 Bash 跑 ls" node sidecar/providers.e2e.mjs   # 换成要验的功能(保持一轮能完、输出短)
 //   PV_MODE=commit node sidecar/providers.e2e.mjs          # 验提交说明「AI 生成」走各家模型(一次直问,不起会话)
+//   PV_MODE=bg node sidecar/providers.e2e.mjs              # 验后台命令还在跑时能接着回下一条消息(每家两轮)
 // key 从本机 ~/.ChatCode/settings.json 拷进临时数据目录,跑完删掉。
 import { spawn, execFileSync } from "node:child_process";
 import path from "node:path";
@@ -14,7 +15,8 @@ import { PROVIDERS, resolvedProvider } from "./providers.mjs";
 const settings = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".ChatCode/settings.json"), "utf8"));
 const keys = settings.providerKeys || {};
 const only = process.env.PV_ONLY?.split(",").map((s) => s.trim());
-const PROMPT = process.env.PV_PROMPT || "只回复两个字母:ok。不要调用工具。";
+const BG = process.env.PV_MODE === "bg";
+const PROMPT = process.env.PV_PROMPT || (BG && "用 Bash 工具、带 run_in_background:true 执行 `sleep 90`。启动后立刻只回 started,不要等它。") || "只回复两个字母:ok。不要调用工具。";
 const targets = [];
 for (const p of Object.values(PROVIDERS)) {
   if (only && !only.includes(p.id)) continue;
@@ -60,19 +62,25 @@ function runCommit(ws, provider, model) {
 
 function runOne(ws, provider, model) {
   return new Promise((resolve) => {
-    let sid = null, text = "", used = "";
+    let sid = null, text = "", used = "", bg = [], second = false;
     const done = (ok, why) => { clearTimeout(t); ws.off("message", on); resolve({ provider, model, ok, why, used, text: text.trim().slice(0, 60) }); };
     const t = setTimeout(() => done(false, "超时 120s"), 120000);
     const on = (raw) => {
       const m = JSON.parse(raw);
-      if (m.type === "session_created" && !sid) { sid = m.sessionId; ws.send(JSON.stringify({ type: "user_message", sessionId: sid, content: [{ type: "text", text: PROMPT }] })); return; }
+      if (m.type === "session_created" && !sid) { sid = m.sessionId; if (BG) ws.send(JSON.stringify({ type: "set_auto_approve", sessionId: sid, on: true })); ws.send(JSON.stringify({ type: "user_message", sessionId: sid, content: [{ type: "text", text: PROMPT }] })); return; }
       if (!sid || m.sessionId !== sid) return;
       if (m.type === "session_error") return done(false, m.error);
       if (m.type !== "sdk") return;
       const s = m.message;
       // CLI 遇 429/5xx 会退避重试十来次,干等没意义:第一次重试就判失败,把原因带出来(欠费也是 429)
       if (s.type === "system" && s.subtype === "api_retry") return done(false, `api_retry status=${s.error_status} ${String(s.error ?? "").slice(0, 120)}`);
+      if (s.type === "system" && s.subtype === "background_tasks_changed") bg = s.tasks || [];
       if (s.type === "assistant") { used = s.message?.model || used; text += (s.message?.content || []).filter((b) => b.type === "text").map((b) => b.text).join(""); }
+      if (BG && s.type === "result") {
+        if (!bg.length) return done(false, second ? "第二轮时后台命令没了" : `没起后台命令 ${s.subtype}`);
+        if (!second) { second = true; text = ""; ws.send(JSON.stringify({ type: "user_message", sessionId: sid, content: [{ type: "text", text: "只回复两个字母:ok。不要调用工具。" }] })); return; }
+        for (const k of bg) ws.send(JSON.stringify({ type: "stop_task", sessionId: sid, taskId: k.task_id }));
+      }
       if (s.type === "result") {
         const u = s.usage || {};
         const tok = `in=${(u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0)} out=${u.output_tokens || 0}`;

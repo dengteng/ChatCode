@@ -17,7 +17,7 @@ import { MEMORY_ROOT_KEY, VAULT_MEMORY_DIR, getMemoryRoot, applyMemoryRoot, dete
 import { btnPress } from "../lib/utils";
 import { loadFavorites, removeFavorite, favSessionId, favPreview, FAV_EVT, type Favorite } from "../lib/favorites";
 import { createPortal } from "react-dom";
-import { copyText, focusMessage } from "./Chat";
+import { copyText, focusMessage, makeMdComponents, mdRehype, SshCtx } from "./Chat";
 import { modelLogo } from "./Avatar";
 // 「个人资料」页单独成文件:开源版与内部版这一页装的东西不同,差异全收在那里,本文件两版逐字相同
 import { ProfilePane } from "./ProfilePane";
@@ -260,6 +260,11 @@ function FavoritesTab({ onClose }: { onClose: () => void }) {
   // 手机端长按收藏/取消也会改 localStorage,开着这页时跟着刷新
   useEffect(() => { const on = () => setList(loadFavorites()); window.addEventListener(FAV_EVT, on); return () => window.removeEventListener(FAV_EVT, on); }, []);
   const [viewing, setViewing] = useState<Favorite | null>(null);
+  // 和聊天区同一套渲染:路径、链接点得开。原会话连着服务器时,路径也要按服务器判,别误开本机同名文件
+  const md = useMemo(() => makeMdComponents(viewing?.cwd ?? ""), [viewing?.cwd]);
+  const sid = viewing ? favSessionId(viewing) : "";
+  const ssh = state.sessions[sid]?.ssh;
+  const sshCtx = ssh?.status === "connected" ? { sid, host: ssh.host } : null;
   const fmt = (ts: number) => new Date(ts).toLocaleString();
   // 会话已打开 → 切过去;在列表里没打开 → reopen;已关闭(首页「最近历史」)→ 先恢复回列表再打开。
   // 定位交给 focusMessage:会话换上来之后 Chat 自己按 msgTs 滚过去,历史不够会往前补。
@@ -307,7 +312,7 @@ function FavoritesTab({ onClose }: { onClose: () => void }) {
               <span className="muted" title={viewing.cwd}>· {viewing.session || t("未命名会话")}</span>
               <span className="fav-time muted">{fmt(viewing.msgTs)}</span>
             </div>
-            <div className="md fav-view-body"><Markdown remarkPlugins={[remarkGfm]}>{viewing.text}</Markdown></div>
+            <div className="md fav-view-body"><SshCtx.Provider value={sshCtx}><Markdown remarkPlugins={[remarkGfm]} rehypePlugins={mdRehype} components={md}>{viewing.text}</Markdown></SshCtx.Provider></div>
             <div className="commit-modal-actions">
               <button type="button" {...btnPress(() => copyText(viewing.text).then((ok) => ok && toast(t("已复制"), "success")))}>{t("复制内容")}</button>
               <button type="button" className="hi" {...btnPress(() => setViewing(null))}>{t("关闭")}</button>

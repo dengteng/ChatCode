@@ -61,7 +61,6 @@ code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12.5px; }
 .sidebar-head { padding: 10px; display: flex; flex-direction: column; gap: 6px; }
 /* 暗色下要能看出这是个输入口:加边框 + 比面板浅一档的底色 */
 .sidebar-search { display: flex; justify-content: space-between; color: var(--muted); text-align: left; background: color-mix(in srgb, var(--text) 8%, transparent); border: 1px solid var(--border); }
-kbd { font: 10px Menlo, monospace; color: var(--muted); }
 .session-list { flex: 1; overflow-y: auto; padding: 4px 0; }
 /* 侧栏滚动条:默认那条是粗暗槽。改细滑块、无槽,鼠标进侧栏才显。
    轨道宽 10px 好抓,透明边框把可见滑块压到 4px;悬停滑块时边框收窄,变粗变亮 */
@@ -661,6 +660,7 @@ kbd { font: 10px Menlo, monospace; color: var(--muted); }
    这就是"选中被切断"。补气口改用 word-spacing 之外的办法都会重新引入不参与高亮的区域,所以直接去掉。 */
 .md code { background: var(--code-bg); padding: 0; border-radius: 3px; font-size: 12.5px; }
 .md pre code { background: none; padding: 0; }
+.md kbd { font: 12px Menlo, monospace; background: var(--code-bg); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 1px 5px; }
 .md ul, .md ol { margin: 4px 0; padding-left: 20px; }
 .md h1, .md h2, .md h3, .md h4 { margin: 12px 0 6px; font-weight: 600; line-height: 1.3; }
 .md h1 { font-size: 26px; padding-bottom: 5px; border-bottom: 1px solid var(--border); }
@@ -1171,7 +1171,7 @@ kbd { font: 10px Menlo, monospace; color: var(--muted); }
 /* line-height: 1 把 K 的行盒按字号算,和 ⌘ 的盒子居中后字形中线才对得上(差 0.16px)。
    top: 1px 是最后那点:盒子居中 ≠ 字形居中,Menlo 的 K 比 PingFang 的「搜索」少一截下沉,
    量出来 kbd 整体比左边标签高 1.19px,压 1px 回去三者字形中线就都落在 0.2px 内。 */
-.sidebar-search kbd { display: inline-flex; align-items: center; gap: 1px; font-size: 11px; line-height: 1; flex: 0 0 auto; position: relative; top: 1px; }
+.sidebar-search kbd { display: inline-flex; align-items: center; gap: 1px; font: 11px/1 Menlo, monospace; color: var(--muted); flex: 0 0 auto; position: relative; top: 1px; }
 .kbd-cmd { font-size: 15px; line-height: 1; } /* ⌘ 图标本身太小,单独放大 */
 .session-list { padding: 6px 6px; }
 .session-item { gap: 8px; padding: 9px 8px; border-left: 0; border-radius: 7px; margin-bottom: 2px; }
@@ -1280,7 +1280,8 @@ kbd { font: 10px Menlo, monospace; color: var(--muted); }
 /* 对话里的文件路径 / URL:hover 弹操作菜单(纯 CSS) */
 .path-token { cursor: pointer; }
 .path-token:hover > .path-token-label { color: var(--accent); }
-.path-actions { display: flex; position: fixed; z-index: 30; padding: 4px; gap: 3px; white-space: nowrap; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.4); }
+/* 1001:要盖过 .commit-modal-overlay(1000),收藏详情和记忆引用弹窗里的路径也弹这个菜单 */
+.path-actions { display: flex; position: fixed; z-index: 1001; padding: 4px; gap: 3px; white-space: nowrap; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.4); }
 .path-actions button { font: 11px -apple-system, system-ui, sans-serif; padding: 3px 9px; border: none; background: transparent; color: var(--text); border-radius: 4px; cursor: pointer; }
 .path-actions button:hover { background: var(--accent); color: #fff; }
 .path-actions.stacked { flex-direction: column; gap: 2px; }
@@ -1485,6 +1486,8 @@ kbd { font: 10px Menlo, monospace; color: var(--muted); }
 /* 两行:第一行状态+计时,第二行进度摘要(只在有输出时出现)。原来是单行 flex,改成纵向堆叠 */
 .bubble-bg-wait { display: flex; flex-direction: column; align-items: stretch; gap: 3px; width: 100%; margin-top: 6px; padding: 4px 9px; border-radius: 6px; font-size: 11.5px; line-height: 1.4; text-align: left; cursor: pointer;
   color: color-mix(in srgb, var(--accent) 70%, var(--text)); background: color-mix(in srgb, var(--accent) 8%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent); transition: background .12s ease; }
+.bg-dock { padding: 0 16px 6px; }
+.bg-dock .bubble-bg-wait { margin-top: 0; }
 .bubble-bg-wait:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .bg-wait-l1 { display: flex; align-items: center; gap: 7px; min-width: 0; }
 /* 进度摘要:等宽(数字每 2s 跳一次,比例字体下整行会左右抖)、单行截断(命令输出可能很长) */
@@ -2799,6 +2802,7 @@ body.dragging-session, body.dragging-session * { cursor: grabbing !important; us
 .share-md code { font: 13px Menlo, monospace; background: #eef0f3; padding: 1px 4px; border-radius: 4px; }
 .share-md pre { padding: 10px 12px; background: #f3f4f6; border-radius: 8px; white-space: pre-wrap; word-break: break-all; }
 .share-md pre code { background: none; padding: 0; }
+.share-md kbd { font: 13px Menlo, monospace; background: #fff; border: 1px solid #d0d7de; border-bottom-width: 2px; border-radius: 4px; padding: 1px 5px; }
 .share-md table { border-collapse: collapse; font-size: 13px; }
 .share-md th, .share-md td { border: 1px solid #e5e7eb; padding: 4px 8px; text-align: left; }
 .share-md blockquote { padding-left: 12px; border-left: 3px solid #d0d7de; color: #57606a; }

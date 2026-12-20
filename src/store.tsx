@@ -477,15 +477,19 @@ function runningCompactAt(tl: TimelineItem[]) {
 }
 
 /** 这一轮还没了结吗?任何"发消息"的入口都得先问它一遍,忙就该进待发队列而不是直发。
- *  三个口子缺一不可:status 只在模型说话时是 running,后台任务续跑(bgWait)和压缩中它都已回到 idle。
- *  漏掉压缩那个尤其致命 —— 消息直打进 SDK 会把整个压缩中断掉(Request was aborted)。 */
+ *  三个口子缺一不可:status 只在模型说话时是 running,后台任务续跑(bgResuming)和压缩中它都已回到 idle。
+ *  漏掉压缩那个尤其致命 —— 消息直打进 SDK 会把整个压缩中断掉(Request was aborted)。
+ *  后台任务**还在跑**不算忙:那时 CLI 是空闲的,新消息、斜杠命令照常开一轮,任务不受影响,跑完照样续跑。 */
 export const sessionBusy = (s: Session) =>
-  s.status === "running" || !!s.bgWait || runningCompactAt(s.timeline) >= 0;
+  s.status === "running" || bgResuming(s) || runningCompactAt(s.timeline) >= 0;
 
 /** 真正要等的后台任务:剔掉常驻服务(dev server 之类监听端口的,永远不会自己结束,等它就是等到超时被杀)。
  *  所有「还有后台任务吗」的判据都走这里,别直接数 bgTasks。 */
 export const blockingBg = (s: Session) =>
   s.bgServices?.length ? (s.bgTasks ?? []).filter((id) => !s.bgServices!.includes(id)) : (s.bgTasks ?? []);
+
+/** 后台任务刚跑完、续跑轮马上要来的那一小会儿。这时送进去的消息会被并进续跑轮(/compact 会被当纯文本读掉),得等。 */
+export const bgResuming = (s: Session) => !!s.bgWait && blockingBg(s).length === 0;
 
 // 更新时间线里最后一个 streaming 的 agent_text
 function mapLastStreaming(tl: TimelineItem[], f: (t: any) => any): TimelineItem[] {
@@ -555,7 +559,7 @@ function handleSdkMessage(dispatch: (a: Action) => void, id: string, msg: any, l
     if (live) dispatch({ type: "revive", id });
     return;
   }
-  // 后台任务电平信号(REPLACE 语义):有任务在跑 → 上一轮没完全了结,待发队列不许出队,等续跑结束的 result 再放行。
+  // 后台任务电平信号(REPLACE 语义):有任务在跑 → 挂上闩锁。任务在跑期间照常收发,清空后到续跑的 result 之间才拦(见 bgResuming)。
   // 空任务集不清闩锁 —— 空信号意味着续跑即将开始,闩锁要等续跑自己的 result 来清,否则又会在续跑前把队列放出去。
   if (msg.type === "system" && msg.subtype === "background_tasks_changed") {
     // 回放历史(!live)必须跳过:日志里的任务早就跑完了,电平没有意义。更要命的是清闩锁的代码在 result 的
@@ -1262,7 +1266,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // 否则 status 永远卡在运行中:打断点了没反应、待发队列也永远发不出去
           case "turn_ended":
             interruptAcks.delete(m.sessionId);
-            dispatch({ type: "patch", id: m.sessionId, patch: { status: "idle", bgWait: false, bgTasks: [] } });
+            dispatch({ type: "patch", id: m.sessionId, patch: { status: "idle", bgWait: false, bgTasks: m.bgTasks ?? [] } });
             break;
           case "session_converted":
             dispatch({ type: "patch", id: m.sessionId, patch: { casual: false, cwd: m.cwd, termCwd: m.cwd, title: m.title } });
@@ -1406,8 +1410,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     cancelPending(id, pid) {
       dispatch({ type: "remove_pending", id, pid });
     },
-    // 后台任务挂着时 CLI 其实是空闲的,后台任务是它的子进程,插一轮进去不会杀掉它 —— 出队闸(bgWait)拦的是
-    // "跑完后再做 X"这种排法,想现在就问进度的,点一下按钮直接放行。模型正在说话时不放:会并进当前轮。
+    // 定时未到点、或在等后台任务续跑时,点一下直接放行。模型正在说话时不放:会并进当前轮。
     sendPendingNow(id, pid) {
       const s = stateRef.current.sessions[id];
       const p = s?.pending?.find((x) => x.pid === pid);
@@ -1447,13 +1450,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       send({ type: "set_auto_approve", sessionId: id, on: preset.auto });
       send({ type: "set_perm_mode", sessionId: id, mode: preset.mode });
     },
-    // 轮次已经 idle、只是挂着退不出的后台任务时,SDK 那边没有正在跑的 query,interrupt 是空操作 ——
-    // bgWait 闩锁就再也没人清了(它只由 result 清,而 result 不会再来)。所以本地必须同时放闸:
-    // "打断"在这个态下的语义就是"不等这些后台任务了"。SDK 之后真报了新任务,电平会自己填回来。
+    // 轮次已经 idle、只是在等续跑时,SDK 那边没有正在跑的 query,interrupt 是空操作 ——
+    // bgWait 闩锁就再也没人清了(它只由 result 清,而 result 不会再来)。所以本地必须同时放闸。
+    // bgTasks 不动:打断只停这一轮,后台任务还在跑(sidecar 声明了 perTaskStopAffordance),停它走进程面板。
     interrupt(id) {
       const sent = send({ type: "interrupt", sessionId: id });
       if (sent) interruptAcks.add(id); // 等 sidecar 回执再出队,见 interruptAcks
-      dispatch({ type: "patch", id, patch: { bgWait: false, bgTasks: [] } });
+      dispatch({ type: "patch", id, patch: { bgWait: false } });
       // 断连时 sidecar 收不到,那"打断"就必须在本地兑现:否则按钮点下去毫无反应,
       // 而这个态恰恰是最容易点它的时候(界面转圈不动就是因为断了)。
       if (!sent) {
@@ -1663,15 +1666,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     invoke("set_quit_guard", { guard }).catch(() => {});
   }, [busyCount]);
 
-  // 待发队列自动出队:某会话变空闲(agent 完成上一轮)、没有后台任务、且上一轮已彻底了结(含后台续跑)时,发出队首。
-  // bgWait = 上一轮还挂着后台任务,轮次未完全了结 —— 不能放队列出去,否则会在后台任务续跑前把下一条消息切进来。
+  // 待发队列自动出队:某会话变空闲(agent 完成上一轮)时发出队首。后台任务还在跑不拦,
+  // 只拦它刚跑完、续跑轮马上要来的那一小会儿(bgResuming),否则消息会被并进续跑轮。
   // 压缩上下文期间 status 也是 idle,同样要按住:压到一半插进新一轮,压缩就白做了。
   // sendMessage 会把 status 立即置回 running,所以本 effect 不会对同一会话重复触发。
   useEffect(() => {
     for (const s of Object.values(state.sessions)) {
       const compacting = s.timeline.some((t) => t.kind === "compact" && t.running);
       // 断连时不出队:sendMessage 会失败,而这条已经从队列里摘掉了 —— 用户排的消息就凭空没了。
-      if (state.connected && s.status === "idle" && !s.bgWait && !compacting && !interruptAcks.has(s.id) && blockingBg(s).length === 0 && s.pending && s.pending.length > 0) {
+      if (state.connected && s.status === "idle" && !bgResuming(s) && !compacting && !interruptAcks.has(s.id) && s.pending && s.pending.length > 0) {
         // 定时消息没到点就跳过它,取后面第一条到点的 —— 否则一条约在凌晨的消息会把整条队列堵到凌晨
         const next = s.pending.find((p) => !p.at || p.at <= Date.now());
         if (!next) continue;
@@ -1772,12 +1775,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const timers = bgWaitTimers.current;
     for (const s of Object.values(state.sessions)) {
-      const stuck = !!s.bgWait && s.status === "idle" && blockingBg(s).length === 0;
+      const stuck = s.status === "idle" && bgResuming(s);
       if (stuck && !timers.has(s.id)) {
         timers.set(s.id, window.setTimeout(() => {
           timers.delete(s.id);
           const cur = stateRef.current.sessions[s.id];
-          if (cur?.bgWait && cur.status === "idle" && blockingBg(cur).length === 0) {
+          if (cur && cur.status === "idle" && bgResuming(cur)) {
             // 走到这儿说明续跑轮确实不会来了 —— 那"轮次完成"就是此刻。
             // 上面 result 那次因为挂着后台任务把 ✅ 和提醒压住了(见 hasBg),欠的这一次在这里补,
             // 否则这种会话永远不点亮、也永远不响,用户以为还在跑。

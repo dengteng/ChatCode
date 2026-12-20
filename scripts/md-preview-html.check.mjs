@@ -109,6 +109,8 @@ assert.ok(/mkt-readme"><Markdown[^>]*components=\{readmeImgs\}/.test(SET), "市�
 const MD_FILES = readdirSync("src", { recursive: true })
   .filter((f) => f.endsWith(".tsx") && f !== "lib/mdhtml.tsx") // mdhtml 自己就是那个定义点,只有它能引
   .map((f) => `src/${f}`);
+// Chat 里用的是模块级常量 mdRehype(rawHtml 后面再挂路径链接插件),它自己必须以 ...rawHtml 打头
+assert.ok(/^export const mdRehype = \[\.\.\.rawHtml, /m.test(readFileSync("src/components/Chat.tsx", "utf8")), "mdRehype 必须以 ...rawHtml 打头");
 let seen = 0;
 for (const f of MD_FILES) {
   const src = readFileSync(f, "utf8");
@@ -122,11 +124,31 @@ for (const f of MD_FILES) {
       else if (c === "}") depth--;
       else if (c === ">" && depth === 0 && src[j - 1] !== "=") { tag = src.slice(i, j + 1); break; }
     }
-    assert.ok(/rehypePlugins=\{(rawHtml|\[\.\.\.rawHtml)/.test(tag),
+    assert.ok(/rehypePlugins=\{(rawHtml\}|mdRehype\}|\[\.\.\.rawHtml)/.test(tag),
       `${f} 有一处 <Markdown> 没挂 rawHtml,那块的 HTML 会糊成标签原文:${tag.slice(0, 90)}`);
     seen++;
   }
 }
 assert.ok(seen >= 5, `只扫到 ${seen} 处 <Markdown>,少了 —— 是不是有文件没列进 MD_FILES`);
 
-console.log(`✅ md-preview-html: HTML 真渲染 / script·onerror·javascript: 被剥 / data-cc-line 留住 / 接线 / 市场 README 内联 / ${seen} 处 Markdown 全挂 rawHtml 全部通过`);
+// 收藏详情要和聊天区同一套:少挂 components / mdRehype,里面的文件路径就点不开
+assert.ok(/fav-view-body"><SshCtx\.Provider value=\{sshCtx\}><Markdown[^>]*rehypePlugins=\{mdRehype\} components=\{md\}/.test(SET), "收藏详情没走聊天区那套 Markdown 渲染,文件链接会点不开");
+const z = (sel) => Number(new RegExp(`\\${sel} \\{[^}]*z-index: (\\d+)`).exec(readFileSync("src/styles.css", "utf8"))?.[1]);
+assert.ok(z(".path-actions") > z(".commit-modal-overlay"), "路径菜单的层级低于弹窗,在收藏详情里会被盖住");
+
+// ---------- 6. 点 md 里的链接不能让 webview 整页跳走 ----------
+// 把 main.tsx 里那段监听抠出来真跑,不只看文字还在不在。
+const guard = /window\.addEventListener\("click", \(e\) => (\{[\s\S]*?\n\})\);/.exec(readFileSync("src/main.tsx", "utf8"));
+assert.ok(guard, "main.tsx 里拦链接的全局 click 监听没了 —— 收藏详情 / 记忆 / README / 编辑器预览里点链接会把整个界面顶掉");
+const onClick = new Function("e", "openUrl", guard[1].replace(/ as Element \| null/g, ""));
+const clickOn = (href) => {
+  const r = { stopped: false, opened: null };
+  const a = href === null ? null : { getAttribute: () => href };
+  onClick({ target: { closest: () => a }, preventDefault: () => { r.stopped = true; } }, (u) => { r.opened = u; });
+  return r;
+};
+for (const u of ["https://a.com/x", "HTTP://a.com", "mailto:a@b.c"]) assert.deepEqual(clickOn(u), { stopped: true, opened: u }, `${u} 要交给系统打开`);
+for (const u of ["README.zh-CN.md", "/etc/hosts", "file:///etc/hosts", "//a.com"]) assert.deepEqual(clickOn(u), { stopped: true, opened: null }, `${u} 只拦不开`);
+for (const u of ["#x", null]) assert.deepEqual(clickOn(u), { stopped: false, opened: null }, "页内锚点和非链接不归它管");
+
+console.log(`✅ md-preview-html: HTML 真渲染 / script·onerror·javascript: 被剥 / data-cc-line 留住 / 接线 / 市场 README 内联 / ${seen} 处 Markdown 全挂 rawHtml / 点链接不跳走 全部通过`);

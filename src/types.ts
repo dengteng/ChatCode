@@ -183,7 +183,7 @@ export interface Session {
   bgWatch?: string[];        // bgServices 里按命令认出的监视类(tail -f / log stream …),标签显示「监视」
   bgServices?: string[];     // bgTasks 里在监听端口的常驻服务(sidecar lsof 探测)。它们不会自己结束,不算忙
   bgSummary?: Record<string, string>; // task_id -> SDK task_progress 的一句话进度(子 agent 的 AI 摘要 / 后台 MCP 调用的状态),只存实时的
-  bgWait?: boolean;          // 上一轮有后台任务,轮次还没完全了结(还在等后台任务及它的续跑)→ 禁止待发队列出队
+  bgWait?: boolean;          // 上一轮有后台任务,轮次还没完全了结(还在等后台任务及它的续跑)。任务清空后到续跑结束前才拦消息,见 store 的 bgResuming
   compactRetried?: boolean;  // /compact 被并进别人的轮次、已自动重发过一次 —— 防重发死循环,压缩真做成了就清
   apiRetry?: ApiRetry | null; // SDK 正在退避重发本轮请求(529/超时…);请求真的通了就清空
 }

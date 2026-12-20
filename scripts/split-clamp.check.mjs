@@ -43,7 +43,7 @@ assert.equal(clampFrac(0.42, Infinity), 0.42, "无尺寸时合法值原样保留
 // ---------- 2. 接线还在 ----------
 assert.ok(/const \[split, setSplit\] = useState\(\(\) => clampFrac\(/.test(SRC),
   "localStorage 里存着的比例要先过一遍 clampFrac —— 旧版本存过的值可能越界");
-assert.ok(/style=\{preview \? \{ flex: `0 0 \$\{split \* 100\}%` \}/.test(SRC),
+assert.ok(/splitView \? \{ flex: `0 0 \$\{split \* 100\}%` \}/.test(SRC),
   "源码栏的 flex-basis 要跟着 split 走(纵向布局下同一行代码作用于高度)");
 assert.ok(/className="feditor-split-bar" onMouseDown=\{startSplit\}/.test(SRC), "拖动条没接上 startSplit");
 assert.ok(/new ResizeObserver\(\(\) => setSplit\(\(f\) => clampFrac\(/.test(SRC),
@@ -54,17 +54,20 @@ assert.ok(/classList\.add\("feditor-dragging"\)/.test(SRC) && /classList\.remove
 assert.ok(/\.feditor-dragging \.feditor-preview-frame \{ pointer-events: none; \}/
   .test(readFileSync("src/styles.css", "utf8")), "styles.css 缺 feditor-dragging 的 pointer-events 规则");
 
-// ---------- 3. 预览开关 ----------
-// 关掉预览要一路关到底:分栏、拖动条、右栏本身,还有 html 那条读盘内联的链路(不然白关)。
-assert.ok(/localStorage\.getItem\("ChatCode-feditor-preview"\) !== "0"/.test(SRC),
-  "预览开关要记进 localStorage 且默认开(只有显式存过 \"0\" 才算关)");
-assert.ok(/const preview = canPreview && previewOn;/.test(SRC),
-  "preview 要 = 类型支持 && 用户没关 —— 下游的分栏/拖动条/同步滚动全看它");
+// ---------- 3. 查看模式(只看源码 / 只看预览 / 对比) ----------
+// 只看源码时预览要一路关到底:分栏、拖动条、右栏本身,还有 html 那条读盘内联的链路(不然白关)。
+assert.ok(/localStorage\.setItem\("ChatCode-feditor-mode", m\)/.test(SRC) && /localStorage\.getItem\("ChatCode-feditor-mode"\)/.test(SRC),
+  "查看模式要记进 localStorage,每开一个文件再切一次很烦");
+assert.ok(/localStorage\.getItem\("ChatCode-feditor-preview"\) === "0" \? "src" : "split"/.test(SRC),
+  "默认对比查看;旧版关过预览的(存过 \"0\")要迁成只看源码");
+assert.ok(/const preview = canPreview && viewMode !== "src";/.test(SRC), "preview 要 = 类型支持 && 不是只看源码 —— 读盘和渲染都看它");
+assert.ok(/const splitView = preview && !srcOnlyHidden;/.test(SRC) && /\{splitView && <div className="feditor-split-bar"/.test(SRC),
+  "只看预览时不能还留着拖动条,分栏要看 splitView");
 assert.ok(/\{preview && isMd &&/.test(SRC) && /\{preview && isHtml &&/.test(SRC),
   "两个预览栏都要跟着开关走,只改 split 类名没用");
 // refs 现在 md 也走(图片内联),第一道闸只剩 !preview;htmlDoc 那道仍带 !isHtml。
 assert.ok(/if \(!preview \|\| !previewText\) return \[\] as string\[\];/.test(SRC) && /if \(!preview \|\| !isHtml \|\| previewText === null\)/.test(SRC),
   "关了预览还在扫 refs / 拼 htmlDoc:每敲一键读盘内联上兆 base64,等于没关");
-assert.ok(/\{canPreview && \(/.test(SRC), "开关按钮的显示条件是 canPreview(不是 preview,否则关掉就再也开不回来)");
+assert.ok(/\{canPreview && \(/.test(SRC), "查看模式下拉的显示条件是 canPreview(不是 preview,否则切到只看源码就再也切不回来)");
 
 console.log("✓ split-clamp 自检通过");

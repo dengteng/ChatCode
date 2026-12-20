@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Session } from "../types";
 import { BUILTIN_COMMANDS, EFFORT_LEVELS, type EffortLevel, modelLabel, modelRow, modelProvider, providerBrand, contextWindowOf, canSendImage, sessionProvider, sessionModel, shortModelName } from "../types";
 import { ModelLogo } from "./Avatar";
-import { useStore, fetchBlob, clientDiag, sessionBusy, PENDING_MAX, usageFor } from "../store";
+import { useStore, fetchBlob, clientDiag, sessionBusy, bgResuming, PENDING_MAX, usageFor } from "../store";
 import { UsageBar, rollReset, fmtReset } from "./UsageBar";
 import { openImageWindow } from "../popout";
 import { onEdgeGlow } from "../lib/edgeGlow";
@@ -746,7 +746,7 @@ export function Composer({ session }: { session: Session }) {
     if (runLocalCommand(cmd)) return;
     // agent 正在跑:必须排队,不能直接发。轮内追加的输入会被并进当前这一轮,而 Claude Code
     // 只在**新一轮 prompt** 上解析斜杠命令 —— /compact 会被当成普通文本读掉,压缩根本不执行。
-    // 闸统一走 sessionBusy:status 只在模型说话时是 running,后台任务续跑(bgWait)和压缩中时
+    // 闸统一走 sessionBusy:status 只在模型说话时是 running,后台任务续跑(bgResuming)和压缩中时
     // 它已回到 idle,轮次却还没了结 —— 只拦 running 就会从这两个口子漏出去,
     // 表现为"压缩未成功:命令被并入了正在跑的那一轮"。
     if (sessionBusy(session)) {
@@ -970,8 +970,8 @@ export function Composer({ session }: { session: Session }) {
     if (quote) blocks.unshift({ type: "text", text: quoteBlock(quote) });
     const outBlocks = expandSkillTags(blocks, allSkills);
     const snap = snapshot(); // 快照编辑器(含图片/引用 chip 的 html),给"编辑"按钮完整还原
-    // agent 正在工作、上一轮还挂着后台任务在续跑(轮次未彻底了结)、或正在压缩上下文:
-    // 都不打断,消息进待发区排队(最多 3),彻底完成后自动依次发出(闸见 sessionBusy)
+    // agent 正在工作、后台任务刚跑完正要续跑、或正在压缩上下文:
+    // 都不打断,消息进待发区排队(最多 3),这一轮完成后自动依次发出(闸见 sessionBusy)
     // 定时发送(at)也走同一条队列:到点前 store 的出队 effect 会跳过它
     if (at !== undefined || sessionBusy(session)) {
       // 没排上就别清编辑器 —— 用户写的东西还在框里,清一条待发就能直接再按一次
@@ -1363,9 +1363,6 @@ export function Composer({ session }: { session: Session }) {
 
   // agent 运行/等待中:⌘C 打断已按用户要求禁用,选中文本时系统正常复制
 
-  // "忙" = 正在跑,或上一轮挂着没退出的后台任务(轮次未了结)。判据必须和 submit 里入队那处一致 ——
-  // 之前打断按钮只认 running,于是"挂着后台任务"这个态既发不出消息(入队)又打不断(按钮不渲染),
-  // 后台任务如果永不退出(比如 agent 起了个常驻进程),待发队列就死在那儿,没有任何出口。
   // 会话被「拒答回退」锁在了别的模型上:最近一次回退的 to 正是当前在用的模型。用户切回原模型后
   // init 报的就不再是 to,标记自然消失。只在时间线变了时倒着扫一遍。
   const fallbackTo = useMemo(() => {
@@ -1376,7 +1373,8 @@ export function Composer({ session }: { session: Session }) {
     return null;
   }, [session.timeline]);
   const latched = !!fallbackTo && (session.info.model ?? "").replace(/\[.*$/, "") === fallbackTo.to;
-  const busy = session.status === "running" || !!session.bgWait;
+  // "忙" = 正在跑,或在等后台任务续跑。判据必须和 submit 里入队那处一致:入了队却没有打断按钮,队列就没有出口。
+  const busy = session.status === "running" || bgResuming(session);
   const hasActions = busy || !isEmpty;
 
   return (
@@ -1394,7 +1392,7 @@ export function Composer({ session }: { session: Session }) {
               {p.at
                 ? <span className="pending-note">{t("{{clock}} 发出", { clock: clockOf(p.at) })}</span>
                 : /^\/\S+$/.test(p.text.trim()) && <span className="pending-note">{t("本轮结束后执行")}</span>}
-              {/* 立即发送:只在模型没在说话、也没在压缩时给(即后台任务续跑等待 / 定时未到点)。
+              {/* 立即发送:只在模型没在说话、也没在压缩时给(即等后台任务续跑 / 定时未到点)。
                   压缩中插一轮压缩就白做;斜杠命令不给 —— CLI 这时会把它当纯文本吃掉(见 store 的 compact_settle 注释) */}
               {session.status !== "running" && !compacting && !/^\/\S+$/.test(p.text.trim()) && (
                 <button className="pending-cancel" title={t("不等后台任务，现在就发")}

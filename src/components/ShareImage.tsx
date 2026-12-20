@@ -7,6 +7,7 @@ import { snapdom } from "@zumer/snapdom";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { btnPress } from "../lib/utils";
+import { rawHtml } from "../lib/mdhtml";
 import { toast } from "./Toast";
 import { copyText } from "./Chat";
 
@@ -85,7 +86,7 @@ export function ShareDialog({ title, items, onClose }: { title: string; items: S
           <div key={i} className={`share-msg ${m.role}`}>
             <div className="share-who"><b>{m.name}</b><span>{m.time}</span></div>
             {m.role === "user" ? <div className="share-text">{m.text}</div>
-              : <div className="share-md"><Markdown remarkPlugins={[remarkGfm]}>{m.text}</Markdown></div>}
+              : <div className="share-md"><Markdown remarkPlugins={[remarkGfm]} rehypePlugins={rawHtml}>{m.text}</Markdown></div>}
           </div>
         ))}
         <div className="share-foot">ChatCode</div>

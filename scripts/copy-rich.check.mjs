@@ -10,13 +10,12 @@ const CHAT = readFileSync("src/components/Chat.tsx", "utf8");
 
 // ---------- 1. 复制的正文要和屏幕上一致:抹掉「本轮小结」那行 ----------
 // turnCopyText / stripSummary 本身搬去了 lib/timeline.ts,那边有真调用的断言(timeline.check.ts),
-// 这里不再复刻一份跑 —— 复刻迟早会和真身漂开。这儿只管接线:两个按钮都得走它。
+// 这里不再复刻一份跑 —— 复刻迟早会和真身漂开。这儿只管接线:气泡下那排按钮都得走它(见第 5 节)。
 assert.ok(/export const turnCopyText/.test(readFileSync("src/lib/timeline.ts", "utf8")),
   "turnCopyText 不见了(搬走了就把这条指到新位置)");
 assert.ok(/turnCopyText[,\s]/.test(CHAT.slice(0, CHAT.indexOf("\n\n"))) || /from "\.\.\/lib\/timeline"/.test(CHAT),
   "Chat.tsx 要从 lib/timeline 拿 turnCopyText");
-assert.ok(/pasteToComposer\(turnCopyText\(/.test(CHAT) && /copyRich\(body, turnCopyText\(/.test(CHAT),
-  "复制/贴回两个按钮都必须走 turnCopyText,不能再用原文");
+assert.ok(/copyRich\(body, turnCopyText\(/.test(CHAT), "复制按钮必须走 turnCopyText,不能用原文");
 
 // ---------- 2. 表格 → TSV(没有 HTML 通道时的纯文本兜底) ----------
 const toTsv = (rows) => rows.map((r) => r.map((c) => c.replace(/\s+/g, " ").trim()).join("\t")).join("\n");
@@ -38,17 +37,20 @@ assert.ok(/document\.addEventListener\("scroll", onScroll, true\)/.test(CHAT),
   "划选工具条要监听 scroll(必须 capture:scroll 不冒泡到 document,收不到消息区那个容器的)");
 assert.ok(/removeEventListener\("scroll", onScroll, true\)/.test(CHAT), "scroll 监听要在 cleanup 里摘掉");
 
-// ---------- 5. agent 三按钮:自绘 tooltip + 靠右对齐 ----------
+// ---------- 5. agent 气泡下那排按钮:自绘 tooltip + 靠右对齐 ----------
 const CSS = readFileSync("src/styles.css", "utf8");
 const actRow = /<div className="msg-redo-row agent-actions">[\s\S]*?<\/div>/.exec(CHAT);
 assert.ok(actRow, "没找到 agent 气泡下方那排按钮");
-assert.equal((actRow[0].match(/data-tip=/g) || []).length, 3, "三个按钮都得有 data-tip(hover 说明)");
+assert.ok(!/\bturnText\(/.test(actRow[0]), "这排按钮(问/收藏/引用/分享/复制)拿正文都要走 turnCopyText,不能用原文");
+const btns = (actRow[0].match(/<button\b/g) || []).length; // 不写死个数:加按钮不该弄红自检,漏说明才该
+assert.ok(btns >= 3, "没扫到按钮,正则失配了");
+assert.equal((actRow[0].match(/data-tip=/g) || []).length, btns, "每个按钮都得有 data-tip(hover 说明)");
 assert.ok(!/\btitle=/.test(actRow[0]), "别再挂 title:原生 tooltip 会和 data-tip 那份一起冒出来");
-assert.equal((actRow[0].match(/aria-label=/g) || []).length, 3, "纯图标按钮,可读名字只能靠 aria-label");
+assert.equal((actRow[0].match(/aria-label=/g) || []).length, btns, "纯图标按钮,可读名字只能靠 aria-label");
 assert.ok(/\.msg-redo-row button\[data-tip\]:hover::after/.test(CSS), "data-tip 得有对应的 ::after,否则文案根本不画");
 assert.ok(/\.turn-foot \{[^}]*width: 100%/.test(CSS),
   "turn-foot 要撑满整列 —— 不撑就只有 chips 那么宽,按钮的 margin-left:auto 顶不到气泡右缘");
 assert.ok(/\.msg-redo-row\.agent-actions \{[^}]*margin-left: auto/.test(CSS), "按钮排要靠右");
 assert.ok(/\.turn-foot \{[^}]*align-items: center/.test(CSS), "按钮要和左边的 chips 在这行里居中对齐");
 
-console.log("✅ copy-rich: 小结剥除 / 建议保留 / TSV 抽取 / 双 flavor+兜底 / 划选一滚就收 / 三按钮 tooltip+靠右 全部通过");
+console.log("✅ copy-rich: 小结剥除 / 建议保留 / TSV 抽取 / 双 flavor+兜底 / 划选一滚就收 / 按钮排 tooltip+靠右 全部通过");

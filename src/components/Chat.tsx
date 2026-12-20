@@ -105,7 +105,7 @@ function shouldLink(raw: string, isUrl: boolean): boolean {
 // 否则 TCP/IP、输入/输出 这类斜杠词会被当成文件(切分规则见 lib/prosepath)。
 const proseOk = (raw: string) => /^~?\//.test(raw) ? shouldLink(raw, false) : FILE_EXT.has(raw.split(".").pop()!.toLowerCase());
 // 模块级常量:身份稳定,react-markdown 不会因为插件数组换了引用而整树重跑
-const mdRehype = [...rawHtml, rehypeProsePaths(proseOk)];
+export const mdRehype = [...rawHtml, rehypeProsePaths(proseOk)];
 
 // 把对话里出现的路径解析成绝对路径,喂给内置编辑器(read_file/write_file 只认绝对路径,不展开 ~/不拼 cwd)。
 // 绝对路径原样;~ / ~/x 展开 HOME;其余相对路径拼到会话 cwd 上。
@@ -667,7 +667,7 @@ function LocalImg({ src, alt, cwd }: { src?: string; alt?: string; cwd: string }
 }
 
 // 链接走系统浏览器,别让 webview 自己导航到外链(会把整个 app 界面顶掉)。code/链接里的路径也做 hover 操作。
-function makeMdComponents(cwd: string) {
+export function makeMdComponents(cwd: string) {
   return {
     table: ({ children }: { children?: ReactNode }) => <TableBlock>{children}</TableBlock>,
     a: ({ href, children }: { href?: string; children?: ReactNode }) => {
@@ -777,15 +777,14 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
   // 那些时候 timeline 没变,下游按 [items] memo 的活(usedSkillsMcp / usedMemories)就全能跳过。
   // 每次重建数组的话它们的依赖永远是新引用,写了 memo 也不命中。
   const turns = useMemo(() => groupTurns(session.timeline), [session.timeline]);
-  // 最后一张卡的"后台等待"态跟输入框打断按钮用同一个判据(Composer 的 busy = running || bgWait),
-  // 两处各判各的就会出现输入框还在等、气泡却已是完成态。任务清单按 SDK 电平列,扫整条时间线补标题
-  // (前几轮起的任务也算在等)。只在真在等时扫,平时不碰 timeline。
+  // 后台任务条钉在输入框上方,新一轮在跑时也看得到。任务清单按 SDK 电平列,扫整条时间线补标题
+  // (前几轮起的任务也算)。只在有后台任务时扫,平时不碰 timeline。
   // 常驻服务(见 store 的 blockingBg)照样列在 bar 上,但不算「在等」:卡片不进等待态,文案也换成「不影响继续对话」。
   const idleNow = session.status !== "running";
   const waitingBg = idleNow && (!!session.bgWait || blockingBg(session).length > 0);
-  const showBg = idleNow && (!!session.bgWait || (session.bgTasks?.length ?? 0) > 0);
+  const showBg = (session.bgTasks?.length ?? 0) > 0;
   const liveTasks = useMemo(() => {
-    if (!showBg) return NO_BG;
+    if (!showBg) return [];
     const svc = new Set(session.bgServices ?? []);
     const watch = new Set(session.bgWatch ?? []);
     const sum = session.bgSummary ?? {};
@@ -1364,11 +1363,7 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
               return <Item key={gi} item={g.solo} cwd={session.termCwd || session.cwd} onAgentClick={() => {}} onPermission={onPerm} agentLabel={agentLabel} />;
             }
             const isActive = running && gi === lastAgent;
-            // 只有"最后一轮 + 会话已停"才可能悬着后台任务:一旦下一轮开始,它就不是最后一组了,提示自然消失。
-            // 清单以 SDK 的 background_tasks_changed 电平(session.bgTasks)为准,见上面 liveTasks。
-            // 空数组用同一个常量:每轮现造一个 [] 的话,几十张历史卡片的 memo 全被这一个 prop 顶掉。
             const lastIdle = !running && gi === lastAgent;
-            const bgWait = lastIdle ? liveTasks : NO_BG;
             if (lastIdle) {
               let u = gi - 1;
               while (u >= 0 && !("user" in groups[u])) u--;
@@ -1387,12 +1382,12 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
                 <div className="msg-col agent-turn">
                   <div className="msg-name">{nameOf(turnModel)}</div>
                   {/* 历史卡片这一支的每个 prop 都要能过 memo 的浅比较:items 由 turns memo 保住、
-                      bgWait 走 NO_BG 常量、onPerm/onShowTurn 是稳定函数、其余是字符串或数字。
+                      onPerm/onShowTurn 是稳定函数、其余是字符串或数字。
                       liveInput 只有 running 那支用得上(卡片里只喂给 WorkBody),历史卡片不传 —— 传了
                       每次上下文一变就把整排卡片顶掉重渲。 */}
                   {isActive
                     ? <ActiveAgentBubble items={g.agent} running showFull={false} cwd={session.termCwd || session.cwd} liveInput={session.contextTokens} anchorTs={anchor} turnStart={anchor || undefined} retry={session.apiRetry} onShowTurn={onShowTurn} onPermission={onPerm} agentLabel={t("{{name}} 的回复", { name: nameOf(turnModel) })} />
-                    : <AgentTurnCard items={g.agent} running={false} showFull sid={session.id} cwd={session.termCwd || session.cwd} anchorTs={anchor} bgWait={bgWait} waiting={lastIdle && waitingBg} authCredAt={claudeCredAt} keyProvider={keyProviderOf(turnModel)} onOpenKeys={() => onOpenSettings("account")} onResend={lastIdle ? onResendLast : undefined} onShowTurn={onShowTurn} onPermission={onPerm} agentLabel={t("{{name}} 的回复", { name: nameOf(turnModel) })} />}
+                    : <AgentTurnCard items={g.agent} running={false} showFull sid={session.id} cwd={session.termCwd || session.cwd} anchorTs={anchor} waiting={lastIdle && waitingBg} authCredAt={claudeCredAt} keyProvider={keyProviderOf(turnModel)} onOpenKeys={() => onOpenSettings("account")} onResend={lastIdle ? onResendLast : undefined} onShowTurn={onShowTurn} onPermission={onPerm} agentLabel={t("{{name}} 的回复", { name: nameOf(turnModel) })} />}
                   {/* 建议 chips(左)和复制/贴回按钮(右)同占一行 —— 分两行时按钮被 chips 顶得离气泡老远 */}
                   {!isActive && (
                     <div className="turn-foot">
@@ -1476,6 +1471,7 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
         // 恢复选项菜单显示在输入框上方(不再顶掉输入框);点选项或直接发消息都能关掉它,发消息=完整恢复
         return <>
           {session.resumePrompt && <ResumeCard prompt={session.resumePrompt} onChoose={(c) => chooseResume(session.id, c)} />}
+          {liveTasks.length > 0 && <div className="bg-dock"><BgTasksBar tasks={liveTasks} /></div>}
           <Composer session={session} />
         </>;
       })()}
@@ -1707,7 +1703,7 @@ const BAD_IMAGE = /image in the conversation could not be processed/i;
 // memo:一条长会话里这张卡片有几十份,而每次流式 chunk 都会重渲整个 <Chat>。
 // 历史轮的 props 全是稳定值(见调用处注释),浅比较一过就整棵子树跳过 —— 卡片里有 Markdown 整树渲染,
 // 这是聊天页最贵的一块。注意别再往它的 props 里塞每次新建的对象/数组/箭头函数,塞一个就全废。
-const AgentTurnCard = memo(function AgentTurnCard({ items, running, showFull, sid, cwd, liveInput, anchorTs, bgWait, waiting, turnStart, retry, authCredAt, keyProvider, onOpenKeys, onResend, onShowTurn, onPermission, agentLabel }: { items: TimelineItem[]; running: boolean; showFull?: boolean; sid?: string; cwd: string; liveInput?: number; anchorTs: number; bgWait?: BgTask[]; waiting?: boolean; turnStart?: number; retry?: ApiRetry | null; authCredAt?: number; keyProvider?: string; onOpenKeys?: () => void; onResend?: () => void; onShowTurn: (ts: number) => void; onPermission: OnPermission; agentLabel?: string }) {
+const AgentTurnCard = memo(function AgentTurnCard({ items, running, showFull, sid, cwd, liveInput, anchorTs, waiting, turnStart, retry, authCredAt, keyProvider, onOpenKeys, onResend, onShowTurn, onPermission, agentLabel }: { items: TimelineItem[]; running: boolean; showFull?: boolean; sid?: string; cwd: string; liveInput?: number; anchorTs: number; waiting?: boolean; turnStart?: number; retry?: ApiRetry | null; authCredAt?: number; keyProvider?: string; onOpenKeys?: () => void; onResend?: () => void; onShowTurn: (ts: number) => void; onPermission: OnPermission; agentLabel?: string }) {
   const { t } = useTranslation();
   const { authAction } = useApi();
   // 详情按钮。放这儿而不是让调用方传 () => onShowTurn(anchor):那样每轮都是新函数,memo 白做。
@@ -1762,7 +1758,7 @@ const AgentTurnCard = memo(function AgentTurnCard({ items, running, showFull, si
   // waiting:任务清单已空、正等续跑那一小会儿(bgWait 闩锁还没清)也保持等待态,
   // 否则会闪一下完成态再跳回运行中。
   return (
-    <div className={`agent-turn-card bubble ${running ? "running" : ""} ${bgWait?.some((k) => !k.service) || waiting ? "bg-wait" : ""}`}>
+    <div className={`agent-turn-card bubble ${running ? "running" : ""} ${waiting ? "bg-wait" : ""}`}>
       <div className="agent-turn-body">
         {running
           ? <WorkBody items={items} elapsed={elapsed} liveInput={liveInput} />
@@ -1815,7 +1811,6 @@ const AgentTurnCard = memo(function AgentTurnCard({ items, running, showFull, si
           ? t("⏳ 服务端过载(529),正在第 {{n}}/{{max}} 次重试…", { n: retry.attempt, max: retry.max })
           : t("⏳ 请求失败{{code}},正在第 {{n}}/{{max}} 次重试…", { code: retry.status ? `(${retry.status})` : "", n: retry.attempt, max: retry.max })}</div>
       )}
-      {!!bgWait?.length && <BgTasksBar tasks={bgWait} />}
       {!running && sid && !!changes?.files.length && <TurnChanges sid={sid} ch={changes} />}
       {settle && <RoundMeta r={settle} doneTs={!running ? doneTs : undefined} />}
       {(skills.length > 0 || mcps.length > 0) && <SkillMcpTags skills={skills} mcps={mcps} activeSkills={activeSkills} activeMcps={activeMcps} />}
@@ -1938,7 +1933,7 @@ function BgTaskItem({ task }: { task: BgTask }) {
     {task.out && <pre className="bgt-out" ref={preRef}>{lines.slice(-200).join("\n") || t("（还没有输出）")}</pre>}
   </div>;
 }
-// 气泡底部那条"后台任务运行中":点开看每个任务的内容和实时输出
+// 输入框上方那条"后台任务运行中":点开看每个任务的内容和实时输出
 function BgTasksBar({ tasks }: { tasks: BgTask[] }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -2078,8 +2073,6 @@ function MemoryRefs({ memories, kind, cwd }: { memories: MemRef[]; kind: "ref" |
 }
 
 // 建议 chips 往回保留几轮。再多屏上就全是按钮,再少就回到"发一条消息按钮全没了"。
-// "这一轮没挂后台任务"的定值。每次现写 [] 的话每张卡片都拿到新数组,memo 直接失效。
-const NO_BG: BgTask[] = [];
 const SUGGEST_KEEP = 10;
 // 压成一行再截断,给跨轮建议做定位摘要用(原文照旧在会话上下文里,这里只要够认出是哪一轮)
 const clipLine = (s: string, n: number) => {

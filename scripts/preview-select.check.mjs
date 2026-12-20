@@ -20,7 +20,7 @@ assert.ok(prev.length > 0, "找不到 md 预览节点");
 assert.ok(!/contentEditable/.test(prev.slice(0, prev.indexOf("</div>"))),
   "md 预览挂了 contentEditable —— 要的是只读可选,不是可编辑");
 
-assert.ok(/SCROLL_RUNTIME \+ SELECTABLE_STYLE/.test(fe), "html 预览没注入 SELECTABLE_STYLE");
+assert.ok(/scrollRuntime\(htmlScroll\.current\) \+ SELECTABLE_STYLE/.test(fe), "html 预览没注入 SELECTABLE_STYLE");
 assert.ok(/user-select:text!important/.test(fe), "SELECTABLE_STYLE 得带 !important,否则压不过页面自己的 user-select:none");
 
 console.log("preview-select: ok");

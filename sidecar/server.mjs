@@ -2562,6 +2562,8 @@ function spawnAgent(ws, sess, { id, resume }) {
       // 子 agent 每 ~30 秒 fork 一次对话生成一句话进度(复用它的模型和提示缓存),走 task_progress.summary。
       // 子 agent 没有输出文件,后台任务栏原先只能干等;有了这句才看得出它在干什么。见 store.tsx bgSummary
       agentProgressSummaries: true,
+      // 打断只停当前这一轮,不连坐后台子 agent:不声明的话 CLI 会把它们一起杀掉。单个任务的停止按钮在进程面板(stop_task)
+      perTaskStopAffordance: true,
       // 保留 Claude Code 默认系统提示,仅追加「每轮留一句小结」的约定,供 commit 汇总用(不额外多跑一次 LLM)
       systemPrompt: { type: "preset", preset: "claude_code", append: sysAppend },
       ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}), // 打包版必须显式给
@@ -2985,6 +2987,7 @@ async function restartAgentCwd(ws, sess, id, newCwd, keepRunning = false) {
   oldQ?.interrupt?.()?.catch?.(() => {}); // 异步 reject(旧进程先关)不接住会掀翻 sidecar
   oldQueue?.end();
   await Promise.race([oldLoop, new Promise((r) => setTimeout(r, 5000))]); // 等旧进程退出
+  oldQ?.close?.(); // 打断不杀后台子 agent(perTaskStopAffordance),不关掉旧进程它们会在看不见的地方接着改文件
   spawnAgent(ws, sess, { id, resume: undefined });
   if (!keepRunning) endTurn(id, sess);
 }
@@ -3000,6 +3003,7 @@ async function restartAgent(ws, sess, id, keepRunning = false) {
   oldQ?.interrupt?.()?.catch?.(() => {}); // 异步 reject(旧进程先关)不接住会掀翻 sidecar
   oldQueue?.end();
   await Promise.race([oldLoop, new Promise((r) => setTimeout(r, 5000))]);
+  oldQ?.close?.(); // 同 restartAgentCwd
   spawnAgent(ws, sess, { id, resume });
   if (!keepRunning) endTurn(id, sess);
 }
@@ -3692,7 +3696,8 @@ wss.on("connection", (ws) => {
         const sess = sessions.get(m.sessionId);
         // 服务端这轮其实早结束了(点得晚了 / 前端 status 漏更新卡在运行中):
         // 别静默 break —— 那正是「按钮点了没反应」的样子。回一条收尾让前端自愈。
-        if (!sess?.running) { broadcast({ type: "turn_ended", sessionId: m.sessionId }); break; }
+        // 后台任务可能还在跑,带上清单,别让前端把任务条清掉。
+        if (!sess?.running) { broadcast({ type: "turn_ended", sessionId: m.sessionId, bgTasks: (sess?.bgTasks ?? []).map((t) => String(t.task_id)) }); break; }
         // 强制重启:上一次的 interrupt 没能让 CLI 吐出 result(卡死),硬拔重启 query。
         // resume 回原 sdkSessionId,上下文不丢;restartAgent 内部会 endTurn 通知前端。
         // 两条路会走到这:①用户手快又点了一下(userInterrupted 已置);②看门狗超时自动升级。

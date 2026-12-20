@@ -28,15 +28,15 @@ assert.equal(done(true, true), false, "中断且有后台任务:更不算");
 assert.ok(/const done = !msg\.aborted && !hasBg;/.test(STORE),
   "result 分支要先算出 done(= 没中断 且 没挂后台任务),别让 freshDone 和提醒各判各的");
 assert.ok(/freshDone: done,/.test(STORE), "绿✅ 要走 done —— 写成 !msg.aborted 就是回到「有后台任务也点亮」的老样子");
-assert.ok(/if \(done\) \{ notify\(/.test(STORE), "「任务完成」通知 + alertUser 也要走 done,不能只挡住图标");
+assert.ok(/if \(done && !msg\.quiet\) \{ notify\(/.test(STORE), "「任务完成」通知 + alertUser 也要走 done,不能只挡住图标");
 assert.ok(!/freshDone: !msg\.aborted\b/.test(STORE), "别再出现 freshDone: !msg.aborted(旧写法,漏掉后台任务这档)");
-assert.ok(/const hasBg = \(stateRef\?\.current\.sessions\[id\]\?\.bgTasks\?\.length \?\? 0\) > 0;/.test(STORE),
+assert.ok(/const cur = stateRef\?\.current\.sessions\[id\];\s*const hasBg = !!cur && blockingBg\(cur\)\.length > 0;/.test(STORE),
   "hasBg 要读 bgTasks 的实时值(stateRef,不是闭包里的旧 state)");
 
 // ---------- 3. 20 秒兜底:把压住的那次补回来 ----------
 // 兜底触发 = bgWait 挂着 + idle + bgTasks 已空 + 20 秒没动静 = 续跑轮不会来了。
 // 能走到这儿就一定欠着一次(aborted 那条路会当场清 bgWait,进不来),所以补发无需再记标记。
-const fallback = /if \(cur\?\.bgWait && cur\.status === "idle" && \(cur\.bgTasks\?\.length \?\? 0\) === 0\) \{[\s\S]*?\n\s*\}/.exec(STORE);
+const fallback = /if \(cur && cur\.status === "idle" && bgResuming\(cur\)\) \{[\s\S]*?\n\s*\}/.exec(STORE);
 assert.ok(fallback, "没找到 bgWait 的 20 秒兜底");
 assert.ok(/freshDone: true/.test(fallback[0]), "兜底放闸时要补上绿✅ —— 否则这种会话永远不点亮");
 assert.ok(/notify\(/.test(fallback[0]) && /alertUser\(\)/.test(fallback[0]),
@@ -46,7 +46,7 @@ assert.ok(/bgWait: false/.test(fallback[0]), "兜底本来的活(放开待发队
 // ---------- 4. 侧栏状态图标 ----------
 assert.ok(/function StatusIcon\(\{ status, freshDone, bg \}/.test(SIDEBAR), "StatusIcon 要收 bg(这一轮还挂着后台任务)");
 assert.ok(/if \(status === "running" \|\| bg\)/.test(SIDEBAR), "有后台任务就按「还在跑」画转圈,别落到灰圈或绿✅");
-assert.ok(/bg=\{\(live\?\.bgTasks\?\.length \?\? 0\) > 0\}/.test(SIDEBAR),
+assert.ok(/bg=\{!!live && blockingBg\(live\)\.length > 0\}/.test(SIDEBAR),
   "图标要看 bgTasks 不是 bgWait:bgWait 是闩锁,任务清空后还挂一会儿,拿它画会在活干完后继续转;卡住时更是永远转下去");
 
 console.log("✅ bg-done: 判定真值表 / result 压住 ✅+提醒 / 20 秒兜底补发 / 侧栏图标转圈 全部通过");
