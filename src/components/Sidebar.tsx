@@ -1,3 +1,5 @@
+import { Automations } from "./Automations";
+import { toast } from "./Toast";
 import { useEffect, useRef, useState } from "react";
 import { stripQuote } from "../lib/quote";
 import { useTranslation } from "react-i18next";
@@ -35,12 +37,12 @@ function StatusIcon({ status, freshDone, bg }: { status?: Session["status"]; fre
   return <span className="dot status-closed"><Circle size={sz} strokeWidth={sw} /></span>; // closed/未开始/历史 idle
 }
 
-// b: 会话列表,母子两级(3: 继承关系天然可见)—— 顶级=独立会话,子=从某会话继承而来
+// 侧栏只展示主会话，开发目录由聊天区顶部标签管理。
 export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
   { onSearch: () => void; onOpenSettings: (tab?: string) => void; update?: VersionCheck | null; onShowUpdate?: () => void }) {
   const { t } = useTranslation();
   const { state, createSession, reopenSession, archiveSession, purgeSession, renameSession, dispatch, requestAuthStatus,
-    moveSession, createGroup, renameGroup, deleteGroup, stopTask } = useStore();
+    moveSession: move, createGroup, renameGroup, deleteGroup, stopTask } = useStore();
   const [cwd, setCwd] = useState("");
   const [casual, setCasual] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
@@ -153,10 +155,16 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
     return () => window.removeEventListener("focus", requestAuthStatus);
   }, [state.connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEnsureMemory(state.index.filter((e) => !e.casual).map((e) => e.cwd)); // 配了全局记忆根目录就给每个项目补上,并静默补全记忆索引
+  useEnsureMemory(state.index.filter((e) => !e.casual && !e.workspace).map((e) => e.cwd)); // 配了全局记忆根目录就给每个项目补上,并静默补全记忆索引
   // 最近 10 个不重复项目目录(index[0] 最新),新建会话时可一键复用
-  const recentDirs = [...new Set(state.index.map((e) => e.cwd).filter(Boolean))].slice(0, 10);
+  const recentDirs = [...new Set(state.index.filter(e => !e.workspace).map((e) => e.cwd).filter(Boolean))].slice(0, 10);
   const roots = state.index.filter((e) => !e.inheritFrom || !state.index.some((p) => p.id === e.inheritFrom));
+  const moveSession: typeof move = (id, groupId, beforeId) => {
+    if (groupId === ARCHIVE_ID && childrenOf(id).some(c => c.workspace)) {
+      toast(t("请先合入或关闭隔离开发标签"),"error"); return;
+    }
+    move(id, groupId, beforeId);
+  };
   const childrenOf = (id: string) => state.index.filter((e) => e.inheritFrom === id);
   // 分组归属:groupId 指向已删除的分组时,按未分组处理
   const groupIds = new Set(state.groups.map((g) => g.id));
@@ -164,7 +172,9 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
   const rootsInGroup = (gid: string | null) => roots.filter((r) => rootGroup(r) === gid);
   const rootOf = (e: IndexEntry): IndexEntry => { const p = e.inheritFrom && state.index.find((x) => x.id === e.inheritFrom); return p ? rootOf(p) : e; };
   const archived = (e: IndexEntry) => rootGroup(rootOf(e)) === ARCHIVE_ID;
-  const removeOp = (e: IndexEntry) => archived(e)
+  const removeOp = (e: IndexEntry) => childrenOf(e.id).some(c => c.workspace)
+    ? toast(t("请先合入或关闭隔离开发标签"), "error")
+    : archived(e)
     ? setKillPrompt({ e, procs: procCount(e.id) })
     : archiveSession(rootOf(e).id);
   const commitGroupRename = () => {
@@ -227,20 +237,18 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
   };
 
   // 用普通函数内联渲染(不是组件),避免每次 render 生成新组件类型导致整行(含重命名输入框)被卸载重挂
-  const renderRow = ({ e, child, last }: { e: IndexEntry; child?: boolean; last?: boolean }) => {
+  const renderRow = (e: IndexEntry) => {
     const live = state.sessions[e.id];
-    // 只有顶级会话可拖拽/作为落点(子会话跟随母会话,不独立排序)
-    const draggable = !child;
     const gid = rootGroup(e);
     return (
       <div
         key={e.id}
-        className={`session-item ${child ? "child" : "root"} ${state.activeId === e.id ? "active" : ""} ${dropHint === `before:${e.id}` ? "drop-before" : ""} ${dragId === e.id ? "dragging" : ""} ${state.justCreatedId === e.id ? "session-item--enter" : ""}`}
+        className={`session-item root ${(state.activeId === e.id || childrenOf(e.id).some(c => c.id === state.activeId)) ? "active" : ""} ${dropHint === `before:${e.id}` ? "drop-before" : ""} ${dragId === e.id ? "dragging" : ""} ${state.justCreatedId === e.id ? "session-item--enter" : ""}`}
         role="button"
         tabIndex={0}
         // 跟手:只跟竖直(横向锁死,列表是竖向重排,横向跟手会让卡飘出侧栏找不着);pointer-events:none 让 elementFromPoint 穿透到下方行判定落点
         style={dragId === e.id ? { transform: `translateY(${dragXY.dy}px)`, zIndex: 50, pointerEvents: "none", willChange: "transform" } : undefined}
-        {...(draggable ? { "data-drop": "row", "data-id": e.id, "data-gid": gid ?? "" } : {})}
+        data-drop="row" data-id={e.id} data-gid={gid ?? ""}
         // 用 mousedown 而非 click 切换:输入框(contentEditable)聚焦时,WKWebView 里第一次点侧栏
         // 只 blur 编辑器、不把 click 派发到行,导致"点一次没反应"。按下即切,绕开这个坑。
         onMouseDown={(ev) => {
@@ -253,7 +261,7 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
           // (只是重新 activate 一次),右侧待授权卡片/输入框反而收不到 ⏎/esc。Tab 键聚焦不受影响。
           ev.preventDefault();
           live ? dispatch({ type: "activate", id: e.id }) : reopenSession(e.id);
-          if (draggable) beginDrag(e.id, ev); // 整卡片可拖:阈值内不动=点击(已激活),超阈值才真拖
+          beginDrag(e.id, ev); // 整卡片可拖:阈值内不动=点击(已激活),超阈值才真拖
         }}
         onDoubleClick={(ev) => {
           if ((ev.target as HTMLElement).closest(".session-actions, .rename-input, .drag-handle")) return;
@@ -262,12 +270,8 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
         onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); live ? dispatch({ type: "activate", id: e.id }) : reopenSession(e.id); } }}
         onContextMenu={(ev) => { ev.preventDefault(); setMenu({ id: e.id, x: ev.clientX, y: ev.clientY }); }}
       >
-        {child && <span className="tree-line">{last ? "└" : "├"}</span>}
-        {draggable && (
-          // 拖拽手柄:mousedown 起手做指针拖拽(见 beginDrag),阻断冒泡避免触发整行选中/preventDefault
           <span className="drag-handle" onMouseDown={(ev) => beginDrag(e.id, ev)}
             title={t("拖拽排序 / 移入分组")}><GripVertical size={13} /></span>
-        )}
         {/* 用 bgTasks 而不是 bgWait:bgWait 是闩锁,任务清空后还会多挂一会儿(等续跑的 result),
             拿它画图标会在活儿早干完之后还转圈;真卡住时(见 store 的 20 秒兜底)更是永远转下去。 */}
         <StatusIcon status={live?.status} freshDone={live?.freshDone} bg={!!live && blockingBg(live).length > 0} />
@@ -326,25 +330,17 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
       </div>
       {/* 列表本身也带一份:.sidebar 那份只在直接命中它时生效,而列表 flex:1 撑满,
           最后一个会话下面那片空白归 .session-list —— 不挂就点不到窗口拖拽。会话行是子节点,照常点。 */}
+      <Automations />
       <div className="session-list" data-tauri-drag-region>
-        {/* 顶级会话按母子树渲染;拖拽手柄可重排、移入分组 */}
+        {/* 主会话可重排、移入分组 */}
         {(() => {
-          const renderTree = (e: IndexEntry) => {
-            const kids = childrenOf(e.id);
-            return (
-              <div key={e.id} className={kids.length ? "session-group" : ""}>
-                {renderRow({ e })}
-                {kids.map((c, i) => renderRow({ e: c, child: true, last: i === kids.length - 1 }))}
-              </div>
-            );
-          };
           const ungrouped = rootsInGroup(null);
           return (
             <>
               {/* 未分组区:也是"移出分组"的落点 */}
               <div className={`group-body ungrouped ${dropHint === "group:" ? "drop-into" : ""}`}
                 data-drop="group" data-gid="">
-                {ungrouped.map(renderTree)}
+                {ungrouped.map(renderRow)}
               </div>
               {state.groups.map((g) => {
                 const members = rootsInGroup(g.id);
@@ -386,7 +382,7 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
                     {!isCol && (
                       <div className={`group-body ${dropHint === `group:${g.id}` ? "drop-into" : ""}`}
                         data-drop="group" data-gid={g.id}>
-                        {members.length ? members.map(renderTree)
+                        {members.length ? members.map(renderRow)
                           : <div className="group-empty">{t("拖拽会话到这里")}</div>}
                       </div>
                     )}
@@ -411,7 +407,6 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
         return (
           <div className="ctx-menu" role="menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(ev) => ev.stopPropagation()}>
             <div className="ctx-item" {...menuItem(() => startRename(e))}>{t("重命名")}</div>
-            {e.sdkSessionId && <div className="ctx-item" {...menuItem(() => { setMenu(null); createSession(e.cwd, e.sdkSessionId, t("续·{{title}}", { title: e.title }), e.id); })}>{t("开启子会话")}</div>}
             {/* 移动到分组:非拖拽的备选路径,后台会话也能归类 */}
             {!e.inheritFrom && (
               <div className="ctx-item has-sub" onMouseEnter={() => setSubmenuId(e.id)} onMouseLeave={() => setSubmenuId(null)}>

@@ -1,3 +1,4 @@
+import { LivePreview } from "./components/LivePreview";
 import { useEffect, useState } from "react";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -19,11 +20,25 @@ function watchWindow(w: WebviewWindow) {
   w.once("tauri://created", () => { w.setFocus().catch(() => {}); }); // 确保新窗口到前台,别开在主窗口后面
 }
 
+export function openLivePreview(url: string, sid: string) {
+  let host: string;
+  try { host = new URL(url).host; }
+  catch { toast(i18n.t("打开窗口失败"), "error"); return; }
+  const params = new URLSearchParams({url, sid});
+  watchWindow(new WebviewWindow(label("preview"), {
+    url: "index.html#/preview?" + params,
+    title: i18n.t("实时预览") + " · " + host,
+    width: 1100, height: 760, minWidth: 420, minHeight: 320,
+    dragDropEnabled: false, focus: true, acceptFirstMouse: true,
+  }));
+}
+
 // remote:服务器上的文件(经该会话的 SSH 连接读写),path 是服务器上的路径
 export function openEditorWindow(path: string, name: string, remote?: { sid: string; host: string }) {
+  const origin = document.querySelector<HTMLElement>(".timeline[data-sid]")?.dataset.sid || "";
   const r = remote ? `&sid=${encodeURIComponent(remote.sid)}&host=${encodeURIComponent(remote.host)}` : "";
   watchWindow(new WebviewWindow(label("editor"), {
-    url: `index.html#/editor?path=${encodeURIComponent(path)}&name=${encodeURIComponent(name)}${r}`,
+    url: `index.html#/editor?path=${encodeURIComponent(path)}&name=${encodeURIComponent(name)}&origin=${encodeURIComponent(origin)}${r}`,
     title: remote ? `[${i18n.t("服务器")}] ${remote.host}:${path}` : name, width: 1100, height: 760, minWidth: 420, minHeight: 260, focus: true,
   }));
 }
@@ -63,12 +78,12 @@ export async function openImageWindow(src: string, title: string) {
 }
 
 // 独立窗口路由:#/editor?path=…&name=… / #/image?k=…;不匹配就是主窗口,照常渲染 App
-export function popoutRoute(): { kind: "editor" | "image"; params: URLSearchParams } | null {
-  const m = window.location.hash.match(/^#\/(editor|image)\?(.*)$/);
-  return m ? { kind: m[1] as "editor" | "image", params: new URLSearchParams(m[2]) } : null;
+export function popoutRoute(): { kind: "editor" | "image" | "preview"; params: URLSearchParams } | null {
+  const m = window.location.hash.match(/^#\/(editor|image|preview)\?(.*)$/);
+  return m ? { kind: m[1] as "editor" | "image" | "preview", params: new URLSearchParams(m[2]) } : null;
 }
 
-export function Popout({ kind, params }: { kind: "editor" | "image"; params: URLSearchParams }) {
+export function Popout({ kind, params }: { kind: "editor" | "image" | "preview"; params: URLSearchParams }) {
   // 主题跟主窗口走(同源共享 localStorage);独立窗口有原生标题栏,不留 overlay 的顶部内边距
   const theme = localStorage.getItem("ChatCode-theme") === "light" ? "light" : "dark";
   // 关窗前把焦点还给主窗口:否则 macOS 下主窗口失焦,回去点图片标签的第一下只会激活窗口、被吞掉(看着像没反应)。
@@ -97,8 +112,10 @@ export function Popout({ kind, params }: { kind: "editor" | "image"; params: URL
   }, [kind]);
   return (
     <div className="app popout" data-theme={theme}>
-      {kind === "editor"
-        ? <FileEditor windowed path={params.get("path") || ""} name={params.get("name") || ""} onClose={close}
+      {kind === "preview"
+        ? <LivePreview url={params.get("url") || ""} sid={params.get("sid") || ""} />
+        : kind === "editor"
+        ? <FileEditor windowed origin={params.get("origin") || ""} path={params.get("path") || ""} name={params.get("name") || ""} onClose={close}
             remote={params.get("sid") ? { sid: params.get("sid")!, host: params.get("host") || "" } : undefined} />
         : <ImageView srcKey={params.get("k") || ""} />}
     </div>

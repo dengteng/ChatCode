@@ -1,5 +1,6 @@
+import { WorkspaceTabs } from "./WorkspaceTabs";
 import { createContext, Fragment, useContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, isValidElement, type ComponentProps, type ReactNode } from "react";
-import { GitFork, GitBranch, ChevronRight, ChevronDown, Folder, Server, Puzzle, Plug, ArrowDown, Wrench, Check, Copy, X, CircleHelp, Lock, Image as ImageIcon, MessageSquare, Ban, Pin, Pencil, TriangleAlert, Loader2, Brain, RotateCcw, CornerDownRight, Paperclip, MessageCircleQuestion, Reply, Star, ListChecks, Share2 } from "lucide-react";
+import { GitFork, GitBranch, ChevronRight, ChevronDown, Folder, Server, Puzzle, Plug, ArrowDown, Wrench, Check, Copy, X, CircleHelp, Lock, Image as ImageIcon, MessageSquare, Ban, Pin, Pencil, TriangleAlert, Loader2, Brain, RotateCcw, CornerDownRight, Paperclip, Reply, Star, ListChecks, Share2 } from "lucide-react";
 import { splitQuote, stripQuote, type Quote } from "../lib/quote";
 import { progressOf, fmtPct, fmtRate, stripOsc, unmark, type Progress } from "../lib/bgprogress";
 import { addFavorite, removeFavorite, favId, useFavoriteIds, type Favorite } from "../lib/favorites";
@@ -28,7 +29,6 @@ import {
 import { useCustomMemoryDir } from "../memory";
 import { defaultRuleContent, destinationLabel, suggestionLabel } from "../permissions";
 import { Composer, appendSnipsToDraft } from "./Composer";
-import { stashBtwDraft } from "./BtwTab";
 import { CommitDialog } from "./CommitDialog";
 import { TurnChanges } from "./TurnChanges";
 import { ShareDialog, type ShareItem } from "./ShareImage";
@@ -84,7 +84,7 @@ function webHref(raw: string, hasScheme: boolean): string | null {
 }
 
 // 常见文件扩展名:裸文件名(无斜杠)只有扩展名在这个集合或 WEB_TLD 里,才当路径 ——
-// 否则 user.name / a.b 这种"词.词"会被误判成文件,hover 弹出"打开/打开目录"。
+// 否则 user.name / a.b 这种"词.词"会被误判成文件,点击弹出"打开/打开目录"。
 const FILE_EXT = new Set("ts tsx js jsx mjs cjs json json5 md mdx markdown txt text log py pyi rs go rb php java kt kts swift c h cc cpp hpp cxx cs css scss sass less styl html htm xml svg yaml yml toml ini cfg conf env sh bash zsh fish ps1 sql lock csv tsv vue svelte astro lua dart scala ex exs erl clj proto graphql gql prisma tf gradle png jpg jpeg gif webp ico bmp pdf zip tar gz tgz bz2 xz mp3 mp4 mov wav ttf otf woff woff2".split(" "));
 // macOS/unix 文件系统根:裸绝对路径(/开头)首段命中才可能是真实路径。
 // 否则 /api/v1/events、/v1/users 这类服务器 API 路由会被误判成本地目录,弹出"打开/打开目录"。
@@ -124,7 +124,7 @@ async function absPath(raw: string, cwd: string): Promise<string> {
 // ---------- 本机文件 vs 服务器文件 ----------
 // 会话连着服务器时,同一个路径可能指本机也可能指服务器,打开错了代价不同(改服务器更危险)。判定优先级:
 // ① 写成 `用户@主机:路径` 的 → 服务器(主机对不上当前连接就只给复制);② 出现位置定死的(PathMode)→ 照办;
-// ③ 其余(AI 正文等)hover 时两边各探一次存在性:只本机有/只服务器有/都有(上下两组菜单)/都没有(只给复制)。
+// ③ 其余(AI 正文等)点击时两边各探一次存在性:只本机有/只服务器有/都有(上下两组菜单)/都没有(只给复制)。
 // 没连服务器的会话一律本机,不探测。
 export const SshCtx = createContext<{ sid: string; host: string } | null>(null);
 export const PathMode = createContext<"auto" | "local" | "remote">("auto");
@@ -149,21 +149,17 @@ async function probeWhere(raw: string, cwd: string, ssh: { sid: string }): Promi
 }
 const hostOf = (s: string) => s.split("@").pop();
 
-// 路径/URL 令牌:hover 弹操作菜单。在线链接=复制链接+打开;本机文件=复制路径+打开+打开目录;服务器文件=复制路径+在线编辑。
-// 点令牌本身:在线链接/本机文件直接打开(内置编辑器支持的格式在 ChatCode 内打开,其余交系统程序),服务器文件开在线编辑;
-// 两边都有/都没有就不动作,等用户在菜单里选。
 // 菜单用 portal 挂到 body + fixed 定位 —— 否则在 <pre>/overflow 容器里会被裁掉,弹不出来。
 // label/onActivate:别处(每轮改动卡片)借这个悬浮菜单时,自定义显示内容和点击行为
 export function PathToken({ raw, cwd, isUrl, prefix, label, onActivate }: { raw: string; cwd: string; isUrl: boolean; prefix?: string; label?: ReactNode; onActivate?: () => void }) {
   const { t } = useTranslation();
   const ssh = useContext(SshCtx);
   const mode = useContext(PathMode);
-  // menu 存"进入时的光标 x + 菜单顶 y";pos 是量出主按钮宽度后算好的最终 left/top
+  // menu 存"点击时的光标 x + 菜单顶 y";pos 是量出主按钮宽度后算好的最终 left/top
   const [menu, setMenu] = useState<{ cx: number; y: number } | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
-  const [copied, setCopied] = useState("");
   const [probed, setProbed] = useState<Where | null>(null);
-  const closeT = useRef<number>();
+  const token = useRef<HTMLSpanElement>(null);
   const menuRef = useRef<HTMLSpanElement>(null);
   const primaryRef = useRef<HTMLButtonElement>(null); // 最常用的按钮,要落在光标正下方
   const href = webHref(raw, isUrl);   // 非 null = 在线链接
@@ -186,26 +182,30 @@ export function PathToken({ raw, cwd, isUrl, prefix, label, onActivate }: { raw:
     openPath(raw, cwd);
   };
   const openRemote = () => { if (ssh) openEditorWindow(raw, raw.split("/").pop() || raw, ssh); };
-  const open = async () => {
-    if (isWeb) { openUrl(href); return; }
-    const w = await resolve();
-    if (w === "local") openLocal(); else if (w === "remote") openRemote();
-  };
   const reveal = () => revealPath(raw, cwd);
-  const copy = async (text: string, k: string) => { await copyText(text); setCopied(k); window.setTimeout(() => setCopied(""), 1200); };
-  // 锚到"进入时的光标处"而不是 token 左下角:长路径左对齐时,鼠标悬在路径中/右段,菜单却弹在最左边,
-  // 斜着移过去中途会掉出 token 又没进到桥区域 → 一超时就关,很难点中。只在 mouseEnter 取一次坐标(不跟随
-  // mousemove),所以不会漂移。
-  const show = (e: React.MouseEvent) => {
-    window.clearTimeout(closeT.current);
-    if (menu) return; // 已弹出就只取消关闭,不重新定位 —— 鼠标在 token 与气泡间来回移动会反复触发 mouseEnter,
-                      // 每次按新光标重定位就左右漂移。首次弹出后锁死位置,直到真正关闭。
-    const r = e.currentTarget.getBoundingClientRect();
-    setPos(null); // 先隐藏,量完主按钮位置再显示,避免跳一下
-    setMenu({ cx: e.clientX, y: r.bottom });
+  const copy = async (text: string) => { if (await copyText(text)) toast(t("已复制")); else toast(t("❌ 复制失败:剪贴板不可用"),"error"); };
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const outside = (e: Event) => { if (!token.current?.contains(e.target as Node) && !menuRef.current?.contains(e.target as Node)) close(); };
+    const escape = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", escape, true);
+    document.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", escape, true);
+      document.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [menu]);
+  const toggle = (x: number, y: number) => {
+    if (menu) { setMenu(null); return; }
+    setPos(null);
+    setMenu({ cx: x, y });
     if (!isWeb) resolve();
   };
-  const hide = () => { closeT.current = window.setTimeout(() => setMenu(null), 700); }; // 慢点关,给鼠标从 token 移到气泡的时间
   // 菜单渲染后:量出"主按钮"中心相对菜单左缘的偏移,反推菜单 left,让主按钮中心正对光标。
   // 再做左右边界钳制防出屏。useLayoutEffect 在绘制前跑,无闪跳。探测结果回来菜单内容变了,重算一次。
   useLayoutEffect(() => {
@@ -214,12 +214,12 @@ export function PathToken({ raw, cwd, isUrl, prefix, label, onActivate }: { raw:
     const bRect = primaryRef.current.getBoundingClientRect();
     const btnCenter = bRect.left - mRect.left + bRect.width / 2;
     const left = Math.max(8, Math.min(menu.cx - btnCenter, window.innerWidth - mRect.width - 8));
-    setPos({ left, top: menu.y });
+    setPos({ left, top: menu.y + mRect.height > innerHeight - 8 ? Math.max(8, menu.y - mRect.height - 26) : menu.y });
   }, [menu, where]);
-  const press = (f: () => void) => ({ onMouseDown: (e: React.MouseEvent) => { e.preventDefault(); f(); } });
+  const press = (f: () => void) => ({ onClick: (e: React.MouseEvent) => { e.stopPropagation(); setMenu(null); f(); } });
   const remotePath = ssh ? `${ssh.host}:${raw}` : raw;
   const localBtns = <>
-    <button {...press(() => copy(raw, "l"))}>{copied === "l" ? t("已复制") : t("复制路径")}</button>
+    <button {...press(() => copy(raw))}>{t("复制路径")}</button>
     {dual ? <>
       <button {...press(() => openPath(raw, cwd))}>{t("浏览器打开")}</button>
       <button {...press(openLocal)}>{t("ChatCode 打开")}</button>
@@ -227,13 +227,15 @@ export function PathToken({ raw, cwd, isUrl, prefix, label, onActivate }: { raw:
     <button ref={primaryRef} {...press(reveal)}>{t("打开目录")}</button>
   </>;
   const remoteBtns = (primary: boolean) => <>
-    <button {...press(() => copy(remotePath, "r"))}>{copied === "r" ? t("已复制") : t("复制路径")}</button>
+    <button {...press(() => copy(remotePath))}>{t("复制路径")}</button>
     <button ref={primary ? primaryRef : undefined} {...press(openRemote)}>{t("在线编辑")}</button>
   </>;
   let body: ReactNode;
   if (isWeb) body = <>
-    <button {...press(() => copy(raw, "w"))}>{copied === "w" ? t("已复制") : t("复制链接")}</button>
-    <button ref={primaryRef} {...press(open)}>{t("打开")}</button>
+    {/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/?#]|$)/i.test(href) &&
+      <button {...press(() => window.dispatchEvent(new CustomEvent("cc-preview",{detail:href})))}>{t("点选修改")}</button>}
+    <button {...press(() => copy(raw))}>{t("复制链接")}</button>
+    <button ref={primaryRef} {...press(() => openUrl(href))}>{t("打开")}</button>
   </>;
   else if (where === "local") body = localBtns;
   else if (where === "remote") body = remoteBtns(true);
@@ -242,21 +244,30 @@ export function PathToken({ raw, cwd, isUrl, prefix, label, onActivate }: { raw:
     <span className="path-group"><span className="path-group-label">{t("服务器文件操作：")}</span>{remoteBtns(false)}</span>
   </>;
   else body = <>
-    <button ref={primaryRef} {...press(() => copy(raw, "l"))}>{copied === "l" ? t("已复制") : t("复制路径")}</button>
+    <button ref={primaryRef} {...press(() => copy(raw))}>{t("复制路径")}</button>
     {where === null && <span className="path-probing muted">{t("检测中…")}</span>}
   </>;
   return (
-    <span className="path-token" onMouseEnter={show} onMouseLeave={hide}
-      // 拖选文本后 mouseup 也会触发 click —— 有选区时别打开(否则想复制路径却把文件打开了)。
-      // 这处故意留 onClick、不走 btnPress:选区要到 mouseup 才定得下来,mousedown 时判不出用户是在划选还是在点。
-      onClick={(e) => { e.stopPropagation(); if (window.getSelection()?.isCollapsed !== false) (onActivate ?? open)(); }}>
+    <span className="path-token" ref={token} role="button" tabIndex={0} aria-expanded={!!menu}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault(); e.stopPropagation();
+        const rect = e.currentTarget.getBoundingClientRect();
+        toggle(rect.left + rect.width / 2, rect.bottom);
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (window.getSelection()?.isCollapsed === false) return;
+        toggle(e.clientX, e.clientY + 6);
+      }}>
       {fixed === "remote" && <Server size={11} className="path-remote-icon" />}
       <span className="path-token-label">{label ?? (prefix !== undefined ? `${prefix}:${raw}` : raw)}</span>
       {menu && createPortal(
         <span ref={menuRef} className={`path-actions ${where === "both" ? "stacked" : ""}`}
-          style={{ left: pos ? pos.left : menu.cx, top: menu.y, paddingTop: 10, visibility: pos ? "visible" : "hidden" }} // padding 当桥,盖住 token 与气泡间的空隙,鼠标不掉出去
-          onMouseEnter={() => window.clearTimeout(closeT.current)} onMouseLeave={hide}
+          style={{ left: pos ? pos.left : menu.cx, top: pos?.top ?? menu.y, paddingTop: 4, visibility: pos ? "visible" : "hidden" }}
+          onKeyDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}>
+          {onActivate && <button {...press(onActivate)}>{t("查看差异")}</button>}
           {body}
         </span>, document.body)}
     </span>
@@ -298,7 +309,7 @@ function TermOut({ text, cwd, live, plain }: { text: string; cwd: string; live?:
 // `用户@主机:路径`(scp 写法,路径以 ~ 或 / 开头)= 服务器上的文件。要求带 @,免得把 "note:/x"、"C:/x" 之类认进来;
 // git@github.com:owner/repo 的路径不以 ~ 或 / 开头,也不会误中。
 const REMOTE_PATH_RE = /([\w.\-]+@[\w.\-]+):((?:~|\/)[^\s<>"'`()，。]*)/g;
-// 把纯文本里的路径/URL 替换成可 hover 的 PathToken,其余原样输出
+// 把纯文本里的路径/URL 替换成可点击的 PathToken,其余原样输出
 function Linkify({ text, cwd }: { text: string; cwd: string }) {
   if (!text.includes("@")) return <LinkifyPlain text={text} cwd={cwd} />;
   const out: ReactNode[] = [];
@@ -391,7 +402,7 @@ function pasteHtml(node: HTMLElement): string {
 // 气泡右上角那组按钮:贴到输入框 + 复制(顺序即左右)。绝对定位在这层,按钮本身走普通流,
 // 不用给"复制"算固定右偏移("已复制"文案会变宽,写死就会错位)。
 function BubbleActs({ text }: { text: string }) {
-  return <div className="term-acts"><BtwBtn text={text} /><PasteBtn text={text} /><CopyBtn text={text} /></div>;
+  return <div className="term-acts"><PasteBtn text={text} /><CopyBtn text={text} /></div>;
 }
 
 // 通用复制按钮:悬停显形,点后短暂显示"已复制"。stopPropagation 避免把卡片/抽屉一起点开。
@@ -447,18 +458,6 @@ function PasteBtn({ text }: { text: string }) {
   );
 }
 
-// 气泡右上角的"顺便问问":整条内容塞进抽屉 btw tab 的输入框(和划选那条同一通路,见 stashBtwDraft)。
-// 放在最左边:它会开抽屉,是这组里唯一改变屏幕布局的动作,别挨着高频的"复制"免得误触。
-function BtwBtn({ text }: { text: string }) {
-  const { t } = useTranslation();
-  return (
-    <button className="term-copy term-paste" title={t("顺便问问")} onMouseDown={(e) => {
-      e.preventDefault(); e.stopPropagation();
-      stashBtwDraft(text);
-    }}><MessageCircleQuestion size={12} /></button>
-  );
-}
-
 // 命令跑着时的「运行中… 3.2s」。原来只有一句不动的"运行中…":遇上 git push 这种要等好几秒的,
 // 分不出是命令本身慢、还是界面卡住了没收到回包。数字在走 = 命令还在跑;数字从 0 直接跳到 10 = 是界面卡了。
 function TermRunning({ since }: { since?: number }) {
@@ -498,7 +497,7 @@ function repaintSelection(el: HTMLElement | null) {
 // "贴到输入框"发全局事件,由当前会话的 Composer 接住,插成一个引用 chip(见 Composer.insertSnippetChip)。
 function SelectionActions({ containerRef }: { containerRef: React.RefObject<HTMLDivElement> }) {
   const { t } = useTranslation();
-  const [box, setBox] = useState<{ x: number; y: number; text: string } | null>(null);
+  const [box, setBox] = useState<{ x: number; y: number; text: string; ts: number } | null>(null);
   useEffect(() => {
     let anchorCell: HTMLElement | null = null; // 本次划选起手所在的表格单元格(在其外起手则 null)
     const onSelChange = () => { if (anchorCell) clampSelToCell(anchorCell); };
@@ -510,7 +509,9 @@ function SelectionActions({ containerRef }: { containerRef: React.RefObject<HTML
       if (!text.trim() || !sel || !sel.rangeCount || !cont || !cont.contains(sel.anchorNode)) { setBox(null); return; }
       const r = sel.getRangeAt(0).getBoundingClientRect();
       if (!r.width && !r.height) { setBox(null); return; }
-      setBox({ x: r.left + r.width / 2, y: r.top - 8, text });
+      const start = sel.getRangeAt(0).startContainer;
+      const ts = Number((start instanceof Element ? start : start.parentElement)?.closest<HTMLElement>("[data-ts]")?.dataset.ts || 0);
+      setBox({ ts, x: r.left + r.width / 2, y: r.top - 8, text });
     };
     // 新一次划选前先手动清掉旧选区:.app 是 user-select:none、正文是一块块 user-select:text 的"孤岛"
     // (styles.css 末尾),WKWebView 在跨孤岛重新划选时不会重绘旧孤岛,旧的蓝底会一直留在屏幕上。
@@ -554,9 +555,8 @@ function SelectionActions({ containerRef }: { containerRef: React.RefObject<HTML
       <button onMouseDown={(e) => { e.preventDefault(); copySelection(box.text); setBox(null); }}><Copy size={12} /> {t("复制")}</button>
       <button onMouseDown={(e) => { e.preventDefault(); window.dispatchEvent(new CustomEvent("cc-insert-snippet", { detail: { text: box.text } }));
         window.getSelection()?.removeAllRanges(); repaintSelection(containerRef.current); setBox(null); }}>{t("贴到输入框")}</button>
-      {/* 顺便问问:选中的话不进主线输入框,而是塞进抽屉的 btw tab —— 那边走 side_question,任务跑着也能问 */}
-      <button onMouseDown={(e) => { e.preventDefault(); stashBtwDraft(box.text);
-        window.getSelection()?.removeAllRanges(); repaintSelection(containerRef.current); setBox(null); }}>{t("顺便问问")}</button>
+      <button onMouseDown={(e) => { e.preventDefault(); quoteToComposer({ text: box.text, ts: box.ts, from: t("引用") + (box.ts ? " " + fmtClock(box.ts) : "") });
+        window.getSelection()?.removeAllRanges(); repaintSelection(containerRef.current); setBox(null); }}><Reply size={12} /> {t("引用")}</button>
     </div>, document.body);
 }
 
@@ -666,14 +666,14 @@ function LocalImg({ src, alt, cwd }: { src?: string; alt?: string; cwd: string }
   return <img src={url ?? src} alt={alt} />;
 }
 
-// 链接走系统浏览器,别让 webview 自己导航到外链(会把整个 app 界面顶掉)。code/链接里的路径也做 hover 操作。
+// 链接走系统浏览器,别让 webview 自己导航到外链(会把整个 app 界面顶掉)。code/链接里的路径也点击弹出菜单。
 export function makeMdComponents(cwd: string) {
   return {
     table: ({ children }: { children?: ReactNode }) => <TableBlock>{children}</TableBlock>,
     a: ({ href, children }: { href?: string; children?: ReactNode }) => {
       if (!href) return <>{children}</>;
       const { url, rest } = splitAutoLink(href, children);
-      return <><PathToken raw={url} cwd={cwd} isUrl={/^https?:\/\//.test(url)} />{rest}</>;
+      return <><PathToken raw={url} cwd={cwd} isUrl={/^(https?:\/\/|mailto:)/i.test(url)} />{rest}</>;
     },
     code: ({ children }: { children?: ReactNode }) => {
       const text = String(children ?? "");
@@ -1104,7 +1104,7 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
           不用横线分隔,自定义主题下用顶部渐变托底(同输入框底部处理),背景图再花也看得清上方文字。 */}
       <div className="chat-topbar" data-tauri-drag-region>
         <div className="topbar-left" data-tauri-drag-region>
-          {parent && <span className="inherit-tag" data-tauri-drag-region title={t("继承自 {{title}} 的上下文", { title: parent.title })}><GitFork size={13} /> {t("继承自 {{title}}", { title: parent.title })}</span>}
+          {parent && !state.index.find(e => e.id === session.id)?.workspace && <span className="inherit-tag" data-tauri-drag-region title={t("继承自 {{title}} 的上下文", { title: parent.title })}><GitFork size={13} /> {t("旧会话 · 共享目录")}</span>}
           {/* 当前工作目录 + 本地/SSH 切换▾,和标题同一行左侧 */}
           <div className={`dir-switch ${sshOn ? "ssh" : ""}`}>
           {sshOn
@@ -1264,6 +1264,7 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
         </div>
       </div>
 
+      {!session.casual && <WorkspaceTabs session={session} />}
       <div className={`timeline${picked ? " picking" : ""}`} data-sid={session.id} ref={timelineRef} onScroll={onTimelineScroll}
         onMouseDownCapture={pickCapture} onClickCapture={pickCapture}
         // 委托:光标在任一气泡内移动时,写 --mx/--my(spotlight 高光)
@@ -1412,7 +1413,6 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
                           aria-label 得单独给 —— 这仨是纯图标按钮,没有可读名字。 */}
                       {turnText(g.agent) && (
                         <div className="msg-redo-row agent-actions">
-                          <button data-tip={t("顺便问问")} aria-label={t("顺便问问:整条回复带进 btw 输入框")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); stashBtwDraft(turnCopyText(g.agent)); } }}><MessageCircleQuestion size={13} /></button>
                           {(() => { const ts = g.agent[0]?.ts ?? anchor; const on = favIds.has(favId(session.id, ts)); return <button className={on ? "fav-on" : undefined} data-tip={t(on ? "取消收藏" : "收藏")} aria-label={t(on ? "取消收藏" : "收藏这条回复")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); favorite({ msgTs: ts, session: session.title, cwd: session.cwd, sender: nameOf(turnModel), text: turnCopyText(g.agent) }, session.id, on); } }}><Star size={13} /></button>; })()}
                           {/* 引用:ts 用这一行的 data-ts,引用卡片点回来时按它定位 */}
                           <button data-tip={t("引用")} aria-label={t("引用这条回复继续问")} onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); const ts = g.agent[0]?.ts ?? anchor; quoteToComposer({ from: t("{{name}} 的回复 {{clock}}", { name: nameOf(turnModel), clock: fmtClock(ts) }), ts, text: turnCopyText(g.agent) }); } }}><Reply size={13} /></button>
@@ -1732,7 +1732,7 @@ const AgentTurnCard = memo(function AgentTurnCard({ items, running, showFull, si
   const memories = useMemo(() => usedMemories(items, memDir), [items, memDir]); // 本轮触达的记忆(引用 / 更新)
   const memRefs = memories.filter((m) => m.action === "read");
   const memUpdates = memories.filter((m) => m.action !== "read");
-  const md = useMemo(() => makeMdComponents(cwd), [cwd]); // 稳定 components 身份:否则每次轮询重渲染都换新组件函数,react-markdown 整树重挂,hover 菜单被卸载
+  const md = useMemo(() => makeMdComponents(cwd), [cwd]); // 稳定 components 身份:否则每次轮询重渲染都换新组件函数,react-markdown 整树重挂,路径菜单被卸载
   // 一轮里的正文常被工具调用切成好几段(每段一条 agent_text),而且下一段往往直接续着上一段的句子写
   // (…确保 Mermaid → [跑一下] → 图能渲染。)。只渲染最后一条 = 正文缺一大截、还从半截句子开头,所以全都要,按顺序拼。
   //
@@ -2270,7 +2270,7 @@ const SLASH_REF = /^\/([A-Za-z][\w:-]*)(?=[\s,.，。]|$)/;
 
 // 正文里把 #skill 和行首 /command 就地渲染成 tag。names 来自被剥掉的 "Use the X skill."
 // 触发句 —— 只认真正会被调用的那些,普通话题标签(#今天)保持纯文本。
-// tag 之外的普通文本再过一遍 Linkify:自己发的消息里贴的路径/链接,与 agent 回复、终端输出一样能 hover 出操作菜单。
+// tag 之外的普通文本再过一遍 Linkify:自己发的消息里贴的路径/链接,与 agent 回复、终端输出一样点击可弹出操作菜单。
 // 用户气泡里的引用卡片:点一下滚回被引用的那条消息并闪一下。
 // 走搜索跳转同一条路(cc-focus-msg):原消息被窗口化折进「加载更早」、或停在「回到最新」之后,
 // Chat 会撑开/挪动窗口滚过去,本地不够还会向 sidecar 补历史。会话 id 从所在时间线的 data-sid 取 ——

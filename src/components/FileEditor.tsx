@@ -1,3 +1,4 @@
+import { PageNotes, pickerScript } from "./PageNotes";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
@@ -139,7 +140,7 @@ export const clampFrac = (f: number, size: number) => {
 
 // 文件编辑器:左编辑(CodeMirror 6 语法高亮 + 行号)右预览(md)/纯编辑(其他)。⌘S 保存,点"关闭"按钮退出。
 // windowed = 它自己就是一个独立的原生窗口(见 popout.tsx):铺满窗口、不要遮罩、不用自己实现拖动(交给系统标题栏)。
-export function FileEditor({ path, name, onClose, windowed, remote }: { path: string; name: string; onClose: () => void; windowed?: boolean; remote?: { sid: string; host: string } }) {
+export function FileEditor({ path, name, onClose, windowed, remote, origin }: { origin?:string; path: string; name: string; onClose: () => void; windowed?: boolean; remote?: { sid: string; host: string } }) {
   const { t } = useTranslation();
   const [text, setText] = useState<string | null>(null);
   const [saved, setSaved] = useState("");   // 上次保存内容,判断 dirty
@@ -266,7 +267,7 @@ export function FileEditor({ path, name, onClose, windowed, remote }: { path: st
         const hit = got(tag, "src");
         if (!hit) return tag;
         return tag.replace(/(\bsrc\s*=\s*["'])[^"']*(["'])/i, `$1${dataUrl(hit.r, hit.data)}$2`);
-      }) + scrollRuntime(htmlScroll.current) + SELECTABLE_STYLE;
+      }) + scrollRuntime(htmlScroll.current) + SELECTABLE_STYLE + (origin ? pickerScript : "");
   }, [preview, isHtml, previewText, assets]);
 
   // md 预览里的图片:相对路径换成读回来的 base64。html 那边是改字符串(见 htmlDoc),md 走的是
@@ -507,6 +508,7 @@ export function FileEditor({ path, name, onClose, windowed, remote }: { path: st
             <button className="ghost" onMouseDown={(e) => { if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); onClose(); }}>{t("关闭")}</button>
           </div>
         </div>
+        {preview && isHtml && origin && text!==null && <PageNotes source={path} frame={frameRef} sid={origin}/>}
         {err && <div className="feditor-err">{err}</div>}
         {conflict && <div className="feditor-err">{t("你打开之后，服务器上的这个文件被改过了。")}
           <button className="hi" onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); save(true); } }}>{t("覆盖保存")}</button>

@@ -1,5 +1,7 @@
 // Sidecar: 包住 Claude Agent SDK 的 WebSocket 桥。
 // 前端(浏览器/Tauri webview)连 ws://127.0.0.1:8975,每个 session 独立跑一个 SDK query,天然支持并行任务。
+import { scheduler } from "./automations.mjs";
+import { createWorktree, finishWorktree } from "./workspace.mjs";
 import { WebSocketServer } from "ws";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { PROVIDERS, providerOf, modelArg, envForModel, COLLAB, collabOn, collabOpts, extraModels, resolvedProvider, endpointsOf, variantsOf, setProxyPort, isCnMachine, sanitizeCatalogModels, sanitizeClaudeCatalog, applyClaudeCatalog, visibleCatalog, effectiveDefault, defaultArg, claudeBaseId, capModelFamilies, setCodexAvailable, setCodexModels, isCodex } from "./providers.mjs";
@@ -455,6 +457,43 @@ function collectRoundSummaries(id, ownCommit = () => true) {
 }
 // 会话运行状态(内存态,不落盘):列表左侧图标据此显示 转圈/待审批/完成/空闲。
 // running=本轮在跑;waiting=有待批准的授权;done=本次启动后完成过一轮(绿✅);其余空闲(未开/历史)。
+const workspaceLocks = new Set();
+const workDir = path.join(DATA_DIR, "worktrees");
+async function workspaceAction(m) {
+  const entries = loadIndex();
+  const item = entries.find(x => x.id === m.sessionId);
+  const create = m.action === "create";
+  const parent = create ? item : entries.find(x => x.id === item?.inheritFrom);
+  if (!parent || parent.casual || parent.inheritFrom || (!create && !item?.workspace) ||
+      !["merge","close","create"].includes(m.action)) throw Error("无效的项目会话");
+  if (workspaceLocks.has(parent.id)) throw Error("工作目录操作进行中");
+  workspaceLocks.add(parent.id);
+  workspaceLocks.add(item.id);
+  try {
+    if (create) {
+      const child = await createWorktree(parent, workDir, String(m.title || "").trim().slice(0,60) || "Feature");
+      saveIndex([...loadIndex(),child]);
+      broadcastIndex();
+      return {id:child.id};
+    }
+    for (const id of [item.id, parent.id]) {
+      const sess = sessions.get(id);
+      if (sess?.running || sess?.localCommands || sess?.activePermission || sess?.bgTasks?.length || sess?.msgQueue?.length || timedOrphans.has(id))
+        throw Error("请先结束主会话和子会话中的任务及待发消息");
+    }
+    const result = await finishWorktree(parent,item,workDir,m.action === "merge");
+    const sess = sessions.get(item.id);
+    if (sess) { sess.generation++; sess.queue?.end(); sessions.delete(item.id); }
+    saveIndex(loadIndex().filter(x => x.id !== item.id));
+    broadcast({type:"session_deleted", sessionId:item.id, parentId:parent.id});
+    broadcastIndex();
+    return result;
+  } finally {
+    workspaceLocks.delete(item.id);
+    workspaceLocks.delete(parent.id);
+  }
+}
+
 function sessionStatus(id) {
   const s = sessions.get(id);
   if (!s) return "idle";
@@ -2334,7 +2373,7 @@ setInterval(() => {
     s.queue.end();
   }
 }, 60_000).unref();
-const REVIVE_TYPES = new Set(["terminal_command", "btw", "context_usage", "clear_context", "ssh_reconnect", "ssh_configure", "ssh_close"]);
+const REVIVE_TYPES = new Set(["terminal_command", "context_usage", "clear_context", "ssh_reconnect", "ssh_configure", "ssh_close"]);
 function reviveReaped(ws, id) {
   if (!reaped.has(id) || sessions.has(id)) return;
   const entry = loadIndex().find((e) => e.id === id);
@@ -2347,6 +2386,18 @@ function reviveReaped(ws, id) {
 // 会话起来时 startSession 把剩下的接回它自己的 msgQueue。
 const TIMED_FILE = path.join(DATA_DIR, "timed-queue.json");
 const TIMED_STALE = 12 * 3600_000;
+const automations = scheduler(path.join(DATA_DIR,"automations.json"),
+  id => loadIndex().find(e => e.id === id && !e.casual && !e.inheritFrom && e.groupId !== ARCHIVE_ID),
+  entry => {
+    const s = sessions.get(entry.id);
+    return workspaceLocks.has(entry.id) || s?.localCommands || s?.running || s?.activePermission || s?.bgTasks?.length ||
+      s?.ssh?.status === "connected" || (s && (s.pendingCwd || s.agentCwd !== entry.cwd));
+  },
+  (entry,text) => {
+    deliverUserMessage(null,{sessionId:entry.id,content:[{type:"text",text}]});
+    if (!sessions.get(entry.id)?.running) throw Error("会话启动失败");
+  }, tasks => broadcast({type:"automation_tasks",tasks}));
+setInterval(automations.tick,15000);
 const timedOrphans = new Map(); // id -> [{ pid, text, at, m }]
 const timedItems = (q) => q.filter((x) => x.at && Array.isArray(x.m?.content) && x.m.content.every((b) => b.type === "text"))
   .map(({ pid, text, at, m }) => ({ pid, text, at, m }));
@@ -2536,6 +2587,7 @@ function spawnAgent(ws, sess, { id, resume }) {
       // 删了则前端显示「点此重连」,下次重连会走 startSession 重新起。
       sessions.delete(id);
       broadcast({ type: "session_error", sessionId: id, error: err });
+      automations.finish(id,"failed");
       broadcast({ type: "session_closed", sessionId: id });
       return;
     }
@@ -2702,6 +2754,8 @@ function spawnAgent(ws, sess, { id, resume }) {
           if (Date.now() - tc0 > 5000) console.error(`[slow] ${new Date().toISOString()} ${id.slice(0, 8)} 轮末改动快照 ${Date.now() - tc0}ms(这期间 running 不复位,新消息全排队)`);
           if (gen !== sess.generation) break;
           if (changes) msg = { ...msg, changes };
+          automations.finish(id, msg.aborted || sess.userInterrupted ? "interrupted" :
+            msg.is_error || msg.subtype !== "success" ? "failed" : "done");
           sess.running = false;
           sess.lastActive = Date.now();
           sess.freshDone = !msg.aborted; // 完成过一轮(非中断)→ 列表绿✅
@@ -2743,6 +2797,7 @@ function spawnAgent(ws, sess, { id, resume }) {
       broadcast({ type: "session_error", sessionId: id, error: detail ? `${e} — ${detail}` : String(e) });
     }
     if (gen === sess.generation) { // 非重启导致的自然结束才清理
+      automations.finish(id,"failed");
       broadcast({ type: "session_closed", sessionId: id });
       const timed = timedItems(sess.msgQueue); // 进程自己死了:定时待发留着,到点照样把会话拉起来送
       if (timed.length) timedOrphans.set(id, timed);
@@ -2756,6 +2811,7 @@ function spawnAgent(ws, sess, { id, resume }) {
 // running 就一直挂着:前端 status 卡在「运行中」,打断按钮点了没反应,待发队列也永远放不出去。
 // 所以凡是绕过 result 结束一轮的路径(重启 / 打断兜底)都要显式收尾并通知前端。
 function endTurn(id, sess) {
+  automations.finish(id,"interrupted");
   clearTimeout(sess.interruptWatch); // 轮次收尾了,撤掉打断看门狗
   sess.running = false;
   sess.lastActive = Date.now();
@@ -2826,11 +2882,11 @@ function armAutoResume(id, sess, resetsAt) {
 // 而且取消/重排都得跟着清 timer,一个 interval 省掉这一整套。
 setInterval(() => {
   for (const [id, sess] of sessions) {
-    if (sess.running) continue; // 忙着的会话由 turn_ended 那条路 drain
+    if (workspaceLocks.has(id) || sess.running) continue; // 忙着的会话由 turn_ended 那条路 drain
     if (sess.msgQueue.some((x) => x.at && x.at <= Date.now())) drainMsgQueue(id, sess);
   }
   for (const [id, items] of [...timedOrphans]) {
-    if (sessions.has(id)) continue;
+    if (workspaceLocks.has(id) || sessions.has(id)) continue;
     const i = items.findIndex((x) => x.at <= Date.now());
     if (i < 0) continue;
     const [next] = items.splice(i, 1);
@@ -3035,7 +3091,7 @@ async function replaceAsync(str, re, fn) {
   return str.replace(re, () => done[i++]);
 }
 
-async function snapshot(pageUrl) {
+async function snapshot(pageUrl, desktop=false) {
   const res = await fetch(pageUrl, { signal: AbortSignal.timeout(SNAP_TIMEOUT) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   let html = await res.text();
@@ -3122,7 +3178,7 @@ async function snapshot(pageUrl) {
   //    早先靠手机端 injectedJavaScriptBeforeContentLoaded 注入 —— 那是 onPageStarted 里
   //    异步 evaluateJavascript,和页面 inline 脚本抢跑,输了就走原生 fetch 打手机 localhost、
   //    "Failed to fetch",于是时灵时不灵。写进文档 <head> 首位则按文档顺序保证最先执行,零竞态。
-  const shim = `<script>${snapFetchShim(base)}</script>`;
+  const shim = desktop ? `<base href="${base.replace(/"/g,"&quot;")}">` : `<script>${snapFetchShim(base)}</script>`;
   html = /<head[^>]*>/i.test(html)
     ? html.replace(/<head[^>]*>/i, (m) => m + shim)
     : shim + html;
@@ -3311,6 +3367,26 @@ wss.on("connection", (ws) => {
   ws.on("message", (raw) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
+    if (m.type === "automation") {
+      try { send(ws,{reqId:m.reqId,ok:true,tasks:automations.action(m)}); }
+      catch(e) { send(ws,{reqId:m.reqId,ok:false,error:e.message}); }
+      return;
+    }
+    if (m.type === "workspace_action") {
+      workspaceAction(m).then(data => send(ws,{reqId:m.reqId,ok:true,...data}),
+        e => send(ws,{reqId:m.reqId,ok:false,error:e.message}));
+      return;
+    }
+    if ((["purge_session","delete_session","archive_session"].includes(m.type) ||
+        (m.type==="move_session" && m.groupId===ARCHIVE_ID)) &&
+        loadIndex().some(x => x.workspace && (x.id === m.sessionId || x.inheritFrom === m.sessionId))) {
+      send(ws,{type:"session_error",sessionId:m.sessionId,error:"请先关闭隔离开发标签"});
+      return;
+    }
+    if (workspaceLocks.has(m.sessionId) && ["purge_session","delete_session","archive_session","move_session","terminal_command","user_message"].includes(m.type)) {
+      send(ws,{type:"system_note",sessionId:m.sessionId,text:"工作目录操作进行中，请稍后重试"});
+      return;
+    }
     if (REVIVE_TYPES.has(m.type)) reviveReaped(ws, m.sessionId);
 
     switch (m.type) {
@@ -3459,6 +3535,10 @@ wss.on("connection", (ws) => {
         break;
       }
       case "create_session": {
+        if (m.inheritFrom) {
+          send(ws,{type:"session_error",sessionId:m.inheritFrom,error:"请使用顶部标签创建隔离开发目录"});
+          break;
+        }
         const id = crypto.randomUUID();
         const isCasual = !!m.casual;
 
@@ -3495,6 +3575,15 @@ wss.on("connection", (ws) => {
         startSession(ws, { id, cwd, resume: m.resume });
         broadcast({ type: "auto_approve", sessionId: id, on: true });
         send(ws, { type: "session_created", sessionId: id, cwd, title, resume: m.resume ?? null, inheritFrom: m.inheritFrom ?? null, casual: isCasual || undefined });
+        break;
+      }
+      case "design_snapshot": {
+        const url = String(m.url);
+        if (!/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(url)) {
+          send(ws,{reqId:m.reqId,ok:false,error:"仅支持本地开发地址"}); break;
+        }
+        snapshot(url,true).then(r=>send(ws,{reqId:m.reqId,ok:true,...r}),
+          e=>send(ws,{reqId:m.reqId,ok:false,error:e.message}));
         break;
       }
       case "preview_snapshot": {
@@ -3712,22 +3801,6 @@ wss.on("connection", (ws) => {
         // 用户不知道要点第二下,只会觉得"打断按钮没用"。这里到点还没停就自动升级成强制重启,一次点击必然生效。
         clearTimeout(sess.interruptWatch);
         sess.interruptWatch = setTimeout(() => { if (sess.running && sess.userInterrupted) forceRestart(); }, 4000);
-        break;
-      }
-      case "btw": {
-        // 侧问(抽屉「btw 顺便问问」):走 CLI 控制通道的 side_question,**不进 msgQueue** ——
-        // 那条队列会把用户消息按住到本轮跑完,而侧问的意义正是"任务跑着的时候也能问"。
-        // CLI 侧对 side_question 是 maxTurns:1 + canUseTool 全拒 + skipTranscript,只答不做事、不污染主线上下文。
-        // 9 家 provider 都吃得下:它们复用同一个 CLI 进程,只是 ANTHROPIC_BASE_URL 不同,
-        // 落到上游的就是一次普通的 /v1/messages。
-        const sess = sessions.get(m.sessionId);
-        const ask = sess?.q?.askSideQuestion; // SDK 0.3.226 有实现但没写进 .d.ts,取不到就如实回错,别静默
-        const reply = (o) => send(ws, { type: "btw_reply", sessionId: m.sessionId, rid: m.rid, ...o });
-        if (typeof ask !== "function") { reply({ error: tr("当前会话没有可用的 agent 进程,无法顺便问") }); break; }
-        ask.call(sess.q, String(m.text || "")).then(
-          (r) => reply({ text: r?.response ?? "", synthetic: !!r?.synthetic }),
-          (e) => reply({ error: String(e?.message || e) }),
-        );
         break;
       }
       case "set_default_model": {
@@ -3968,12 +4041,14 @@ wss.on("connection", (ws) => {
         // termCwd 为空(如刚断开 SSH 被清空)时回落到会话项目目录,而不是家目录 —— 否则命令跑在 ~/,PWD 回传后 dir-bar 被切到根目录
         const cwd0 = sess?.termCwd || sess?.agentCwd || resolveCwd(m.sessionId);
         const script = `${m.command}\n__ec=$?; printf '\\0%s\\0%s' "$PWD" "$__ec"`;
+        if (sess) sess.localCommands = (sess.localCommands || 0) + 1;
         userCmdsRunning++; // 跑着期间挡掉后台 fetch,别跟用户的 push/pull 抢同一个远端(见 maybeFetch)
         // ponytail: 等的是所有仓库的后台 fetch,不分仓库;最坏多等一次 fetch 超时(12s),真碍事再按仓库分
         // 只有碰远端的(pull 抢 FETCH_HEAD、push 抢 packed-refs)才等;丢弃改动、commit 这类纯本地命令不陪等,
         // 网络慢时后台 fetch 要卡满 12s,「丢弃改动」就跟着转 17 秒(2026-12-19)
         const ready = /\bgit\b[\s\S]*\b(pull|push|fetch)\b/.test(m.command) ? Promise.all(fetching) : Promise.resolve();
         ready.then(() => runShell(script, cwd0, 30000, (err, stdout, stderr) => {
+          if (sess) sess.localCommands--;
           userCmdsRunning--;
           let output = stdout || "", newCwd = cwd0, ec = err?.code ?? 0;
           const parts = output.split("\0");
@@ -3981,6 +4056,11 @@ wss.on("connection", (ws) => {
           if (stderr) output += stderr;
           if (err && err.killed) output += `\n${tr("[命令超时,已终止]")}`;
           if (sess) {
+            const folder = loadIndex().find(x => x.id === m.sessionId)?.workspace?.folder;
+            if (folder && newCwd !== folder && !newCwd.startsWith(folder + path.sep)) {
+              newCwd = cwd0;
+              output += "\n子会话的工作目录保留在隔离目录内";
+            }
             sess.termCwd = newCwd;
             // 打通 agent:标记待同步目录,下次给 agent 发消息前再重建其 query(避免每次 cd 都重启)
             sess.pendingCwd = newCwd !== sess.agentCwd ? newCwd : null;

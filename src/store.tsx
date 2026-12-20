@@ -832,7 +832,6 @@ interface Api {
   suggestCommit: (id: string, force?: boolean, ai?: boolean, hints?: string) => Promise<{ message: string; merge?: boolean }>; // commit 弹窗:总结待提交改动;无新对话复用缓存,force 强制重跑;ai = 让模型读 diff 重写;hints = 给 AI 参考的小结初稿
   extUsage: () => Promise<string[][] | null>; // 近30天每轮用到的 skill / MCP / agent 键(设置页「近30天使用N次」);拿不到回 null
   favExists: (id: string, text: string) => Promise<boolean>; // 收藏的原消息是否还在会话日志里(/clear 会清掉)
-  askBtw: (id: string, text: string) => Promise<string>; // 抽屉侧问:走 CLI 的 side_question,任务跑着也能问,不排队、不进主线上下文
   archiveSession: (id: string) => void; // 放进「归档」组顶部
   purgeSession: (id: string) => void; // 彻底删除:不进「最近历史」,本地文件全删
   renameSession: (id: string, title: string) => void;
@@ -914,9 +913,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   stateRef.current = state;
   // commit 自动总结的待响应 promise(按 sessionId 存,一个会话同时最多一个弹窗)
   const commitWaiters = useRef(new Map<string, { resolve: (r: { message: string; merge?: boolean }) => void; reject: (e: Error) => void }>());
-  // 侧问的待响应 promise。按 rid 存而不是按 sessionId:侧问不占主线,同一会话可以连着问好几条,
-  // 后一条不该把前一条的回答顶掉(commit 总结那种"一个弹窗一条"的按会话存法在这里不成立)。
-  const btwWaiters = useRef(new Map<string, { resolve: (s: string) => void; reject: (e: Error) => void }>());
   const favWaiters = useRef(new Map<string, (ok: boolean) => void>());
   const usageWaiters = useRef(new Map<string, (turns: string[][] | null) => void>());
   const ctxWaiters = useRef(new Map<string, { resolve: (d: ContextUsage) => void; reject: (e: Error) => void }>()); // 上下文构成面板,按会话存
@@ -975,6 +971,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ws.onmessage = (ev) => {
         const m = JSON.parse(ev.data);
         switch (m.type) {
+          case "automation_tasks":
+            window.dispatchEvent(new CustomEvent("cc-automation-tasks", {detail:m.tasks}));
+            break;
           case "fav_changed": // 手机长按收藏/取消。存完照常触发 favorites_sync,sidecar 那份跟着对齐
             applyRemoteFavorite(m.fav, m.id, !!m.on);
             break;
@@ -1065,11 +1064,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           case "ext_usage": usageWaiters.current.get(m.rid)?.(Array.isArray(m.turns) ? m.turns : null); usageWaiters.current.delete(m.rid); break;
           case "fav_exists": favWaiters.current.get(m.rid)?.(m.exists); favWaiters.current.delete(m.rid); break;
-          case "btw_reply": {
-            const w = btwWaiters.current.get(m.rid);
-            if (w) { btwWaiters.current.delete(m.rid); m.error ? w.reject(new Error(m.error)) : w.resolve(m.text || ""); }
-            break;
-          }
           // clipped 要带上:漏了的话「文件较大,只显示改动附近」那行提示永远不显示,用户会以为看到的是全文
           case "git_file_diff": dispatch({ type: "git_file_diff", id: m.sessionId, data: { from: m.from, to: m.to, file: m.file, patch: m.patch, clipped: m.clipped, error: m.error } }); break;
           case "git_commit_detail": dispatch({ type: "git_commit_detail", id: m.sessionId, data: {
@@ -1083,7 +1077,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             if (m.sessionId === HOME_MODELS_ID) dispatch({ type: "home_models", models: m.models });
             else dispatch({ type: "patch", id: m.sessionId, patch: { models: m.models } });
             break;
-          case "session_deleted": dispatch({ type: "remove_session", id: m.sessionId }); break;
+          case "session_deleted":
+            if (m.parentId && stateRef.current.activeId === m.sessionId) api.reopenSession(m.parentId);
+            dispatch({ type: "remove_session", id: m.sessionId }); break;
           // 「最近历史」恢复完成:条目已随前一条 index 回到列表,这里照常走重开(拉历史/接上下文)
           case "session_restored": api.reopenSession(m.sessionId); break;
           // 连上远程后 termCwd 会被远程命令写成 "user@host:/path";一断开就得清掉,
@@ -1573,15 +1569,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // 没连上 / 等不到回包:当作还在,照常跳(最坏落到最近一条),别把人卡在设置页
         if (!send({ type: "fav_exists", sessionId: id, rid, text })) { favWaiters.current.delete(rid); resolve(true); return; }
         setTimeout(() => { if (favWaiters.current.delete(rid)) resolve(true); }, 8000);
-      });
-    },
-    askBtw(id, text) {
-      return new Promise<string>((resolve, reject) => {
-        const rid = crypto.randomUUID();
-        btwWaiters.current.set(rid, { resolve, reject });
-        send({ type: "btw", sessionId: id, rid, text });
-        // 兜底:sidecar 重启/断线时那条回包永远不来,气泡会一直转圈。到点作废,用户可重问。
-        setTimeout(() => { if (btwWaiters.current.delete(rid)) reject(new Error(i18n.t("等待回答超时"))); }, 120000);
       });
     },
     archiveSession(id) {

@@ -29,7 +29,7 @@ export function TurnChanges({ sid, ch }: { sid: string; ch: Changes }) {
       {(all ? ch.files : ch.files.slice(0, SHOW)).map((f) => {
         const i = f.file.lastIndexOf("/");
         return (
-          // 行点击看 diff;悬停文件名弹路径菜单(复制路径/打开/打开目录),和正文里的路径一样
+          // 行点击看 diff;点击文件名弹路径菜单(复制路径/打开/打开目录),和正文里的路径一样
           <div key={f.file} className="tc-file" onClick={() => view(f.file)}>
             {/* 目录可以被截,文件名不截:一眼要认出的是改了哪个文件 */}
             <PathToken raw={`${ch.root}/${f.file}`} cwd={ch.root} isUrl={false} onActivate={() => view(f.file)}

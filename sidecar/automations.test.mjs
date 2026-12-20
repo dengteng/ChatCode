@@ -1,0 +1,40 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {mkdtempSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {scheduler,nextRun} from "./automations.mjs";
+
+test("hourly, daily and weekly local boundaries",()=>{
+  const now=+new Date(2026,11,20,9,30);
+  const run=frequency=>nextRun({frequency,time:"09:30",day:0},now);
+  assert.equal(run("hourly"),+new Date(2026,11,20,10,30));
+  assert.equal(run("daily"),+new Date(2026,11,21,9,30));
+  assert.equal(run("weekly"),+new Date(2026,11,27,9,30));
+});
+test("skip backlog, wait for idle, survive restart, pause and delete",t=>{
+  const dir=mkdtempSync(join(tmpdir(),"cc-tasks-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const draft={name:"abc",sessionId:"one",frequency:"daily",time:"12:00",day:1,prompt:"hi"};
+  let count=0,busy=true;
+  const open=()=>scheduler(join(dir,"jobs.json"),id=>id==="one"&&{id},()=>busy,()=>count++);
+  const s=open();
+  const [job]=s.action({action:"save",draft});
+  const id=job.id;
+  const before=Date.now;
+  t.after(()=>{Date.now=before;});
+  const later=job.next+86400000*4;
+  Date.now=()=>later;
+  s.tick(); assert.equal(count,0);
+  busy=false;
+  s.tick();s.tick();assert.equal(count,1);
+  s.finish("one","done");
+  const a=open();
+  const [paused]=a.action({action:"toggle",id});
+  assert.equal(paused.history[0].status,"done");
+  Date.now=()=>later+86400000*2;
+  a.tick(); assert.equal(count,1);
+  a.action({action:"run",id}); assert.equal(count,2);
+  assert.deepEqual(a.action({action:"delete",id}),[]);
+  assert.deepEqual(open().action({action:"list"}),[]);
+});

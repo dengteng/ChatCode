@@ -513,10 +513,7 @@ code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12.5px; }
 .term-bang { flex-shrink: 0; display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; background: var(--accent); color: #fff; font-weight: 700; font-size: 11px; }
 .term-cmd-text { color: var(--accent); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 /* padding-right 常驻给右上角按钮组留位:悬停才显形的按钮不能占流,否则整列会重排、文字抖动 */
-/* --acts-w 是右上角那组按钮占的宽,正文靠它让位。76 → 102:多了个"顺便问问"图标按钮(≈22px + 4px gap)。
- * 102 → 112:实测三个按钮 24 + 24 + 51(「复制」带字)+ 两个 4px 间隔 ≈ 107,102 不够,长行末尾会伸进按钮底下;
- * 再留 5px 让字和按钮之间有缝。点完变「已复制」会再宽 11px,那一下靠上面的 z-index 盖住,不为它常驻让位。 */
-.line-term-out { position: relative; flex-direction: column; align-items: stretch; --acts-w: 112px; padding-right: var(--acts-w);
+.line-term-out { position: relative; flex-direction: column; align-items: stretch; --acts-w: 86px; padding-right: var(--acts-w);
   background: var(--panel); border: 1px solid var(--border); margin: 5px 0 10px; }
 .line-term-out .term-out { margin-top: 0; }
 .line-term-out:hover .term-copy { opacity: 1; }
@@ -1710,9 +1707,12 @@ code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12.5px; }
    各行对不齐、也对不上表头的「停止全部」。改绝对定位后耗时/端口能贴到同一条右边界;
    hover 时按钮浮在原处,右侧那点文字同步淡出让位。 */
 .proc-stop:not(.stop-all) { position: absolute; right: 0; top: 50%; transform: translateY(-50%); }
-.port-row .proc-stop { right: 6px; } /* port-row 有 -6px 外扩,补回来才与表头右边界齐 */
+.process-row.port-row { align-items:center; gap:5px; }
+.port-row .proc-stop:not(.stop-all) { position:static; transform:none; }
+.port-row .proc-stop:focus-visible { opacity:1; }
+.port-row .port-preview { flex:none; font-size:11px; padding:1px 7px; color:var(--accent); border-radius:999px; background:color-mix(in srgb,var(--accent) 8%,transparent); }
 .process-row > :not(:first-child):not(.proc-stop) { transition: opacity .12s ease; }
-.process-row:hover > :not(:first-child):not(.proc-stop) { opacity: 0; }
+.process-row:not(.port-row):hover > :not(:first-child):not(.proc-stop) { opacity: 0; }
 /* section 头部:标题 + 右侧"停止全部"同一行 */
 .info-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 .info-section-head h4 { margin-bottom: 0; }
@@ -1749,30 +1749,6 @@ code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12.5px; }
 .info-tabhead .info-tabs { width: 100%; gap: 0; }
 .info-tabhead .info-tabs button { flex: 1; padding: 9px 4px; font-size: 12.5px; text-align: center; }
 .info-tabhead .info-tabs button.selected { font-weight: 600; background: color-mix(in srgb, var(--accent) 9%, transparent); }
-/* btw 那条标题比别的都长(3 个西文 + 4 个汉字),等宽分会被截掉尾巴 —— 多给它半格 */
-.info-tabhead .info-tabs button.tab-btw { flex: 1.5; }
-
-/* btw 顺便问问:上问答列表、下输入框,整块自己撑满抽屉剩余高度(不套 .info-scroll,滚的是里面的列表) */
-/* margin-top 抵掉 .info-head 那 10px 下边距 —— 别的 tab 靠它和正文拉开距离,这里要说明条紧贴 tab 的横线 */
-.btw-tab { flex: 1; min-height: 0; margin-top: -10px; display: flex; flex-direction: column; }
-.btw-note { flex-shrink: 0; padding: 7px 13px; font-size: 11px; line-height: 1.5; color: var(--muted); border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--amber, #d58b00) 8%, transparent); }
-.btw-list { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 13px; display: flex; flex-direction: column; gap: 12px; }
-.btw-list::-webkit-scrollbar { width: 8px; }
-.btw-list::-webkit-scrollbar-track { background: transparent; }
-.btw-list::-webkit-scrollbar-thumb { border-radius: 4px; background: color-mix(in srgb, var(--text) 16%, transparent); }
-.btw-turn { display: flex; flex-direction: column; gap: 6px; }
-.btw-q { align-self: flex-end; max-width: 90%; padding: 5px 10px; border-radius: 10px 10px 2px 10px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--text); font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-/* ponytail: 回答按纯文本渲染(pre-wrap),不接 markdown。侧问答案多是一两句话,接 react-markdown
-   要把 Chat 那套 components/高亮/代码块全拖进抽屉。真需要富文本时再换成 <Markdown components={md}>。 */
-.btw-a { max-width: 95%; padding: 5px 10px; border-radius: 10px 10px 10px 2px; background: var(--code-bg); color: var(--text); font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
-.btw-a.err { color: var(--amber); background: color-mix(in srgb, var(--amber, #d58b00) 12%, transparent); }
-.btw-a.wait { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
-.btw-input { flex-shrink: 0; display: flex; align-items: flex-end; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--border); }
-.btw-input textarea { flex: 1; min-width: 0; resize: none; padding: 6px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: 12.5px/1.6 -apple-system, "PingFang SC", sans-serif; outline: none; }
-.btw-input textarea:focus { border-color: var(--accent); }
-.btw-input button { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; min-width: 40px; height: 30px; padding: 0 12px; font-size: 12px; border: 1px solid transparent; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; }
-.btw-input button:disabled { opacity: .45; cursor: default; }
-
 .info-scroll { flex: 1; overflow-y: auto; padding: 9px 13px; }
 /* 系统偏好设置里「显示滚动条」选了"始终"的机器上,这里会常驻一条 15px 宽的灰色原生滚动条
    (选"滚动时显示"的机器看不到,所以只有部分电脑有)。统一成时间线那套 8px 半透明细条。 */
@@ -2819,3 +2795,44 @@ body.dragging-session, body.dragging-session * { cursor: grabbing !important; us
 /* 技能「检查更新」:次要动作,描边不填色,和左边主按钮「安装」拉开层级 */
 .skill-install .mkt-btn.check { background: transparent; border: 1px solid var(--border); color: var(--text); }
 .ext-update-btn { padding: 3px 9px; }
+
+.workspace-tabs, .workspace-list, .workspace-tabs button { display:flex; align-items:center; gap:5px; min-width:0; }
+.workspace-tabs { flex:none; margin:0 16px 6px; border-bottom:1px solid var(--border); font-size:12px; }
+.workspace-list { overflow-x:auto; scrollbar-width:none; }
+.workspace-tabs button { background:transparent; border:0; border-bottom:2px solid transparent; color:var(--muted); padding:5px 8px; font:inherit; cursor:pointer; white-space:nowrap; flex:none; max-width:185px; }
+.workspace-tabs button span,.workspace-tabs .workspace-merge { overflow:hidden; text-overflow:ellipsis; }
+.workspace-tabs button:hover { background:var(--code-bg); color:var(--text); }
+.workspace-tabs [aria-selected=true] { border-color:var(--accent); color:var(--text); }
+.workspace-tabs .workspace-merge { color:var(--accent); margin-left:auto; }
+.task-field { display:block; width:100%; box-sizing:border-box; margin:8px 0; padding:8px; font:inherit; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:7px; }
+.automation-link { display:flex; flex:none; align-items:center; gap:7px; margin:0 10px 5px; padding:6px 9px; border:0; background:transparent; color:var(--muted); font-size:12px; cursor:pointer; border-radius:7px; }
+.automation-link:hover { background:var(--code-bg); color:var(--text); }
+.commit-modal.automation-panel { width:min(510px,90vw); max-height:80vh; display:block; overflow:auto; font-size:13px; }
+.automation-panel header, .automation-controls { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.automation-panel strong { font-size:16px; }
+.automation-panel p { margin:8px 0; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; }
+.automation-panel section { padding:12px 0; border-block-start:1px solid var(--border); }
+.automation-panel summary { cursor:pointer; color:var(--muted); }
+.automation-panel [role=alert] { color:var(--amber); }
+.local-preview { background:var(--panel); color:var(--text); padding:12px; border-radius:14px; width:90vw; height:88vh; display:flex; flex-direction:column; gap:8px; }
+.local-preview iframe { flex:1; width:100%; min-height:0; background:white; border:0; }
+.page-notes { padding:5px 12px; border-bottom:1px solid var(--border); max-height:32vh; flex-shrink:0; overflow:auto; font-size:12px; }
+.notes-row { display:flex; align-items:center; gap:8px; font-size:12px; }
+.notes-row button { flex:none; display:inline-flex; gap:4px; align-items:center; }
+.notes-row button[aria-pressed=true] { color:var(--accent); background:var(--code-bg); }
+.notes-hint { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+[data-sb-narrow] .automation-link span { display:none; }
+[data-sb-narrow] .automation-link { justify-content:center; }
+
+/* 原生网页与工具栏同窗，工具栏高度变化时重新测量下方网页区域。 */
+.live-preview { width:100%; height:100%; display:flex; flex-direction:column; min-width:0; background:var(--panel); color:var(--text); }
+.live-nav, .live-notice { display:flex; align-items:center; gap:4px; padding:7px 12px; flex:none; }
+.live-nav .ghost { display:grid; place-items:center; width:28px; height:28px; padding:0; }
+.live-address { margin-left:5px; flex:1; padding:5px 10px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; border-radius:7px; background:var(--code-bg); font:12px/18px ui-monospace,monospace; user-select:text; -webkit-user-select:text; }
+.live-viewport { flex:1; min-height:0; }
+.live-notice { justify-content:space-between; color:var(--amber); font-size:12px; }
+.live-preview .page-notes { padding-top:0; }
+.live-preview .notes-row { flex-wrap:wrap; }
+.live-preview .notes-row input { flex:1; min-width:120px; }
+.live-preview .notes-row button[aria-pressed=true] { color:var(--accent); }

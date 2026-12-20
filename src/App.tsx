@@ -1,6 +1,8 @@
+import { LocalPreview } from "./components/PageNotes";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { invoke } from "@tauri-apps/api/core";
+import { openLivePreview } from "./popout";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useStore } from "./store";
 import { Sidebar } from "./components/Sidebar";
 import { Chat } from "./components/Chat";
@@ -106,8 +108,19 @@ const SB_NARROW = 150; // 窄于此 → 图标模式
 export default function App() {
   const { t } = useTranslation();
   const { state } = useStore();
+  const [previewUrl, setPreviewUrl] = useState("");
+  useEffect(() => {
+    const show = (e: Event) => {
+      const url = String((e as CustomEvent).detail);
+      if (!state.activeId || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/?#]|$)/i.test(url)) return;
+      if (isTauri()) openLivePreview(url, state.activeId);
+      else setPreviewUrl(url);
+    };
+    window.addEventListener("cc-preview",show);
+    return () => window.removeEventListener("cc-preview",show);
+  },[state.activeId]);
   const [showInfo, setShowInfo] = useState(false);
-  const [infoTab, setInfoTab] = useState<"project" | "branches" | "files" | "memory" | "btw">("branches");
+  const [infoTab, setInfoTab] = useState<"project" | "branches" | "files" | "memory">("branches");
   const [memoryTarget, setMemoryTarget] = useState<string | undefined>(); // 从气泡"记忆引用/更新"跳转时要高亮的记忆文件名
   const [turnAnchor, setTurnAnchor] = useState<number | null>(null); // 非 null = 抽屉开着,值为该轮起始用户消息 ts(0 = 会话开头那轮)
   const [showSearch, setShowSearch] = useState(false);
@@ -146,6 +159,7 @@ export default function App() {
   const lay = customLayout(customArt); // 自定义主题的智能布局(壳 + 各表面透明度)
   // 明暗基座:管原生标题栏 + 浅色附属样式。自定义主题按图分析出的壳定。
   const base = theme === "custom" ? lay.shell : (THEMES.find((t) => t.id === theme)?.base ?? "dark");
+  useEffect(()=>setPreviewUrl(""),[state.activeId]);
   const active = state.activeId ? state.sessions[state.activeId] : null;
   // 原生标题栏只认明暗基座;窗口级 setTheme 在 macOS 不生效,走 Rust app.set_theme
   useEffect(() => { invoke("set_app_theme", { theme: base }).catch(() => {}); }, [base]);
@@ -226,11 +240,8 @@ export default function App() {
       setMemoryTarget(undefined); // 先清再设,连点同一条也能重新触发高亮
       if (file) requestAnimationFrame(() => setMemoryTarget(file));
     };
-    // 划选后点「顺便问问」→ 打开抽屉的 btw tab(选中的文本由 BtwTab 自己取,见 stashBtwDraft)
-    const onOpenBtw = () => { setInfoTab("btw"); setShowInfo(true); };
     window.addEventListener("cc-open-memory", onOpenMem);
-    window.addEventListener("cc-open-btw", onOpenBtw);
-    return () => { window.removeEventListener("cc-open-memory", onOpenMem); window.removeEventListener("cc-open-btw", onOpenBtw); };
+    return () => { window.removeEventListener("cc-open-memory", onOpenMem); };
   }, []);
 
   return (
@@ -258,7 +269,8 @@ export default function App() {
           </div>
         )}
       </div>
-      {showInfo && active && <InfoPanel session={active} initialTab={infoTab} memoryTarget={infoTab === "memory" ? memoryTarget : undefined} onClose={() => setShowInfo(false)} />}
+      {previewUrl && active && <LocalPreview sid={active.id} url={previewUrl} close={()=>setPreviewUrl("")}/>}
+      {showInfo && active && <InfoPanel key={active.id} session={active} initialTab={infoTab} memoryTarget={infoTab === "memory" ? memoryTarget : undefined} onClose={() => setShowInfo(false)} />}
       {turnAnchor !== null && active && <TurnDrawer session={active} anchor={turnAnchor} onClose={() => setTurnAnchor(null)} />}
       {showSearch && <SearchPanel onClose={() => setShowSearch(false)} />}
       {showSettings && <Settings initialTab={settingsTab} theme={theme} onPickTheme={applyTheme}

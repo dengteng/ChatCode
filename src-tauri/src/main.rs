@@ -4,6 +4,8 @@
 // 所以 node 和 claude 都得自己找出绝对路径。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod preview;
+
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -1075,7 +1077,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
-        .invoke_handler(tauri::generate_handler![open_url, open_path, reveal_path, resolve_path_cmd, kill_pid, kill_port, spawn_proc, run_claude, choose_directory, set_app_theme, list_dir, walk_project, read_file, read_file_b64, write_file, read_dir_meta, probe_ports, bounce_dock, check_deps, start_sidecar, probe_registry, install_claude, install_skill_git, remove_path, rename_path, sidecar_token, set_quit_guard, copy_html, copy_png, save_share, check_skill_updates])
+        .invoke_handler(tauri::generate_handler![preview::mount_preview, preview::preview_action, open_url, open_path, reveal_path, resolve_path_cmd, kill_pid, kill_port, spawn_proc, run_claude, choose_directory, set_app_theme, list_dir, walk_project, read_file, read_file_b64, write_file, read_dir_meta, probe_ports, bounce_dock, check_deps, start_sidecar, probe_registry, install_claude, install_skill_git, remove_path, rename_path, sidecar_token, set_quit_guard, copy_html, copy_png, save_share, check_skill_updates])
         .manage(Sidecar(Mutex::new(None)))
         .manage(QuitGuard(Mutex::new(None)))
         // 浮窗(大图 / 代码编辑器)关闭:先 hide,隔一小会儿再销毁。
@@ -1089,6 +1091,9 @@ fn main() {
         // 兜底代码正好躺在死掉的那个进程里。放这儿就与页面死活无关。
         // destroy() 不再发 CloseRequested(见 tauri Window::destroy 文档),所以不会递归回到这里。
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                preview::forget(window.label());
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
                     // 主窗关闭 = 退出 App;有会话在跑先确认

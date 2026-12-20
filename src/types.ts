@@ -326,6 +326,8 @@ export function contextWindowOf(session: Session): number {
 }
 
 export interface IndexEntry {
+  status?: "waiting" | "running" | "done" | "idle";
+  workspace?: { base: string; head: string; start: string; folder: string };
   id: string; title: string; cwd: string; sdkSessionId: string | null;
   createdAt: number; inheritFrom?: string | null; model?: string; effort?: EffortLevel;
   groupId?: string | null; // 所属分组(仅顶级会话携带;子会话跟随母会话)

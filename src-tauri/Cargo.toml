@@ -17,6 +17,7 @@ tauri-plugin-http = "=2.2.0"
 base64 = "0.22"        # html 预览把本地图片内联成 data: URL(read_file_b64)
 
 [target.'cfg(target_os = "macos")'.dependencies]
+wry = { version = "0.55", default-features = false, features = ["os-webview"] }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSUserDefaults", "NSString"] }
 

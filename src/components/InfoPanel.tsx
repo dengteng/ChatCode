@@ -10,7 +10,6 @@ import { usedSkillsMcp } from "../lib/timeline";
 import { CommitDialog } from "./CommitDialog";
 import { BranchesTab } from "./BranchesTab";
 import { MemoryTab } from "./MemoryTab";
-import { BtwTab } from "./BtwTab";
 import { isEditable } from "./FileEditor";
 import { openEditorWindow } from "../popout";
 import { onEdgeGlow } from "../lib/edgeGlow";
@@ -19,7 +18,7 @@ import { toast } from "./Toast";
 import { useTranslation } from "react-i18next";
 import { btnPress } from "../lib/utils";
 
-type Tab = "project" | "branches" | "files" | "memory" | "btw";
+type Tab = "project" | "branches" | "files" | "memory";
 
 // 从会话时间线里挑出两类端口,用于把"脱离工作目录、cwd 过滤抓不到"的进程(如 ssh -L 隧道)找回来:
 //  - startedPorts:本会话亲手起的 —— agent 跑的命令里 `ssh -L <本地口>:host:port` 的本地转发口(最可靠)
@@ -113,6 +112,15 @@ export function InfoPanel({ session, initialTab, memoryTarget, onClose }: { sess
   // 逐行的「停止」同理:失败要出声。这里等的是 Rust 的"确认真停了"才 resolve,所以刷新一次就够。
   const stopOne = (p: Promise<unknown>, name?: string) =>
     p.then(() => { markKilled(name ? [name] : []); refreshRuntime(); }, (e) => { toast(t("没停下:{{why}}", { why: String(e) }), "error"); refreshRuntime(); });
+  const portControls = (port: number | string) => <>
+    <button className="port-preview" {...btnPress(() => window.dispatchEvent(
+      new CustomEvent("cc-preview", {detail:"http://localhost:" + port})
+    ))}>{t("预览")}</button>
+    <button className="proc-stop" title={t("结束占用该端口的进程")}
+      {...btnPress(() => stopOne(invoke("kill_port", { port: String(port) }), String(port)))}>
+      <Square size={11} /> {t("停止")}
+    </button>
+  </>;
   const stopAllProcs = () => {
     const names = procs.map((p) => p.name);
     Promise.allSettled(procs.map(stopProc)).then((rs) => {
@@ -147,10 +155,8 @@ export function InfoPanel({ session, initialTab, memoryTarget, onClose }: { sess
         <button className={tab === "files" ? "selected" : ""} {...btnPress(() => setTab("files"))}>{t("文件")}</button>
         {!session.casual && <button className={tab === "memory" ? "selected" : ""} {...btnPress(() => setTab("memory"))}>{t("记忆")}</button>}
         <button className={tab === "project" ? "selected" : ""} {...btnPress(() => setTab("project"))}>{t("活动")}</button>
-        <button className={`tab-btw${tab === "btw" ? " selected" : ""}`} {...btnPress(() => setTab("btw"))}>{t("btw顺便问问")}</button>
       </div>
     </div>
-    {tab === "btw" && <BtwTab sessionId={session.id} />}
     {tab === "project" && <div className="info-scroll">
       {/* 工作目录一栏去掉:聊天页顶栏常驻显示同一个路径,抽屉里再列一遍是重复。首页面板那份留着 —— 那里没有顶栏。 */}
       <InfoSection title={t("会话进程（{{num}}）", { num: procs.length })}
@@ -160,7 +166,13 @@ export function InfoPanel({ session, initialTab, memoryTarget, onClose }: { sess
       </InfoSection>
       <InfoSection title={t("监听端口")}
         action={allPorts.length > 0 && <button className="proc-stop stop-all" title={t("停止占用列出端口的全部进程")} {...btnPress(() => setConfirmKill("port"))}><Square size={11} /> {t("停止全部")}</button>}>
-        {git?.runtime?.ports.map((port) => <div className="process-row port-row" key={`${port.process}-${port.port}`}><span title={t("用浏览器打开 http://localhost:{{port}}", { port: port.port })} onClick={() => openUrl(`http://localhost:${port.port}`)}>{port.process}</span><code onClick={() => openUrl(`http://localhost:${port.port}`)}>:{port.port}</code><button className="proc-stop" title={t("结束占用该端口的进程")} {...btnPress(() => { stopOne(invoke("kill_port", { port: String(port.port) }), String(port.port)); })}><Square size={11} /> {t("停止")}</button></div>)}
+        {git?.runtime?.ports.map(({process, port}) =>
+          <div className="process-row port-row" key={process+"-"+port}>
+            <span title={t("用浏览器打开 http://localhost:{{port}}", {port})}
+              onClick={() => openUrl("http://localhost:" + port)}>{process}</span>
+            <code onClick={() => openUrl("http://localhost:" + port)}>:{port}</code>
+            {portControls(port)}
+          </div>)}
         {/* cwd 抓不到、但按端口反查到的:标出来源(本会话启动 / 仅正文提及) */}
         {extraPorts.map((p) => {
           const started = startedPorts.has(p.port);
@@ -168,7 +180,7 @@ export function InfoPanel({ session, initialTab, memoryTarget, onClose }: { sess
             <span title={t("用浏览器打开 http://localhost:{{port}}", { port: p.port })} onClick={() => openUrl(`http://localhost:${p.port}`)}>{p.process}</span>
             <code onClick={() => openUrl(`http://localhost:${p.port}`)}>:{p.port}</code>
             <span className={`port-src ${started ? "started" : "mentioned"}`} title={started ? t("本会话运行的命令(如 ssh -L)开启的端口") : t("仅在对话正文/输出里出现过的端口,未必由本会话启动")}>{started ? t("本会话启动") : t("正文提及")}</span>
-            <button className="proc-stop" title={t("结束占用该端口的进程")} {...btnPress(() => { stopOne(invoke("kill_port", { port: String(p.port) }), String(p.port)); })}><Square size={11} /> {t("停止")}</button>
+            {portControls(p.port)}
           </div>;
         })}
         {!git?.runtime?.ports.length && extraPorts.length === 0 && <div className="muted">{t("暂无本会话监听端口")}</div>}
@@ -183,7 +195,7 @@ export function InfoPanel({ session, initialTab, memoryTarget, onClose }: { sess
     {tab === "branches" && <BranchesTab session={session} onCommit={commit} committing={committing} />}
     {tab === "branches" && showCommit && <CommitDialog scope={session.cwd} sessionId={session.id} onSubmit={(message) => { gitAction(`git add -A && git commit -m ${quote(message)}`); setCommitting(true); setShowCommit(false); }} onCancel={() => setShowCommit(false)} />}
     {tab === "files" && <FilesTab root={session.termCwd || session.cwd} />}
-    {tab === "memory" && <MemoryTab cwd={session.cwd} highlight={memoryTarget} />}
+    {tab === "memory" && <MemoryTab cwd={state.index.find(e => e.id === session.inheritFrom)?.cwd ?? session.cwd} highlight={memoryTarget} />}
     </aside>
   </>;
 }

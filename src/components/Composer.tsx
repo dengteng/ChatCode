@@ -896,10 +896,17 @@ export function Composer({ session }: { session: Session }) {
     };
     const onFill = (e: Event) => fillComposer((e as CustomEvent).detail);
     const onQuote = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.text) { setQuote(d); restoreCaret(); } };
+    const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("cc-page-"+session.id);
+    if (channel) channel.onmessage = e => {
+      const {id, text} = e.data || {};
+      if (!edRef.current || typeof text !== "string" || !text.trim()) return;
+      insertSnippetChip(text, true, t("页面批注"));
+      channel.postMessage({ack:id});
+    };
     window.addEventListener("cc-insert-snippet", onSnip);
     window.addEventListener("cc-fill-composer", onFill);
     window.addEventListener("cc-set-quote", onQuote);
-    return () => { window.removeEventListener("cc-insert-snippet", onSnip); window.removeEventListener("cc-fill-composer", onFill); window.removeEventListener("cc-set-quote", onQuote); };
+    return () => { channel?.close(); window.removeEventListener("cc-insert-snippet", onSnip); window.removeEventListener("cc-fill-composer", onFill); window.removeEventListener("cc-set-quote", onQuote); };
   }, [session.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // at:定时发送的时刻(ms)。给了就一律进待发队列,到点再发。
