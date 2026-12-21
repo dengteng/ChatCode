@@ -768,6 +768,7 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
   const [showCommit, setShowCommit] = useState(false); // 顶栏 commit 弹窗
   const [showGitMap, setShowGitMap] = useState(false); // 顶栏 关联 Git 仓库弹窗(本地非 git 目录时)
   const [sshPick, setSshPick] = useState(false); // 目录栏 ▾:本地 / SSH 主机切换菜单
+  const [directoryBar, setDirectoryBar] = useState<HTMLDivElement | null>(null);
   const [bindDir, setBindDir] = useState<string | null>(null); // 闲聊会话选了目录、待确认(有历史会重开上下文)
   const [pushing, setPushing] = useState(false); // 顶栏 push/pull 进行中:禁二次点击 + 菊花
   const [committing, setCommitting] = useState(false); // 顶栏 commit 进行中:同上,和 push 一套观感
@@ -1103,7 +1104,7 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
       {/* 顶栏合成一行:左=当前工作目录+本地/SSH 切换▾(会话名侧栏已有,这里不重复,目录直接和下方头像/输入框左对齐),右=分支信息+项目详情。
           不用横线分隔,自定义主题下用顶部渐变托底(同输入框底部处理),背景图再花也看得清上方文字。 */}
       <div className="chat-topbar" data-tauri-drag-region>
-        <div className="topbar-left" data-tauri-drag-region>
+        <div className="topbar-left" ref={setDirectoryBar} data-tauri-drag-region>
           {parent && !state.index.find(e => e.id === session.id)?.workspace && <span className="inherit-tag" data-tauri-drag-region title={t("继承自 {{title}} 的上下文", { title: parent.title })}><GitFork size={13} /> {t("旧会话 · 共享目录")}</span>}
           {/* 当前工作目录 + 本地/SSH 切换▾,和标题同一行左侧 */}
           <div className={`dir-switch ${sshOn ? "ssh" : ""}`}>
@@ -1264,7 +1265,7 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
         </div>
       </div>
 
-      {!session.casual && <WorkspaceTabs session={session} />}
+      {!session.casual && <WorkspaceTabs session={session} directoryBar={directoryBar} />}
       <div className={`timeline${picked ? " picking" : ""}`} data-sid={session.id} ref={timelineRef} onScroll={onTimelineScroll}
         onMouseDownCapture={pickCapture} onClickCapture={pickCapture}
         // 委托:光标在任一气泡内移动时,写 --mx/--my(spotlight 高光)

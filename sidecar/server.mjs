@@ -3387,7 +3387,8 @@ wss.on("connection", (ws) => {
       send(ws,{type:"system_note",sessionId:m.sessionId,text:"工作目录操作进行中，请稍后重试"});
       return;
     }
-    if (REVIVE_TYPES.has(m.type)) reviveReaped(ws, m.sessionId);
+    // 鼠标路过用量条时不要唤醒已回收的会话。
+    if (REVIVE_TYPES.has(m.type) && !(m.type === "context_usage" && m.preview)) reviveReaped(ws, m.sessionId);
 
     switch (m.type) {
       case "history_older": {
@@ -3443,10 +3444,15 @@ wss.on("connection", (ws) => {
       }
       case "context_usage": { // 底栏「上下文」点开的构成面板。summary 档按上一轮 usage + 本地估算出数,不调模型、不花钱
         const s = sessions.get(m.sessionId);
-        const reply = (x) => send(ws, { type: "context_usage", sessionId: m.sessionId, ...x });
-        if (!s?.q?.getContextUsage) { reply({ error: tr("会话未启动,发一条消息后再看") }); break; }
+        const reply = (x) => send(ws, { type: "context_usage", sessionId: m.sessionId, rid: m.rid, ...x });
+        const unavailable = () => reply({ error: tr("会话未启动,发一条消息后再看") });
+        if (!s?.q?.getContextUsage) { unavailable(); break; }
         s.q.getContextUsage({ detail: "summary" }).then(
-          ({ gridRows, ...data }) => reply({ data }), // gridRows 是 /context 那张方格图,面板不画
+          (usage) => {
+            if (!usage) return unavailable();
+            const { gridRows, ...data } = usage;
+            reply({ data });
+          },
           (e) => reply({ error: String(e?.message || e) }));
         break;
       }

@@ -4,7 +4,7 @@ import type { LimitUsage, Session, Spend, Wallet } from "../types";
 import { contextWindowOf, sessionProvider } from "../types";
 import { useStore, useApi, usageFor } from "../store";
 import { PERMISSION_PRESETS, presetOf, type PermissionMode } from "../permissions";
-import { ContextPanel } from "./ContextPanel";
+import { ContextMeter } from "./ContextPanel";
 
 // c: 用量条
 //  1) 上下文窗口占比 —— 来自 modelUsage / message_start usage
@@ -14,7 +14,6 @@ export function UsageBar({ session, auto, mode, onPreset }:
   const { t } = useTranslation();
   const { state, refreshUsage } = useStore();
   const ctxWindow = contextWindowOf(session);
-  const ctxPct = ctxWindow ? Math.min(100, (session.contextTokens / ctxWindow) * 100) : 0;
   // 用量的第二格按 provider 的**声明**二选一(providers.mjs 的 subscriptionUsage):
   //   订阅制(Claude / Kimi 编程套餐)→ 5h + 周两个额度窗口;
   //   按量计费(DeepSeek 等)→ 本会话累计花费/token(sidecar 的 spend.mjs 记账)。
@@ -27,17 +26,11 @@ export function UsageBar({ session, auto, mode, onPreset }:
   const { fetchedAt, stale } = usage;
   // 刚切过来还没有该 provider 的数据:立刻探一次,别干等下一轮轮询
   useEffect(() => { if (hasLimits && fetchedAt === null) refreshUsage(); }, [prov, hasLimits, fetchedAt]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [ctxAt, setCtxAt] = useState<DOMRect | null>(null); // 上下文构成面板:点「上下文」那格打开,记下那格的位置好贴着弹
-  useEffect(() => setCtxAt(null), [session.id]);
   return (
     <>
       <div className="usage-bar">
-        {/* 格式:上下文(最大窗口) [进度条] 已用百分比(无小数);token 绝对值挪到 hover 里 */}
-        <Meter label={t("上下文({{w}})", { w: fmt(ctxWindow) })} pct={ctxPct}
-          detail={`${Math.round(ctxPct)}%`}
-          title={`${fmt(session.contextTokens)}/${fmt(ctxWindow)} tokens · ${t("点击查看构成")}`} warn={ctxPct > 80}
-          onClick={(e) => setCtxAt(ctxAt ? null : e.currentTarget.getBoundingClientRect())} />
-        {ctxAt && <ContextPanel sid={session.id} anchor={ctxAt} onClose={() => setCtxAt(null)} />}
+        <ContextMeter key={JSON.stringify([session.id, session.info.model])} sid={session.id}
+          tokens={session.contextTokens} windowSize={ctxWindow} status={session.status} />
         {hasLimits ? <>
           {!usage.session.absent && <LimitMeter label={winLabel(usage.session, "5h")} limit={usage.session} fetchedAt={fetchedAt} stale={stale} />}
           {!usage.weekly.absent && <LimitMeter label={winLabel(usage.weekly, "周")} limit={usage.weekly} fetchedAt={fetchedAt} stale={stale} />}
@@ -64,16 +57,6 @@ function PermPicker({ mode, auto, onPreset }: { mode: PermissionMode; auto: bool
       {cur === "custom" && <option value="custom" disabled>{t("自定义")}</option>}
       {PERMISSION_PRESETS.map((p) => <option key={p.key} value={p.key}>{t(p.label)}</option>)}
     </select>
-  );
-}
-
-function Meter({ label, pct, detail, warn, title, onClick }: { label: string; pct: number; detail: string; warn?: boolean; title?: string; onClick?: (e: React.MouseEvent<HTMLDivElement>) => void }) {
-  return (
-    <div className={`meter ${onClick ? "meter-click" : ""}`} title={title ?? detail} onClick={onClick}>
-      <div className="meter-label">{label}</div>
-      <div className="meter-track"><div className={`meter-fill ${warn ? "warn" : ""}`} style={{ width: `${pct}%` }} /></div>
-      <div className="meter-label"><span className="meter-detail">{detail}</span></div>
-    </div>
   );
 }
 

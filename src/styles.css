@@ -2735,26 +2735,26 @@ body.dragging-session, body.dragging-session * { cursor: grabbing !important; us
 .model-fallback-tag { margin-left: 4px; padding: 0 5px; border-radius: 4px; font-size: 10.5px; line-height: 16px; color: #b06d00; background: color-mix(in srgb, #d58b00 14%, transparent); }
 
 /* 底栏「上下文」构成面板(ContextPanel) */
-.meter-click { cursor: pointer; }
-.meter-click:hover .meter-label { color: var(--text); }
-.ctxp-shade { position: fixed; inset: 0; z-index: 300; }
-.ctxp { position: fixed; width: 340px; max-height: 70vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.3); padding: 10px 12px; font-size: 12px; color: var(--text); }
-.ctxp-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.ctxp-head .ghost { margin-left: auto; padding: 2px; }
-.ctxp-empty { padding: 12px 0; }
-.ctxp-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--border); }
-.ctxp-bar span { min-width: 2px; }
-.ctxp-note { margin-top: 4px; font-size: 11px; }
-.ctxp-rows { margin-top: 8px; }
+.meter-click { border: 0; padding: 0; background: transparent; }
+.meter-click .meter-fill { display: block; }
+.meter-click:is(:hover, :focus-visible, [aria-expanded=true]) .meter-label { color: var(--text); }
+.ctxp { position: fixed; z-index: 300; width: min(304px, 100vw - 16px); overflow-y: auto; overscroll-behavior: contain;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 32px rgba(0,0,0,.18);
+  padding: 14px 16px; font-size: 12px; line-height: 1.5; color: var(--text); font-variant-numeric: tabular-nums; }
+.ctxp-detail { width: min(352px, 100vw - 16px); }
+.ctxp-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; }
+.ctxp-head b { margin-right: auto; font-size: 14px; font-weight: 600; }
+.ctxp-head .ghost { padding: 2px; display: flex; }
+.ctxp-empty { padding-top: 12px; overflow-wrap: anywhere; }
+.ctxp-bar { height: 6px; border-radius: 4px; overflow: hidden; background: var(--border); }
+.ctxp-bar span { display: block; height: 100%; background: var(--text); }
+.ctxp-note, .ctxp-hint { margin-top: 10px; font-size: 11px; }
+.ctxp-rows { margin-top: 10px; }
 .ctxp-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
 .ctxp-row > span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ctxp-row i { width: 8px; height: 8px; border-radius: 2px; flex: 0 0 auto; }
-.ctxp-row.free { color: var(--muted); }
-.ctxp-num { font-variant-numeric: tabular-nums; }
-.ctxp-pct { width: 44px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
-.ctxp-sec { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
-.ctxp-sec-h { color: var(--muted); margin-bottom: 4px; }
-.ctxp-sec .ctxp-row > span:first-of-type { font: 11px/1.5 Menlo, monospace; }
+.ctxp-pct { min-width: 48px; text-align: right; color: var(--muted); }
+.ctxp-sec { color: var(--muted); margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.ctxp-sec-h { font-size: 11px; margin-bottom: 4px; }
 .tc-file .path-token, .tc-file .path-token-label { display: flex; min-width: 0; }
 
 /* 分享图:卡片在屏幕外排版、截图,颜色写死浅色,和 app 主题无关 */
@@ -2796,14 +2796,65 @@ body.dragging-session, body.dragging-session * { cursor: grabbing !important; us
 .skill-install .mkt-btn.check { background: transparent; border: 1px solid var(--border); color: var(--text); }
 .ext-update-btn { padding: 3px 9px; }
 
-.workspace-tabs, .workspace-list, .workspace-tabs button { display:flex; align-items:center; gap:5px; min-width:0; }
-.workspace-tabs { flex:none; margin:0 16px 6px; border-bottom:1px solid var(--border); font-size:12px; }
-.workspace-list { overflow-x:auto; scrollbar-width:none; }
-.workspace-tabs button { background:transparent; border:0; border-bottom:2px solid transparent; color:var(--muted); padding:5px 8px; font:inherit; cursor:pointer; white-space:nowrap; flex:none; max-width:185px; }
-.workspace-tabs button span,.workspace-tabs .workspace-merge { overflow:hidden; text-overflow:ellipsis; }
-.workspace-tabs button:hover { background:var(--code-bg); color:var(--text); }
-.workspace-tabs [aria-selected=true] { border-color:var(--accent); color:var(--text); }
-.workspace-tabs .workspace-merge { color:var(--accent); margin-left:auto; }
+/* 只有主会话时，新建入口跟随目录。路径过长时留住图标和点击区域。 */
+.topbar-left:has(.workspace-new), .chat-topbar:has(+ .workspace-tabs) .topbar-left { flex-basis: 150px; min-width: 72px; }
+.topbar-left:has(.workspace-new) { container: directory-bar / inline-size; }
+.workspace-new { display: flex; flex: none; }
+.workspace-new .workspace-add, .workspace-tabs button {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; gap: 6px;
+  height: 26px; padding: 0 9px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--muted); font: inherit; font-size: 12px; line-height: 1.2; font-weight: 500;
+  white-space: nowrap; transition: background .14s ease, color .14s ease, box-shadow .14s ease;
+}
+.workspace-new .workspace-add { background: color-mix(in srgb, var(--text) 5%, transparent); }
+@container directory-bar (width < 300px) {
+  .workspace-new .workspace-add { width: 26px; padding: 0; }
+  .workspace-new .workspace-add span { display: none; }
+}
+
+/* 多会话采用紧凑的分段标签，右侧操作始终可见。 */
+.workspace-tabs, .workspace-list, .workspace-tab-actions { display: flex; align-items: center; min-width: 0; }
+.workspace-tabs {
+  container: workspace-tabs / inline-size; flex: none; margin: 0 16px 7px; gap: 5px;
+  user-select: none; -webkit-user-select: none;
+}
+.workspace-list {
+  gap: 2px; padding: 3px; border-radius: 9px; overflow-x: auto; scrollbar-width: none; scroll-padding-inline: 15px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+.workspace-list::-webkit-scrollbar { display: none; }
+.workspace-list[data-start] { --fade-left: 14px; }
+.workspace-list[data-end] { --fade-right: 14px; }
+.workspace-list[data-start], .workspace-list[data-end] {
+  mask-image: linear-gradient(to right, transparent, black var(--fade-left, 0px), black calc(100% - var(--fade-right, 0px)), transparent);
+}
+.workspace-tabs button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.workspace-list button { max-width: min(184px, 48cqi); padding: 0 11px; }
+.workspace-tabs .workspace-add, .workspace-tabs .workspace-close { width: 26px; padding: 0; }
+.workspace-tabs button:hover:not(:disabled), .workspace-new .workspace-add:hover:not(:disabled) {
+  color: var(--text); background: color-mix(in srgb, var(--text) 9%, transparent);
+}
+.workspace-list button[aria-selected=true], .workspace-list button[aria-selected=true]:hover:not(:disabled) {
+  background: var(--panel); color: var(--text); font-weight: 600;
+  box-shadow: 0 1px 3px rgb(0 0 0 / .10), 0 0 0 1px rgb(0 0 0 / .04);
+}
+.workspace-list [aria-selected=true] svg, .workspace-list .ico-spin { color: var(--accent); }
+.workspace-list button .workspace-waiting { color: var(--amber); }
+.workspace-tabs button:focus-visible, .workspace-new .workspace-add:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.workspace-tab-actions { flex: none; margin-left: auto; gap: 4px; }
+.workspace-tabs .workspace-merge {
+  max-width: min(190px, 28cqi); color: var(--text); background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+.workspace-merge svg { color: var(--accent); }
+.workspace-tabs .workspace-merge:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+@container workspace-tabs (width < 410px) {
+  .workspace-tabs .workspace-merge { width: 26px; padding: 0; }
+  .workspace-tabs .workspace-merge span { display: none; }
+  .workspace-list button { max-width: min(164px, 100cqi - 130px); padding: 0 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-tabs .ico-spin, .workspace-new .ico-spin { animation: none; }
+}
 .task-field { display:block; width:100%; box-sizing:border-box; margin:8px 0; padding:8px; font:inherit; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:7px; }
 .automation-link { display:flex; flex:none; align-items:center; gap:7px; margin:0 10px 5px; padding:6px 9px; border:0; background:transparent; color:var(--muted); font-size:12px; cursor:pointer; border-radius:7px; }
 .automation-link:hover { background:var(--code-bg); color:var(--text); }

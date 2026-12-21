@@ -3,6 +3,7 @@
 //   PV_ONLY=deepseek,glm node sidecar/providers.e2e.mjs  # 只跑这几家
 //   PV_PROMPT="用 Bash 跑 ls" node sidecar/providers.e2e.mjs   # 换成要验的功能(保持一轮能完、输出短)
 //   PV_MODE=commit node sidecar/providers.e2e.mjs          # 验提交说明「AI 生成」走各家模型(一次直问,不起会话)
+//   PV_MODE=context node sidecar/providers.e2e.mjs         # 一轮结束后读取上下文构成
 //   PV_MODE=bg node sidecar/providers.e2e.mjs              # 验后台命令还在跑时能接着回下一条消息(每家两轮)
 // key 从本机 ~/.ChatCode/settings.json 拷进临时数据目录,跑完删掉。
 import { spawn, execFileSync } from "node:child_process";
@@ -70,6 +71,12 @@ function runOne(ws, provider, model) {
       if (m.type === "session_created" && !sid) { sid = m.sessionId; if (BG) ws.send(JSON.stringify({ type: "set_auto_approve", sessionId: sid, on: true })); ws.send(JSON.stringify({ type: "user_message", sessionId: sid, content: [{ type: "text", text: PROMPT }] })); return; }
       if (!sid || m.sessionId !== sid) return;
       if (m.type === "session_error") return done(false, m.error);
+      if (m.type === "context_usage" && m.rid === sid) {
+        if (m.error) return done(false, m.error);
+        const { totalTokens, maxTokens, rawMaxTokens, categories } = m.data;
+        const ok = totalTokens > 0 && maxTokens > 0 && categories.some(c => c.tokens > 0 && !c.isDeferred && (!c.kind || c.kind === "used"));
+        return done(ok, `context=${totalTokens}/${rawMaxTokens || maxTokens} max=${maxTokens} ${categories.map(c => (c.id || c.name) + "=" + c.tokens).join(" ")}`);
+      }
       if (m.type !== "sdk") return;
       const s = m.message;
       // CLI 遇 429/5xx 会退避重试十来次,干等没意义:第一次重试就判失败,把原因带出来(欠费也是 429)
@@ -82,6 +89,10 @@ function runOne(ws, provider, model) {
         for (const k of bg) ws.send(JSON.stringify({ type: "stop_task", sessionId: sid, taskId: k.task_id }));
       }
       if (s.type === "result") {
+        if (process.env.PV_MODE === "context" && s.subtype === "success" && !s.is_error && text.trim()) {
+          ws.send(JSON.stringify({ type: "context_usage", sessionId: sid, rid: sid, preview: true }));
+          return;
+        }
         const u = s.usage || {};
         const tok = `in=${(u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0)} out=${u.output_tokens || 0}`;
         done(s.subtype === "success" && !s.is_error && !!text.trim(), `${s.subtype}${s.is_error ? " is_error" : ""} ${tok}`);

@@ -33,7 +33,8 @@ export interface TurnChanges { root: string; from: string; to: string; files: { 
 
 // 底栏「上下文」构成面板(SDK getContextUsage 的 summary 档,去掉了方格图)
 export interface ContextUsage {
-  categories: { name: string; tokens: number; isDeferred?: boolean }[];
+  categories: { id?: string; name: string; kind?: "used" | "buffer" | "free" | "deferred"; tokens: number; isDeferred?: boolean }[];
+  rawMaxTokens?: number;
   totalTokens: number; maxTokens: number; percentage: number;
   autoCompactThreshold?: number; isAutoCompactEnabled: boolean;
   memoryFiles: { path: string; type: string; tokens: number }[];

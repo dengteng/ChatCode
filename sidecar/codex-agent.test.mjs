@@ -102,6 +102,11 @@ if (process.argv[2] === "--fake") {
   assert.equal(res.subtype, "success");
   assert.deepEqual(res.usage, { input_tokens: 60, cache_read_input_tokens: 40, cache_creation_input_tokens: 0, output_tokens: 7 });
   assert.equal(res.modelUsage["gpt-x"].contextWindow, 272000);
+  const ctx = await q.getContextUsage();
+  assert.equal(ctx.totalTokens, 100);
+  assert.deepEqual(ctx.categories.map(c => [c.id, c.tokens]), [["cached_input", 40], ["uncached_input", 60], ["free_space", 271900]]);
+  await q.setModel("gpt-y");
+  assert.equal(await q.getContextUsage(), null);
   await new Promise((r) => setTimeout(r, 100)); // 收尾后那次 rateLimits/read 是异步的
   assert.ok(limits.length >= 3, `启动读一次 + 滚动推送 + 收尾读一次,实际 ${limits.length}`);
   assert.equal(limits.find((l) => l.primary?.usedPercent === 50)?.secondary?.usedPercent, 7, "滚动更新合并进上一份快照");

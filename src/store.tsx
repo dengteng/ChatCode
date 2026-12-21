@@ -827,7 +827,7 @@ interface Api {
   requestGitDiff: (id: string, from: string, to: string) => void;
   requestGitCommitDetail: (id: string, hash: string) => void;
   requestGitFileDiff: (id: string, from: string, to: string, file: string, tree?: boolean) => void; // tree:from/to 是每轮改动卡片的快照 tree,不是提交
-  contextUsage: (id: string) => Promise<ContextUsage>; // 底栏「上下文」构成面板
+  contextUsage: (id: string, preview: boolean) => Promise<ContextUsage>;
   compareBranches: (id: string, base: string, head: string) => void;
   suggestCommit: (id: string, force?: boolean, ai?: boolean, hints?: string) => Promise<{ message: string; merge?: boolean }>; // commit 弹窗:总结待提交改动;无新对话复用缓存,force 强制重跑;ai = 让模型读 diff 重写;hints = 给 AI 参考的小结初稿
   extUsage: () => Promise<string[][] | null>; // 近30天每轮用到的 skill / MCP / agent 键(设置页「近30天使用N次」);拿不到回 null
@@ -915,7 +915,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const commitWaiters = useRef(new Map<string, { resolve: (r: { message: string; merge?: boolean }) => void; reject: (e: Error) => void }>());
   const favWaiters = useRef(new Map<string, (ok: boolean) => void>());
   const usageWaiters = useRef(new Map<string, (turns: string[][] | null) => void>());
-  const ctxWaiters = useRef(new Map<string, { resolve: (d: ContextUsage) => void; reject: (e: Error) => void }>()); // 上下文构成面板,按会话存
+  const ctxWaiters = useRef(new Map<string, { resolve: (d: ContextUsage) => void; reject: (e: Error) => void }>()); // 按请求匹配，避免刷新后拿到旧快照
   // 启动预取只做一次:连上后首个 index 到达时,异步暖各会话 git 分支状态 + 5h/周用量。断线重连会重置。
   const prefetched = useRef(false);
   // 重连后待对表:下一份 index 用来把本地"运行中"和 sidecar 的真状态校齐(见 index 分支)。
@@ -1058,8 +1058,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             break;
           }
           case "context_usage": {
-            const w = ctxWaiters.current.get(m.sessionId);
-            if (w) { ctxWaiters.current.delete(m.sessionId); m.error ? w.reject(new Error(m.error)) : w.resolve(m.data); }
+            const w = ctxWaiters.current.get(m.rid);
+            if (w) { ctxWaiters.current.delete(m.rid); m.error ? w.reject(new Error(m.error)) : w.resolve(m.data); }
             break;
           }
           case "ext_usage": usageWaiters.current.get(m.rid)?.(Array.isArray(m.turns) ? m.turns : null); usageWaiters.current.delete(m.rid); break;
@@ -1538,12 +1538,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     requestGitDiff(id, from, to) { send({ type: "git_diff", sessionId: id, from, to }); },
     requestGitCommitDetail(id, hash) { send({ type: "git_commit_detail", sessionId: id, hash }); },
     requestGitFileDiff(id, from, to, file, tree) { send({ type: "git_file_diff", sessionId: id, from, to, file, tree: !!tree }); },
-    contextUsage(id) {
+    contextUsage(id, preview) {
       return new Promise<ContextUsage>((resolve, reject) => {
-        ctxWaiters.current.get(id)?.reject(new Error(i18n.t("已被新的请求取代")));
-        ctxWaiters.current.set(id, { resolve, reject });
-        send({ type: "context_usage", sessionId: id });
-        setTimeout(() => { const w = ctxWaiters.current.get(id); if (w?.resolve === resolve) { ctxWaiters.current.delete(id); reject(new Error(i18n.t("等待回答超时"))); } }, 20000);
+        const rid = crypto.randomUUID();
+        ctxWaiters.current.set(rid, { resolve, reject });
+        send({ type: "context_usage", sessionId: id, rid, preview });
+        setTimeout(() => { if (ctxWaiters.current.delete(rid)) reject(new Error(i18n.t("等待回答超时"))); }, 20000);
       });
     },
     compareBranches(id, base, head) { send({ type: "git_compare", sessionId: id, base, head }); },

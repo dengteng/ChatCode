@@ -225,6 +225,7 @@ export function codexQuery({ prompt, options = {} }) {
   let effort = options.effort || null;
   let mode = options.permissionMode || "default";
   let totals = tokenOf(null), turnStartTotals = tokenOf(null), contextWindow = null;
+  let lastInput = null;
   const items = new Map();   // itemId → 最新条目(审批请求只给 itemId,要回查改的是哪些文件)
   const shown = new Set();   // 已经吐过 tool_use 的条目
   const openText = new Set(); // 正在流式输出的 agentMessage
@@ -293,6 +294,7 @@ export function codexQuery({ prompt, options = {} }) {
       case "thread/tokenUsage/updated": {
         totals = tokenOf(p.tokenUsage?.total);
         contextWindow = p.tokenUsage?.modelContextWindow ?? contextWindow;
+        if (p.tokenUsage?.last) lastInput = tokenOf(p.tokenUsage.last);
         // message_start 带「本次请求」的输入量,前端据此画上下文进度条,并撤掉「第 N 次重试」
         streamEv({ type: "message_start", message: { model: model || "", usage: anthropicUsage(tokenOf(p.tokenUsage?.last)) } });
         break;
@@ -474,7 +476,25 @@ export function codexQuery({ prompt, options = {} }) {
       }
     },
     interrupt: async () => { if (threadId && turnId) await request("turn/interrupt", { threadId, turnId }); },
-    setModel: async (m) => { model = m || null; },
+    setModel: async (m) => {
+      if (model !== (m || null)) { lastInput = null; contextWindow = null; }
+      model = m || null;
+    },
+    // app-server 只提供最近一次请求的缓存拆分。total 是跨请求累计值，不能用来计算窗口。
+    getContextUsage: async () => {
+      if (!lastInput || !(contextWindow > 0)) return null;
+      const totalTokens = lastInput.inputTokens;
+      const cached = Math.min(totalTokens, Math.max(0, lastInput.cachedInputTokens ?? 0));
+      return {
+        totalTokens, maxTokens: contextWindow, percentage: Math.round(totalTokens / contextWindow * 100),
+        categories: [
+          { id: "cached_input", name: "Cached input", kind: "used", tokens: cached },
+          { id: "uncached_input", name: "Uncached input", kind: "used", tokens: totalTokens - cached },
+          { id: "free_space", name: "Free space", kind: "free", tokens: Math.max(0, contextWindow - totalTokens) },
+        ],
+        memoryFiles: [], mcpTools: [], isAutoCompactEnabled: false,
+      };
+    },
     setPermissionMode: async (m) => { mode = m || "default"; },
     applyFlagSettings: async (s) => { if (s && "effortLevel" in s) effort = s.effortLevel || null; },
     getSettings: async () => ({ applied: { effort } }),
