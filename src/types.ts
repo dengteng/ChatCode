@@ -334,6 +334,7 @@ export interface IndexEntry {
   groupId?: string | null; // 所属分组(仅顶级会话携带;子会话跟随母会话)
   casual?: boolean;
   lastUser?: string;        // 最新一条用户消息文本(列表副标题;重启后内存无 timeline 时用它)
+  lastAt?: number;          // 最后一次对话(发出或回复收尾)的毫秒时间戳,列表右上角显示
 }
 
 // 会话分组(左侧列表的文件夹)。顺序 = 数组顺序,持久化在 sidecar 的 groups.json

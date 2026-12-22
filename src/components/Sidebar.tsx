@@ -8,13 +8,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { LoaderCircle, CircleCheck, CircleAlert, Circle, Plus, Search, Settings as SettingsIcon, Archive, GripVertical, FolderPlus, ChevronRight, ChevronDown, Trash2, Clock } from "lucide-react";
 import { useStore, blockingBg } from "../store";
 import { useEnsureMemory } from "../memory";
-import { clockOf } from "./Composer";
+import { clockOf, useDraftPreviews } from "./Composer";
 import type { VersionCheck } from "../version";
 import { onEdgeGlow } from "../lib/edgeGlow";
 import { btnPress } from "../lib/utils";
 import { replayBrandIntro } from "./BrandIntro";
 import type { IndexEntry, Session } from "../types";
 import { ARCHIVE_ID } from "../types";
+
+// 列表时间:今天的给「时:分」,更早的给「月-日」
+function fmtListTime(ms: number) {
+  const d = new Date(ms), now = new Date();
+  const p2 = (n: number) => String(n).padStart(2, "0");
+  return d.toDateString() === now.toDateString() ? `${p2(d.getHours())}:${p2(d.getMinutes())}` : `${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+}
 
 // 最早一条定时待发的时刻,没有就 undefined
 const timedAt = (s?: Session) => s?.pending?.reduce<number | undefined>((m, p) => (p.at && (!m || p.at < m) ? p.at : m), undefined);
@@ -184,6 +191,8 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
   };
   // 插件 · MCP · Skills 的清单改在设置弹窗的"扩展"页展示(见 Settings 的 ExtensionsTab),侧栏这里只做入口
 
+  const drafts = useDraftPreviews();
+
   // b: 会话副标题显示最后一条消息(微信式),含助手回复/工具,非仅我发的
   // 副标题:始终显示最新一条**用户**消息(不显示 agent/工具/系统,也不回退成目录)。
   // 内存有 timeline 时取 timeline;重启后内存空,用 index 落盘的 lastUser。
@@ -293,10 +302,14 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
             ) : <span className="session-title-text" title={t("双击重命名")}>{e.title}</span>}
             {/* 有定时待发(定时回查 / 额度续跑)就挂个钟点:人走开了,回来扫一眼就知道哪个会话几点会自己动 */}
             {timedAt(live) && <span className="session-timer" title={t("定时消息 {{clock}} 自动发出", { clock: clockOf(timedAt(live)!) })}><Clock size={11} />{clockOf(timedAt(live)!)}</span>}
+            {e.lastAt ? <span className="session-when">{fmtListTime(e.lastAt)}</span> : null}
           </div>
           {/* 不挂 title:整段 agent 回复当原生 tooltip 弹出来会盖住半个屏幕,列表里那行截断预览已经够了。
               闲聊的目录是后台临时目录,对用户没意义,没消息时宁可空着 */}
-          <div className="session-cwd">{lastPreview(e) || (e.casual ? "" : e.cwd.replace(/^\/Users\/[^/]+/, "~"))}</div>
+          {/* 未发出的草稿(微信式):只标非当前会话,当前会话的草稿就在眼前的输入框里 */}
+          <div className="session-cwd">{e.id !== state.activeId && drafts.has(e.id)
+            ? <><span className="session-draft">{t("[草稿]")}</span> {drafts.get(e.id) || t("[图片]")}</>
+            : lastPreview(e) || (e.casual ? "" : e.cwd.replace(/^\/Users\/[^/]+/, "~"))}</div>
         </div>
         <div className="session-actions">
           {archived(e)

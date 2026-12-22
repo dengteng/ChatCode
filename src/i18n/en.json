@@ -1031,5 +1031,7 @@
   "保留进程，仅删除": "Keep processes, delete only",
   "确认删除": "Delete",
   "该会话仍有 {{count}} 个活跃进程/端口。删除后要一并结束它们吗？": "This session still has {{count}} active processes/ports. Terminate them along with it?",
-  "会话和它的本地记录会彻底删除，无法恢复，也搜不到。项目目录不受影响。": "The session and its local records will be deleted for good — no restore, no search. The project folder is untouched."
+  "会话和它的本地记录会彻底删除，无法恢复，也搜不到。项目目录不受影响。": "The session and its local records will be deleted for good — no restore, no search. The project folder is untouched.",
+  "[草稿]": "[Draft]",
+  "[图片]": "[Image]"
 }

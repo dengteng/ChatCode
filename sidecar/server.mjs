@@ -231,6 +231,8 @@ function loadIndex() {
     if (e.title === "新会话" && e.cwd) e.title = e.cwd.split("/").filter(Boolean).pop() || e.title;
     // 老会话没落盘 lastUser:从日志回填一次(写回 index,下次不再扫日志)
     if (e.lastUser === undefined) { e.lastUser = lastUserFromLog(e.id); dirty = true; }
+    // 列表右上角的「最后对话时间」:老会话没落盘,从日志最后一条带时间戳的消息回填一次,没日志退回创建时间
+    if (e.lastAt === undefined) { e.lastAt = lastAtFromLog(e.id) || e.createdAt || 0; dirty = true; }
     // 数据目录改名(~/.chat-code → ~/.ChatCode)只搬了文件,index 里的 cwd 还指着老路径。
     // 闲聊会话的工作目录就在数据目录里面,不改写就整条失效:spawn 报 ENOENT,而 SDK 会把它
     // 归咎于 claude 可执行文件("native binary … exists but failed to launch"),
@@ -571,6 +573,11 @@ function readLog(id) {
     for (let i = log.length - 1; i >= 0; i--) { const m = log[i]; if (m?.timestamp) t = m.timestamp; else if (t && m) m.timestamp = t; }
     return log;
   } catch { return []; }
+}
+function lastAtFromLog(id) {
+  const log = readLog(id);
+  for (let i = log.length - 1; i >= 0; i--) { const t = Date.parse(log[i]?.timestamp ?? ""); if (t) return t; }
+  return 0;
 }
 // 从落盘日志取最新一条用户消息文本(给列表副标题;老会话没存 lastUser 时回填用)
 function lastUserFromLog(id) {
@@ -2521,6 +2528,7 @@ function bumpSpend(id, msg) {
   const table = priceTable(settings);
   const model = modelArg(e.model || "");
   e.spend = accumulate(e.spend ?? emptySpend(), msg, table, model);
+  if (!msg.quiet) e.lastAt = Date.now(); // 回复收尾也刷新列表时间;自动压缩(quiet)不算对话
   saveIndex(idx);
   broadcast({ type: "spend", sessionId: id, spend: e.spend });
   // 同一条 result 再单独算一遍「本轮」花费,记进 provider × 自然日的账本 —— 用量条的今日/本月靠它。
@@ -2976,10 +2984,12 @@ function deliverUserMessage(ws, m) {
     const txt = (Array.isArray(m.content) ? m.content : [])
       .filter((b) => b.type === "text").map((b) => b.text).join(" ").trim()
       || ((Array.isArray(m.content) && m.content.some((b) => b.type === "image")) ? "[图片]" : "");
-    if (txt) {
-      const idx = loadIndex();
-      const entry = idx.find((e) => e.id === m.sessionId);
-      if (entry && entry.lastUser !== txt) { entry.lastUser = txt; saveIndex(idx); broadcastIndex(); }
+    const idx = loadIndex();
+    const entry = idx.find((e) => e.id === m.sessionId);
+    if (entry) {
+      if (txt) entry.lastUser = txt;
+      entry.lastAt = Date.now(); // 发出即算一次对话,列表时间立刻跳到现在
+      saveIndex(idx); broadcastIndex();
     }
   }
   // 把这条用户消息回显给**除发送方外**的所有客户端，否则另一端(如手机发、电脑看)永远看不到对方发的字。

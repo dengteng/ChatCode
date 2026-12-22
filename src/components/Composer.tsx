@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Folder, File, CornerLeftUp, RotateCw, ChevronDown, X, Sparkles, Clock, Send, Reply } from "lucide-react";
 import { quoteBlock, splitQuote, type Quote } from "../lib/quote";
 import { invoke } from "@tauri-apps/api/core";
@@ -129,6 +129,30 @@ function chipAfterCaret(sel: Selection): HTMLElement | null {
 // 按会话 id 暂存未发送草稿(编辑器 HTML + 图片数据)—— 切换会话各自独立,互不串
 const draftStore = new Map<string, { html: string; imgs: Record<string, Img> }>();
 
+// 会话列表的「[草稿]」标识订阅这里:id → 一行纯文本预览。
+// 不在每次按键时通知 —— 列表只给**非当前**会话标草稿,当前会话的草稿要等切走(effect cleanup)才需要露出来,
+// 按键级通知只会让整个侧栏跟着每个字重渲染。所以只在切会话/卸载、发出、跨会话追加引用时 publish。
+let draftPreviews: ReadonlyMap<string, string> = new Map();
+const draftSubs = new Set<() => void>();
+function draftPreviewOf(html: string) {
+  // DOMParser 出来的文档是惰性的:不加载图片、不触发 onerror 之类的内联事件,比往游离 div 塞 innerHTML 安全
+  const box = new DOMParser().parseFromString(html, "text/html").body;
+  box.querySelectorAll(".snip-tag").forEach((el) => el.replaceWith(" " + (el.querySelector(".snip-tag-label")?.textContent ?? "").trim() + " "));
+  box.querySelectorAll(".img-tag").forEach((el) => el.remove());
+  return (box.textContent ?? "").split(ZWSP).join("").replace(/\s+/g, " ").trim();
+}
+function publishDrafts() {
+  const next = new Map<string, string>();
+  for (const [id, d] of draftStore) next.set(id, draftPreviewOf(d.html));
+  const same = next.size === draftPreviews.size && [...next].every(([k, v]) => draftPreviews.get(k) === v);
+  if (same) return;
+  draftPreviews = next;
+  draftSubs.forEach((f) => f());
+}
+const subDrafts = (f: () => void) => { draftSubs.add(f); return () => { draftSubs.delete(f); }; };
+const getDrafts = () => draftPreviews;
+export function useDraftPreviews() { return useSyncExternalStore(subDrafts, getDrafts); }
+
 // 引用片段 chip 的 DOM。插进当前输入框(insertSnippetChip)和写进别的会话草稿(appendSnipsToDraft)共用这一份。
 // label 走 append 当纯文本塞,会话标题、消息摘要里带 < & 也不会被当成 HTML
 function snipChip(text: string, label: string) {
@@ -145,6 +169,7 @@ export function appendSnipsToDraft(sessionId: string, snips: { text: string; lab
   const d = draftStore.get(sessionId) ?? { html: "", imgs: {} };
   const html = snips.map((s) => ZWSP + snipChip(s.text, s.label).outerHTML + ZWSP).join("");
   draftStore.set(sessionId, { ...d, html: d.html + html });
+  publishDrafts();
 }
 // ↑↓ 回显的历史,同样按会话 id 分开存。
 // 为什么要放到组件外:切会话时 <Chat session={active}> 没有 key,Composer 根本不重新挂载 ——
@@ -601,6 +626,7 @@ export function Composer({ session }: { session: Session }) {
     if (edRef.current) edRef.current.innerHTML = "";
     imgData.current.clear();
     draftStore.delete(session.id); // 已发送,清掉草稿
+    publishDrafts();
     setText(""); setImgCount(0); setPalIdx(0); setPreview(null); setSuggestion("");
     histIdx.current = -1; histDraft.current = null; // 发出去了,下一轮 ↑ 从最新一条重新数
   }
@@ -1330,11 +1356,15 @@ export function Composer({ session }: { session: Session }) {
       mDismiss.current = false; sDismiss.current = false;
     }
     return () => {
-      const ed2 = edRef.current; if (!ed2) return;
-      const html = ed2.innerHTML;
-      if (html.trim() && (nodeText(ed2).trim() || ed2.querySelector(".img-tag")))
-        draftStore.set(session.id, { html, imgs: Object.fromEntries(imgData.current) });
-      else draftStore.delete(session.id);
+      // 回首页是整个卸载,edRef 已经是 null:草稿早由 persistDraft 写好,照样 publish 让列表标出来
+      const ed2 = edRef.current;
+      if (ed2) {
+        const html = ed2.innerHTML;
+        if (html.trim() && (nodeText(ed2).trim() || ed2.querySelector(".img-tag")))
+          draftStore.set(session.id, { html, imgs: Object.fromEntries(imgData.current) });
+        else draftStore.delete(session.id);
+      }
+      publishDrafts();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id]);
