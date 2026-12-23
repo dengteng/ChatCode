@@ -1552,18 +1552,88 @@ async function claudeAuth() {
   // "does not support this model"),而这份 CLI 未必是用户终端里的那份 —— 打包版用的是
   // Rust 挑出来的绝对路径。看不见它,报错就无从对号入座。`--version` 打印 "2.1.258 (Claude Code)"。
   const version = installed ? (await execOut(bin, ["--version"])).stdout.trim().split(/\s+/)[0] || "" : "";
-  if (process.env.ANTHROPIC_API_KEY) return { installed, loggedIn: true, method: "API Key（环境变量）", version };
+  if (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) return { installed, loggedIn: true, method: "API Key（环境变量）", version };
   if (!installed) return { installed, loggedIn: false, method: "", version };
   const [auth, credAt] = await Promise.all([execOut(bin, ["auth", "status", "--json"]), claudeCredAt()]);
   try {
     const st = JSON.parse(auth.stdout);
     const method = st.authMethod === "oauth_token" ? "Claude 订阅（OAuth）" : st.authMethod || "";
-    return { installed, loggedIn: !!st.loggedIn, method, version, credAt };
+    const usesSubscription = ["claude.ai", "oauth_token"].includes(st.authMethod) && (!st.apiProvider || st.apiProvider === "firstParty");
+    const paidPlan = usesSubscription && [st.subscriptionType, st.planTier].some((plan) => /^(free|none|unsubscribed|expired)$/i.test(plan ?? "")) ? false : undefined;
+    return { installed, loggedIn: !!st.loggedIn, method, version, credAt, usesSubscription, paidPlan, orgId: st.orgId };
   } catch {
     // CLI 报错/非 JSON(网络挂、CLI 异常)按未登录处理,设置面板不至于卡死在旧状态
     return { installed, loggedIn: false, method: "", version };
   }
 }
+// 登录成功只说明 OAuth 凭据还在。订阅到期后 CLI 仍可能上报原来的套餐。
+function claudeSubscriptionRejected(msg) {
+  return (msg.type === "assistant" && msg.error === "oauth_org_not_allowed")
+    || (msg.type === "system" && msg.subtype === "status" && msg.compact_result === "failed"
+      && /can(?:not|'t) use your Claude subscription/i.test(msg.compact_error || ""));
+}
+
+// 升级后识别近期已经出现的订阅拒绝，只看最近更新的少量日志尾部。
+function recentClaudeRejection() {
+  const files = [...new Set(loadIndex().map((e) => e.id))].flatMap((id) => {
+    const file = path.join(SESS_DIR, `${id}.jsonl`);
+    try { return [{ file, mtime: fs.statSync(file).mtimeMs }]; } catch { return []; }
+  }).sort((a, b) => b.mtime - a.mtime).slice(0, 12);
+  let failedAt = 0, succeededAt = 0;
+  for (const { file, mtime } of files) {
+    if (mtime < Date.now() - 86400_000) break;
+    let fd;
+    try {
+      fd = fs.openSync(file, "r");
+      const size = fs.fstatSync(fd).size;
+      const buffer = Buffer.alloc(Math.min(size, 128 * 1024));
+      const bytes = fs.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+      for (const line of buffer.toString("utf8", 0, bytes).split("\n")) {
+        let msg;
+        try { msg = JSON.parse(line); } catch { continue; }
+        const ts = Date.parse(msg?.timestamp);
+        if (!(ts > Date.now() - 86400_000)) continue;
+        if (claudeSubscriptionRejected(msg)) failedAt = Math.max(failedAt, ts);
+        if (msg.type === "assistant" && !msg.error && !msg.parent_tool_use_id && /^claude-/.test(msg.message?.model || ""))
+          succeededAt = Math.max(succeededAt, ts);
+      }
+    } catch {} finally { if (fd !== undefined) fs.closeSync(fd); }
+  }
+  return failedAt > succeededAt;
+}
+
+let claudeMenuAuth = null, claudeMenuAuthAt = 0, claudeMenuAuthRequest;
+function refreshClaudeMenuAuth(force = false) {
+  if (!force && claudeMenuAuth && Date.now() - claudeMenuAuthAt < 30_000) return Promise.resolve(claudeMenuAuth);
+  return claudeMenuAuthRequest ??= claudeAuth().then((auth) => {
+    const settings = loadSettings();
+    const previous = claudeMenuAuth && claudeModelsAvailable(claudeMenuAuth, settings);
+    claudeMenuAuth = auth;
+    claudeMenuAuthAt = Date.now();
+    if (auth.usesSubscription && settings.claudeSubscriptionRejected === undefined) {
+      saveSettings({ ...settings, claudeSubscriptionRejected: recentClaudeRejection(), claudeSubscriptionOrg: auth.orgId });
+    }
+    if (previous !== null && previous !== claudeModelsAvailable(auth, loadSettings())) publishModelMenus();
+    return auth;
+  }).finally(() => { claudeMenuAuthRequest = null; });
+}
+function claudeModelsAvailable(auth, settings) {
+  if (!auth?.installed || !auth.loggedIn || auth.paidPlan === false) return false;
+  return !auth.usesSubscription || settings.claudeSubscriptionRejected !== true
+    || settings.claudeSubscriptionOrg !== auth.orgId;
+}
+function recordClaudeSubscriptionResult(rejected) {
+  const settings = loadSettings();
+  if (!claudeMenuAuth?.usesSubscription || (settings.claudeSubscriptionRejected === rejected
+    && settings.claudeSubscriptionOrg === claudeMenuAuth.orgId)) return;
+  saveSettings({ ...settings, claudeSubscriptionRejected: rejected, claudeSubscriptionOrg: claudeMenuAuth.orgId });
+  publishModelMenus();
+}
+function publishModelMenus() {
+  reportModels(null, "__home__");
+  for (const [sid, sess] of sessions) reportModels(null, sid, sess.q);
+}
+
 // Claude 凭证最后一次写入的时刻(ms,拿不到为 0)。聊天里「登录已失效」那条要靠它判断"之后重新登录过没有":
 // `auth status` 的 loggedIn 不顶用 —— 令牌在服务端过期时本地凭证还在,它照样报已登录。
 // 重新登录(或成功刷新令牌)都会重写这条钥匙串,mdat 随之更新。只读属性,不带 -w/-g,取不到密钥本身也不会弹授权框。
@@ -1583,7 +1653,7 @@ async function githubAuth() {
   return { installed: true, loggedIn: auth.ok, account, detail: raw.trim().slice(0, 300) };
 }
 async function authStatus() {
-  const [claude, github, codex] = await Promise.all([claudeAuth(), githubAuth(), readCodexAccount({ env: agentEnv({}) })]);
+  const [{ orgId, usesSubscription, paidPlan, ...claude }, github, codex] = await Promise.all([refreshClaudeMenuAuth(true), githubAuth(), readCodexAccount({ env: agentEnv({}) })]);
   // 设置页刚装上 codex 也能当场进模型菜单,不用重启 ChatCode;登上 ChatGPT 后顺手刷一次额度
   setCodexAvailable(codex.installed);
   if (codex.subscription) refreshCodexUsage(true);
@@ -1752,6 +1822,7 @@ async function recordAiTools(sess, q, gen, logFile, id, fresh) {
 }
 
 async function reportModels(ws, sessionId, q) {
+  await refreshClaudeMenuAuth();
   let claude = [];
   // 超时兜底:端点不实现 supportedModels 时别把菜单卡住
   try { claude = (await Promise.race([q?.supportedModels?.(), new Promise((r) => setTimeout(() => r([]), 3000))])) ?? []; } catch {}
@@ -1813,7 +1884,12 @@ async function reportModels(ws, sessionId, q) {
       if (curRow) claudeRows.push(curRow);
     }
   } else claudeRows = cat.length ? applyClaudeCatalog([...shown, ...manual], cat, cur) : [...shown, ...manual];
-  broadcast({ type: "models", sessionId, models: capModelFamilies(dedupeModels([...claudeRows, ...extraModels(loadSettings())]), cur ? [cur] : []).map((m) => ({
+  const settings = loadSettings();
+  const claudeAvailable = claudeModelsAvailable(claudeMenuAuth, settings);
+  const rows = capModelFamilies(dedupeModels([...(claudeAvailable ? claudeRows : []), ...extraModels(settings)]), cur ? [cur] : []);
+  if (sessionId === "__home__" && !claudeAvailable && rows.length && !rows.some((m) => m.isDefault))
+    rows[0] = { ...rows[0], isDefault: true };
+  broadcast({ type: "models", sessionId, models: rows.map((m) => ({
     ...m, description: m.value === "default" && collabOn("default", loadSettings()) ? tr("Sonnet 5.5 主持 · Opus 顾问 · Haiku 子 agent") : localizeModelDesc(m.description),
     // OpenAI 走转译代理,effort 被翻成 reasoning_effort(只有三档);其他第三方不认 effort,不给档位
     ...(m.provider === "openai" && !m.supportedEffortLevels ? { supportedEffortLevels: ["low", "medium", "high"] } : {}),
@@ -2730,6 +2806,11 @@ function spawnAgent(ws, sess, { id, resume }) {
         // 用户主动打断也走 error 路径,与真实报错无法从 subtype 区分,靠自己记的标记
         // 登录失效:记下来,下一条消息先重启 CLI(见 user_message)。常驻的 CLI 进程这时手里是过期令牌,
         // 用户去终端重新登录后,新会话能用、这个会话却不一定肯重读钥匙串 —— 重启换进程最稳,resume 上下文不丢。
+        if (!thirdParty && !isCodex(savedModel)) {
+          if (claudeSubscriptionRejected(msg)) recordClaudeSubscriptionResult(true);
+          else if (msg.type === "assistant" && !msg.error && !msg.parent_tool_use_id && /^claude-/.test(msg.message?.model || ""))
+            recordClaudeSubscriptionResult(false);
+        }
         if (msg.type === "assistant" && msg.error === "authentication_failed") sess.authFailed = true;
         // 正在因 key 无效(401/403)重试:换 key 时据此判断能不能直接重启这一轮(见 set_provider_key)
         if (msg.type === "system" && msg.subtype === "api_retry") sess.authRetrying = msg.error_status === 401 || msg.error_status === 403;

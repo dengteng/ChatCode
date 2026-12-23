@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useReducer, useRef, useS
 import { flushSync } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import type { AccountUsage, AuthStatus, ClosedEntry, ContextUsage, EffortLevel, GitCommitDetail, GitDiffData, GitInfo, GitLogData, IndexEntry, LimitUsage, ModelInfo, PermissionSuggestion, ResumeChoice, SearchResult, Session, SessionGroup, SessionInfo, Spend, SshHost, TimelineItem, Wallet } from "./types";
-import { sessionProvider, modelName, modelLabel, modelInList, ARCHIVE_ID } from "./types";
+import { sessionProvider, modelName, modelLabel, modelInList, homeModelRow, modelProvider, ARCHIVE_ID } from "./types";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { toast, dismissToast } from "./components/Toast";
 import i18n, { getLang } from "./i18n";
@@ -909,12 +909,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, initial);
   const wsRef = useRef<WebSocket | null>(null);
   const stateRef = useRef(state);
-  // 新会话用哪个模型:用户存的默认模型。没选过,或已被后台清单摘了/隐藏了(列表里找不到),都回到 default(= 清单默认)。
-  // 列表还没到时(homeModels 为空)没法判断,原样放行。老会话不走这里,不受影响。
+  // 默认模型被菜单过滤后，跟随当前可用列表的默认项。
   const homeModelArg = (): string | undefined => {
     const { homeModel, homeModels } = stateRef.current;
-    if (!homeModel || homeModel === "default") return undefined;
-    return !homeModels.length || modelInList(homeModels, homeModel) ? homeModel : undefined;
+    if (homeModel !== "default" && (!homeModels.length || modelInList(homeModels, homeModel))) return homeModel;
+    const fallback = homeModelRow(homeModels, homeModel);
+    return fallback && modelProvider(fallback) !== "claude" ? fallback.value : undefined;
   };
   stateRef.current = state;
   // commit 自动总结的待响应 promise(按 sessionId 存,一个会话同时最多一个弹窗)

@@ -4,6 +4,7 @@
 //   PV_PROMPT="用 Bash 跑 ls" node sidecar/providers.e2e.mjs   # 换成要验的功能(保持一轮能完、输出短)
 //   PV_MODE=commit node sidecar/providers.e2e.mjs          # 验提交说明「AI 生成」走各家模型(一次直问,不起会话)
 //   PV_MODE=context node sidecar/providers.e2e.mjs         # 一轮结束后读取上下文构成
+//   PV_MODE=claude-menu node sidecar/providers.e2e.mjs      # 按 Claude 实际订阅响应核对候选菜单
 //   PV_MODE=compact node sidecar/providers.e2e.mjs          # Codex 验压缩完成并恢复用量，其余厂商跑默认冒烟
 //   PV_MODE=bg node sidecar/providers.e2e.mjs              # 验后台命令还在跑时能接着回下一条消息(每家两轮)
 // key 从本机 ~/.ChatCode/settings.json 拷进临时数据目录,跑完删掉。
@@ -67,11 +68,18 @@ function runOne(ws, provider, model) {
     let sid = null, text = "", used = "", bg = [], second = false;
     const compact = process.env.PV_MODE === "compact" && provider === "codex";
     let compactPhase = 0, compactBoundary = false, contextTokens = 0;
+    const claudeMenu = process.env.PV_MODE === "claude-menu" && provider === "claude";
+    let subscriptionRejected = false, checkingMenu = false;
     const prompt = (text) => ws.send(JSON.stringify({ type: "user_message", sessionId: sid, content: [{ type: "text", text }] }));
     const done = (ok, why) => { clearTimeout(t); ws.off("message", on); resolve({ provider, model, ok, why, used, text: text.trim().slice(0, 60) }); };
     const t = setTimeout(() => done(false, "超时 120s"), 120000);
     const on = (raw) => {
       const m = JSON.parse(raw);
+      if (checkingMenu && m.type === "models" && m.sessionId === "__home__") {
+        const hasClaude = m.models.some((r) => /^(claude-|default$|opus|sonnet|haiku|fable)/.test(r.resolvedModel || r.model || r.value));
+        return done(hasClaude !== subscriptionRejected && !subscriptionRejected,
+          `Claude 菜单=${hasClaude ? "显示" : "隐藏"}${subscriptionRejected ? "，订阅拒绝（模型未测成）" : ""}${hasClaude === subscriptionRejected ? "，过滤不符" : ""}`);
+      }
       if (m.type === "session_created" && !sid) { sid = m.sessionId; if (BG) ws.send(JSON.stringify({ type: "set_auto_approve", sessionId: sid, on: true })); ws.send(JSON.stringify({ type: "user_message", sessionId: sid, content: [{ type: "text", text: PROMPT }] })); return; }
       if (!sid || m.sessionId !== sid) return;
       if (m.type === "session_error") return done(false, m.error);
@@ -86,6 +94,7 @@ function runOne(ws, provider, model) {
       // CLI 遇 429/5xx 会退避重试十来次,干等没意义:第一次重试就判失败,把原因带出来(欠费也是 429)
       if (s.type === "system" && s.subtype === "api_retry") return done(false, `api_retry status=${s.error_status} ${String(s.error ?? "").slice(0, 120)}`);
       if (s.type === "system" && s.subtype === "background_tasks_changed") bg = s.tasks || [];
+      if (claudeMenu && s.type === "assistant" && s.error === "oauth_org_not_allowed") subscriptionRejected = true;
       if (s.type === "assistant") { used = s.message?.model || used; text += (s.message?.content || []).filter((b) => b.type === "text").map((b) => b.text).join(""); }
       if (BG && s.type === "result") {
         if (!bg.length) return done(false, second ? "第二轮时后台命令没了" : `没起后台命令 ${s.subtype}`);
@@ -97,6 +106,11 @@ function runOne(ws, provider, model) {
         if (s.subtype === "codex_context_usage") contextTokens = s.tokens;
       }
       if (s.type === "result") {
+        if (claudeMenu && (subscriptionRejected || (s.subtype === "success" && !s.is_error && text.trim()))) {
+          checkingMenu = true;
+          ws.send(JSON.stringify({ type: "get_models", sessionId: "__home__" }));
+          return;
+        }
         if (compact) {
           if (s.subtype !== "success" || s.is_error) return done(false, `compact phase=${compactPhase}: ${s.subtype}`);
           if (compactPhase === 0) {
