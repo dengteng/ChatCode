@@ -29,6 +29,15 @@ export function prosePaths(text: string, ok: (raw: string) => boolean): Piece[] 
   return out;
 }
 
+// Markdown 的链接目标会经过 URI 编码。本地路径还原一次后才能交给文件菜单。
+export function decodeMarkdownPath(href: string): string {
+  try {
+    return decodeURIComponent(href);
+  } catch {
+    return href;
+  }
+}
+
 // rehype 插件:把正文文本节点里的路径换成 <a href=路径>,Chat 的 a 组件本来就把它渲染成 PathToken。
 // 排在 sanitize 之后挂(见 lib/mdhtml)。code / pre / a 里的不动 —— 那几处各有自己的识别。
 export const rehypeProsePaths = (ok: (raw: string) => boolean) => () => (tree: any) => {
@@ -39,7 +48,7 @@ export const rehypeProsePaths = (ok: (raw: string) => boolean) => () => (tree: a
       const pieces = prosePaths(c.value, ok);
       if (pieces.length === 1 && typeof pieces[0] === "string") return [c];
       return pieces.map((p) => typeof p === "string" ? { type: "text", value: p }
-        : { type: "element", tagName: "a", properties: { href: p.path }, children: [{ type: "text", value: p.path }] });
+        : { type: "element", tagName: "a", properties: { href: p.path, dataProsePath: true }, children: [{ type: "text", value: p.path }] });
     });
   };
   walk(tree);

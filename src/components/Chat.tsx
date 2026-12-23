@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { rawHtml, isImg, dataUrl } from "../lib/mdhtml";
-import { rehypeProsePaths } from "../lib/prosepath";
+import { decodeMarkdownPath, rehypeProsePaths } from "../lib/prosepath";
 import { selectionClip, clipText, clipHtml, type Clip } from "../lib/selclip";
 import { invoke } from "@tauri-apps/api/core";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -670,10 +670,12 @@ function LocalImg({ src, alt, cwd }: { src?: string; alt?: string; cwd: string }
 export function makeMdComponents(cwd: string) {
   return {
     table: ({ children }: { children?: ReactNode }) => <TableBlock>{children}</TableBlock>,
-    a: ({ href, children }: { href?: string; children?: ReactNode }) => {
+    a: ({ href, children, node }: { href?: string; children?: ReactNode; node?: { properties: Record<string, unknown> } }) => {
       if (!href) return <>{children}</>;
       const { url, rest } = splitAutoLink(href, children);
-      return <><PathToken raw={url} cwd={cwd} isUrl={/^(https?:\/\/|mailto:)/i.test(url)} />{rest}</>;
+      const isUrl = /^(https?:\/\/|mailto:)/i.test(url);
+      const isPath = !node?.properties.dataProsePath && !webHref(url, isUrl) && !/^(?:[a-z][\w+.-]*:|#|\/\/)/i.test(url);
+      return <><PathToken raw={isPath ? decodeMarkdownPath(url) : url} cwd={cwd} isUrl={isUrl} />{rest}</>;
     },
     code: ({ children }: { children?: ReactNode }) => {
       const text = String(children ?? "");

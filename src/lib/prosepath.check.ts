@@ -1,6 +1,6 @@
 // prosePaths 自检。跑法(零新依赖):
 //   npx esbuild src/lib/prosepath.check.ts --bundle --format=esm | node --input-type=module
-import { prosePaths } from "./prosepath";
+import { decodeMarkdownPath, prosePaths } from "./prosepath";
 
 // 和 Chat.tsx 的 proseOk 同形:绝对路径看首段,相对路径看扩展名
 const ok = (raw: string) => /^~\//.test(raw) || (raw.startsWith("/") ? /^\/(Users|tmp)\//.test(raw) : /\.(ts|tsx|md|dmg)$/.test(raw));
@@ -19,3 +19,12 @@ eq("改动在 src/lib/a.ts 和 docs/b.md", ["改动在 ", P("src/lib/a.ts"), " �
 eq("TCP/IP 和/或 A/B、/api/v1/users", ["TCP/IP 和/或 A/B、/api/v1/users"], "斜杠词与 API 路由不认");
 eq("打开 localhost:8080/tmp/a.md 看", ["打开 localhost:8080/tmp/a.md 看"], "URL 里的路径段不认");
 eq("Node.js 和 README.md", ["Node.js 和 README.md"], "裸文件名不认");
+
+const exportPath = "/tmp/UniPat_候选采集场景.xlsx";
+for (const [href, expected] of [
+  [encodeURI(exportPath), exportPath],
+  ["/tmp/a%2520b.xlsx", "/tmp/a%20b.xlsx"],
+  ["/tmp/100%.xlsx", "/tmp/100%.xlsx"],
+]) {
+  if (decodeMarkdownPath(href) !== expected) throw new Error(`路径解码错误: ${href}`);
+}
