@@ -9,8 +9,8 @@ import { ContextMeter } from "./ContextPanel";
 // c: 用量条
 //  1) 上下文窗口占比 —— 来自 modelUsage / message_start usage
 //  2) session 5h 限额 3) weekly 限额 —— Claude 走 SDK /usage,Kimi 走自家 /v1/usages,ChatGPT 走 codex app-server,按 provider 各取各的
-export function UsageBar({ session, auto, mode, onPreset }:
-  { session: Session; auto: boolean; mode: PermissionMode; onPreset: (key: string) => void }) {
+export function UsageBar({ session, auto, mode, onPreset, onCompact }:
+  { session: Session; auto: boolean; mode: PermissionMode; onPreset: (key: string) => void; onCompact: () => void }) {
   const { t } = useTranslation();
   const { state, refreshUsage } = useStore();
   const ctxWindow = contextWindowOf(session);
@@ -31,6 +31,7 @@ export function UsageBar({ session, auto, mode, onPreset }:
       <div className="usage-bar">
         <ContextMeter key={JSON.stringify([session.id, session.info.model])} sid={session.id}
           tokens={session.contextTokens} windowSize={ctxWindow} status={session.status}
+          onCompact={onCompact} compactPending={session.pending?.some(p => p.text === "/compact")}
           usagePending={prov === "codex" && session.contextTokens === 0} />
         {hasLimits ? <>
           {!usage.session.absent && <LimitMeter label={winLabel(usage.session, "5h")} limit={usage.session} fetchedAt={fetchedAt} stale={stale} />}

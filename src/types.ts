@@ -37,10 +37,18 @@ export interface ContextUsage {
   rawMaxTokens?: number;
   totalTokens: number; maxTokens: number; percentage: number;
   autoCompactThreshold?: number; isAutoCompactEnabled: boolean;
+  systemPromptSections?: { name: string; tokens: number }[];
+  systemTools?: { name: string; tokens: number }[];
+  mcpInstructions?: { serverName: string; tokens: number }[];
+  agents?: { agentType: string; tokens: number }[];
+  recentToolCalls?: { name: string; tokens: number }[];
   memoryFiles: { path: string; type: string; tokens: number }[];
   mcpTools: { name: string; serverName: string; tokens: number; isLoaded?: boolean }[];
   skills?: { totalSkills: number; includedSkills: number; tokens: number; skillFrontmatter: { name: string; source: string; tokens: number }[] };
-  messageBreakdown?: { toolCallsByType: { name: string; callTokens: number; resultTokens: number }[]; attachmentsByType: { name: string; tokens: number }[] };
+  messageBreakdown?: {
+    userMessageTokens?: number; assistantMessageTokens?: number; toolCallTokens?: number;
+    toolResultTokens?: number; attachmentTokens?: number; redirectedContextTokens?: number; unattributedTokens?: number;
+    toolCallsByType: { name: string; callTokens: number; resultTokens: number }[]; attachmentsByType: { name: string; tokens: number }[] };
 }
 
 // 权限建议:SDK 在 canUseTool 里给出,点"允许并记住"时原样回填到 PermissionResult.updatedPermissions。

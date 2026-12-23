@@ -226,6 +226,7 @@ export function codexQuery({ prompt, options = {} }) {
   let mode = options.permissionMode || "default";
   let totals = tokenOf(null), turnStartTotals = tokenOf(null), contextWindow = null;
   let lastInput = null;
+  const recentToolCalls = new Map();
   let manualCompact = false, sawCompaction = false;
   const items = new Map();   // itemId → 最新条目(审批请求只给 itemId,要回查改的是哪些文件)
   const shown = new Set();   // 已经吐过 tool_use 的条目
@@ -295,6 +296,13 @@ export function codexQuery({ prompt, options = {} }) {
           showTool(it);
           const r = resultBlocks(it);
           if (r.length) userResult(r);
+          for (const call of toolBlocks(it)) {
+            const output = r.find(block => block.tool_use_id === call.id)?.content;
+            // 这里只估算 app-server 给到界面的调用和结果文本，不参与窗口总量计算。
+            const bytes = Buffer.byteLength(JSON.stringify(call.input)) +
+              Buffer.byteLength(typeof output === "string" ? output : JSON.stringify(output ?? ""));
+            recentToolCalls.set(call.name, (recentToolCalls.get(call.name) ?? 0) + Math.ceil(bytes / 4));
+          }
         }
         break;
       }
@@ -418,6 +426,7 @@ export function codexQuery({ prompt, options = {} }) {
     turnT0 = Date.now();
     turnStartTotals = totals;
     lastText = "";
+    recentToolCalls.clear();
     inTurn = true;
     const done = new Promise((r) => (turnDone = r));
     manualCompact = text.trim() === "/compact";
@@ -516,6 +525,8 @@ export function codexQuery({ prompt, options = {} }) {
           { id: "uncached_input", name: "Uncached input", kind: "used", tokens: totalTokens - cached },
           { id: "free_space", name: "Free space", kind: "free", tokens: Math.max(0, contextWindow - totalTokens) },
         ],
+        recentToolCalls: Array.from(recentToolCalls, ([name, tokens]) => ({ name, tokens }))
+          .sort((a, b) => b.tokens - a.tokens),
         memoryFiles: [], mcpTools: [], isAutoCompactEnabled: false,
       };
     },

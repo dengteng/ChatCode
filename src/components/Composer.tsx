@@ -770,6 +770,10 @@ export function Composer({ session }: { session: Session }) {
     if (cmd === "/model" || cmd === "/effort") { openModelMenu(); return; }
     if (cmd === "/clear") { clearContext(session.id); return; }
     if (runLocalCommand(cmd)) return;
+    sendControlCommand(cmd);
+  }
+
+  function sendControlCommand(cmd: string) {
     // agent 正在跑:必须排队,不能直接发。轮内追加的输入会被并进当前这一轮,而 Claude Code
     // 只在**新一轮 prompt** 上解析斜杠命令 —— /compact 会被当成普通文本读掉,压缩根本不执行。
     // 闸统一走 sessionBusy:status 只在模型说话时是 running,后台任务续跑(bgResuming)和压缩中时
@@ -782,8 +786,8 @@ export function Composer({ session }: { session: Session }) {
       }
       return;
     }
-    sendMessage(session.id, [{ type: "text", text: cmd }]);
-    if (cmd === "/compact") dispatch({ type: "compact_start", id: session.id }); // 立刻显示压缩进度,不等 SDK 的 status
+    const sent = sendMessage(session.id, [{ type: "text", text: cmd }]);
+    if (sent && cmd === "/compact") dispatch({ type: "compact_start", id: session.id }); // 立刻显示压缩进度,不等 SDK 的 status
   }
 
   // 把整块内容替换成纯文本(命令补全 / 历史回溯用),光标置末尾
@@ -1682,6 +1686,7 @@ export function Composer({ session }: { session: Session }) {
         </button>
         <UsageBar session={session} auto={!!state.autoAllow[session.id]}
           mode={state.permMode[session.id] ?? "default"}
+          onCompact={() => sendControlCommand("/compact")}
           onPreset={(key) => setPermissionPreset(session.id, key)} />
       </div>
     </div>

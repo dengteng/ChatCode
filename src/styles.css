@@ -2733,17 +2733,19 @@ body.dragging-session, body.dragging-session * { cursor: grabbing !important; us
 .meter-click { border: 0; padding: 0; background: transparent; }
 .meter-click .meter-fill { display: block; }
 .meter-click:is(:hover, :focus-visible, [aria-expanded=true]) .meter-label { color: var(--text); }
-.ctxp { position: fixed; z-index: 300; width: min(304px, 100vw - 16px); overflow-y: auto; overscroll-behavior: contain;
+.ctxp { position: fixed; z-index: 300; width: min(352px, 100vw - 16px); display: flex; flex-direction: column; overflow: hidden;
   background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 32px rgba(0,0,0,.18);
-  padding: 14px 16px; font-size: 12px; line-height: 1.5; color: var(--text); font-variant-numeric: tabular-nums; }
-.ctxp-detail { width: min(352px, 100vw - 16px); }
+  font-size: 12px; line-height: 1.5; color: var(--text); font-variant-numeric: tabular-nums; }
+.ctxp-content { padding: 14px 16px; overflow-y: auto; overscroll-behavior: contain; }
 .ctxp-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; }
 .ctxp-head b { margin-right: auto; font-size: 14px; font-weight: 600; }
 .ctxp-head .ghost { padding: 2px; display: flex; }
 .ctxp-empty { padding-top: 12px; overflow-wrap: anywhere; }
 .ctxp-bar { height: 6px; border-radius: 4px; overflow: hidden; background: var(--border); }
 .ctxp-bar span { display: block; height: 100%; background: var(--text); }
-.ctxp-note, .ctxp-hint { margin-top: 10px; font-size: 11px; }
+.ctxp-note { margin-top: 10px; font-size: 11px; }
+.ctxp-actions { flex: none; padding: 6px 16px; border-top: 1px solid var(--border); }
+.ctxp-actions button { color: var(--accent); }
 .ctxp-rows { margin-top: 10px; }
 .ctxp-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
 .ctxp-row > span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
