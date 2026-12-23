@@ -7,11 +7,11 @@ import { useApi } from "../store";
 import { btnPress } from "../lib/utils";
 import { contextPercent, contextRows } from "../lib/contextUsage";
 
-type MeterProps = { sid: string; tokens: number; windowSize: number; status: string };
+type MeterProps = { sid: string; tokens: number; windowSize: number; status: string; usagePending?: boolean };
 type Snapshot = { version: string; data?: ContextUsage; error?: string };
 
 // 用量条和浮层共用同一份快照。SDK 的压缩窗口可能小于模型列表里的标称容量。
-export const ContextMeter = memo(function ContextMeter({ sid, tokens, windowSize, status }: MeterProps) {
+export const ContextMeter = memo(function ContextMeter({ sid, tokens, windowSize, status, usagePending }: MeterProps) {
   const { t } = useTranslation();
   const { contextUsage } = useApi();
   const id = useId();
@@ -30,6 +30,9 @@ export const ContextMeter = memo(function ContextMeter({ sid, tokens, windowSize
   // 同一模型进入新一轮时保留已确认的窗口大小，分类和用量仍随新请求更新。
   const capacity = snapshot?.data?.rawMaxTokens || snapshot?.data?.maxTokens || windowSize;
   const pct = capacity > 0 ? total / capacity * 100 : 0;
+  const measured = !usagePending || !!data;
+  const percent = measured ? `${Math.round(pct)}%` : "—";
+  const amount = measured ? fmt(total) : "—";
 
   const cancelTimer = () => window.clearTimeout(timer.current);
   const close = () => {
@@ -99,11 +102,11 @@ export const ContextMeter = memo(function ContextMeter({ sid, tokens, windowSize
   const anchor = open && trigger.current?.getBoundingClientRect();
   return <>
     <button className="meter meter-click" ref={trigger} aria-expanded={open} aria-controls={open ? id : undefined}
-      aria-label={`${t("上下文构成")} ${fmt(total)} / ${fmt(capacity)} · ${Math.round(pct)}%`}
+      aria-label={`${t("上下文构成")} ${amount} / ${fmt(capacity)} · ${percent}`}
       onMouseEnter={enter} onMouseLeave={leave} onFocus={enter} onBlur={cancelTimer} {...btnPress(toggle)}>
       <span className="meter-label">{t("上下文({{w}})", { w: fmt(capacity) })}</span>
       <span className="meter-track"><span className={`meter-fill ${pct > 80 ? "warn" : ""}`} style={{ width: `${Math.min(100, pct)}%` }} /></span>
-      <span className="meter-label"><span className="meter-detail">{Math.round(pct)}%</span></span>
+      <span className="meter-label"><span className="meter-detail">{percent}</span></span>
     </button>
     {anchor && createPortal(
       <div id={id} className={`ctxp ${detail ? "ctxp-detail" : ""}`} ref={panel} tabIndex={-1}
@@ -113,7 +116,7 @@ export const ContextMeter = memo(function ContextMeter({ sid, tokens, windowSize
         onMouseEnter={cancelTimer} onMouseLeave={leave}>
         <div className="ctxp-head">
           <b>{t("上下文构成")}</b>
-          <span className="muted">{fmt(total)} / {fmt(capacity)} ({Math.round(pct)}%)</span>
+          <span className="muted">{amount} / {fmt(capacity)} ({percent})</span>
           {detail && <button className="ghost" disabled={!current} aria-label={t("刷新")} title={t("刷新")}
             {...btnPress(() => refresh(v => v + 1))}><RotateCw size={13} /></button>}
         </div>

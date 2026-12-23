@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { useStore } from "../store";
 import { brandName } from "./Avatar";
 import { btnPress } from "../lib/utils";
@@ -37,11 +37,11 @@ export function SearchPanel({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const { state, searchMessages, reopenSession, dispatch } = useStore();
   const [query, setQuery] = useState("");
-  // 从会话里唤起就默认只搜这个会话,从首页唤起默认全部("" = 全部)
-  const [scope, setScope] = useState(state.activeId ?? "");
+  // 侧栏搜索框唤起,默认搜全部会话("" = 全部);只搜当前会话走 Cmd+K 或顶栏放大镜(SessionSearch 侧栏)
+  const [scope, setScope] = useState("");
   const [kind, setKind] = useState<"all" | "user" | "agent">("all");
-  useEffect(() => { const t = setTimeout(() => searchMessages(query, scope || undefined, kind), 180); return () => clearTimeout(t); }, [query, scope, kind]);
-  const results = useMemo(() => query.trim() ? state.search : [], [query, state.search]);
+  useEffect(() => { const t = setTimeout(() => searchMessages(query, scope || undefined, kind, "panel"), 180); return () => clearTimeout(t); }, [query, scope, kind]);
+  const results = useMemo(() => query.trim() ? state.search.panel ?? [] : [], [query, state.search.panel]);
   return <div className="search-shade" onMouseDown={onClose}>
     <div className="search-panel" onMouseDown={(e) => e.stopPropagation()}>
       <div className="search-top"><b>{t("搜索对话记录")}</b><button className="ghost" {...btnPress(onClose)}><X size={16} /></button></div>
@@ -73,4 +73,36 @@ export function SearchPanel({ onClose }: { onClose: () => void }) {
       </div>
     </div>
   </div>;
+}
+
+// 会话内搜索侧栏:Cmd+K 或顶栏右上角的放大镜唤起,只搜当前会话。不加遮罩、点结果不关 ——
+// 左边聊天跟着滚到那条消息,可以挨条点着看。结果同样新消息在前(后端排好)。
+export function SessionSearch({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
+  const { t } = useTranslation();
+  const { state, searchMessages } = useStore();
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState<"all" | "user" | "agent">("all");
+  useEffect(() => { const t = setTimeout(() => searchMessages(query, sessionId, kind, "side"), 180); return () => clearTimeout(t); }, [query, kind, sessionId]);
+  const results = useMemo(() => query.trim() ? (state.search.side ?? []).filter((r) => r.sessionId === sessionId) : [], [query, state.search.side, sessionId]);
+  const model = state.sessions[sessionId]?.info.model;
+  return <aside className="session-search">
+    <div className="info-head"><b>{t("搜索本会话")}</b><button className="ghost" {...btnPress(onClose)} aria-label={t("关闭")}><X size={16} /></button></div>
+    <div className="session-search-bar">
+      <label className="session-search-input"><Search size={14} /><input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("搜索提问、回复、工具调用…")} /></label>
+      <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} title={t("限定发送人")}>
+        <option value="all">{t("全部发送人")}</option>
+        <option value="user">{t("用户")}</option>
+        <option value="agent">{t("Agent（含工具）")}</option>
+      </select>
+    </div>
+    <div className="session-search-results">{query.trim() && !results.length && <div className="muted">{t("没有找到匹配记录")}</div>}
+      {results.map((r, i) => <button key={i} className="session-search-hit" {...btnPress(() => {
+        const ts = r.ts ? +new Date(r.ts) : 0;
+        if (ts) focusMessage(sessionId, ts);
+      })}>
+        <span className="session-search-meta"><span className="search-kind">{r.kind === "user" ? t("你") : r.kind === "agent" ? (model ? brandName(model) : t("Agent")) : t("工具")}</span><span className="search-when">{fmtWhen(r.ts)}</span></span>
+        <span className="search-text"><Hit text={r.text} q={query} /></span>
+      </button>)}
+    </div>
+  </aside>;
 }

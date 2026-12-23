@@ -9,7 +9,7 @@ import { Chat } from "./components/Chat";
 import { EmptyComposer } from "./components/EmptyComposer";
 import { BrandIntro } from "./components/BrandIntro";
 import { InfoPanel, TurnDrawer } from "./components/InfoPanel";
-import { SearchPanel } from "./components/SearchPanel";
+import { SearchPanel, SessionSearch } from "./components/SearchPanel";
 import { Settings } from "./components/Settings";
 import { checkVersion, shouldPromptUpdate, markUpdatePrompted, type VersionCheck } from "./version";
 import { UpdateDialog } from "./components/UpdateDialog";
@@ -124,6 +124,7 @@ export default function App() {
   const [memoryTarget, setMemoryTarget] = useState<string | undefined>(); // 从气泡"记忆引用/更新"跳转时要高亮的记忆文件名
   const [turnAnchor, setTurnAnchor] = useState<number | null>(null); // 非 null = 抽屉开着,值为该轮起始用户消息 ts(0 = 会话开头那轮)
   const [showSearch, setShowSearch] = useState(false);
+  const [showSessionSearch, setShowSessionSearch] = useState(false); // 会话内搜索侧栏(顶栏放大镜)
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<string | undefined>(undefined); // 侧栏"插件·MCP·Skills"点开时定位到扩展页
   const [update, setUpdate] = useState<VersionCheck | null>(null); // 有新版:侧栏底部常驻"新版本"入口
@@ -161,6 +162,7 @@ export default function App() {
   const base = theme === "custom" ? lay.shell : (THEMES.find((t) => t.id === theme)?.base ?? "dark");
   useEffect(()=>setPreviewUrl(""),[state.activeId]);
   const active = state.activeId ? state.sessions[state.activeId] : null;
+  const activeId = active?.id;
   // 原生标题栏只认明暗基座;窗口级 setTheme 在 macOS 不生效,走 Rust app.set_theme
   useEffect(() => { invoke("set_app_theme", { theme: base }).catch(() => {}); }, [base]);
   // data-theme(基座)决定明暗与浅色附属样式;data-palette(配色)只覆盖侧栏底色/主色调等变量。
@@ -226,12 +228,18 @@ export default function App() {
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setShowSearch(true); }
-      if (e.key === "Escape") { setShowSearch(false); setTurnAnchor(null); setShowInfo(false); }
+      // Cmd+K 只唤起会话内搜索(首页没有会话,不响应);全局搜索只走侧栏搜索框
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (!activeId) return;
+        setShowSearch(false); setShowInfo(false); setTurnAnchor(null); setShowSessionSearch(true);
+        document.querySelector<HTMLInputElement>(".session-search-input input")?.select(); // 已开着:光标回到输入框
+      }
+      if (e.key === "Escape") { setShowSearch(false); setShowSessionSearch(false); setTurnAnchor(null); setShowInfo(false); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [activeId]);
   // 气泡里的"记忆引用/更新"点条目 → 打开详情面板的"记忆"tab 并高亮定位该条
   useEffect(() => {
     const onOpenMem = (e: Event) => {
@@ -257,8 +265,8 @@ export default function App() {
       <div className="main">
         {active ? (
           <Chat session={active} onToggleInfo={(tab = "branches") => { // 同一个 tab 再点一次 = 关抽屉
-            setShowInfo((open) => !(open && tab === infoTab)); setInfoTab(tab);
-          }} onShowTurn={setTurnAnchor} onOpenSettings={(tab) => { if (tab) setSettingsTab(tab); setShowSettings(true); }} />
+            setShowInfo((open) => !(open && tab === infoTab)); setInfoTab(tab); setShowSessionSearch(false);
+          }} onSearch={() => { setShowInfo(false); setShowSessionSearch((v) => !v); }} onShowTurn={setTurnAnchor} onOpenSettings={(tab) => { if (tab) setSettingsTab(tab); setShowSettings(true); }} />
         ) : (
           <div className="empty-wrap">
             <div className="empty">
@@ -271,6 +279,7 @@ export default function App() {
       </div>
       {previewUrl && active && <LocalPreview sid={active.id} url={previewUrl} close={()=>setPreviewUrl("")}/>}
       {showInfo && active && <InfoPanel key={active.id} session={active} initialTab={infoTab} memoryTarget={infoTab === "memory" ? memoryTarget : undefined} onClose={() => setShowInfo(false)} />}
+      {showSessionSearch && active && <SessionSearch key={active.id} sessionId={active.id} onClose={() => setShowSessionSearch(false)} />}
       {turnAnchor !== null && active && <TurnDrawer session={active} anchor={turnAnchor} onClose={() => setTurnAnchor(null)} />}
       {showSearch && <SearchPanel onClose={() => setShowSearch(false)} />}
       {showSettings && <Settings initialTab={settingsTab} theme={theme} onPickTheme={applyTheme}

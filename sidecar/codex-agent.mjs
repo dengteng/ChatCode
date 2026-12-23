@@ -226,6 +226,7 @@ export function codexQuery({ prompt, options = {} }) {
   let mode = options.permissionMode || "default";
   let totals = tokenOf(null), turnStartTotals = tokenOf(null), contextWindow = null;
   let lastInput = null;
+  let manualCompact = false, sawCompaction = false;
   const items = new Map();   // itemId → 最新条目(审批请求只给 itemId,要回查改的是哪些文件)
   const shown = new Set();   // 已经吐过 tool_use 的条目
   const openText = new Set(); // 正在流式输出的 agentMessage
@@ -262,6 +263,15 @@ export function codexQuery({ prompt, options = {} }) {
     userResult([{ type: "tool_result", tool_use_id: id, content: "ok" }]);
   };
 
+  function compactBoundary() {
+    if (manualCompact && sawCompaction) return;
+    sawCompaction = true;
+    lastInput = null;
+    emit({ type: "system", subtype: "compact_boundary", compact_metadata: {
+      trigger: manualCompact ? "manual" : "auto", context_usage_pending: true,
+    }, session_id: sid(), uuid: crypto.randomUUID() });
+  }
+
   function onNotification(method, p) {
     if (p?.threadId && threadId && p.threadId !== threadId) return; // 子线程(协作 agent)的事件不进主时间线
     switch (method) {
@@ -280,7 +290,7 @@ export function codexQuery({ prompt, options = {} }) {
           closeText(it.id);
           if (it.text) { lastText = it.text; assistant([{ type: "text", text: it.text }]); }
         } else if (it.type === "contextCompaction") {
-          emit({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: null, post_tokens: null }, session_id: sid(), uuid: crypto.randomUUID() });
+          compactBoundary();
         } else {
           showTool(it);
           const r = resultBlocks(it);
@@ -294,9 +304,12 @@ export function codexQuery({ prompt, options = {} }) {
       case "thread/tokenUsage/updated": {
         totals = tokenOf(p.tokenUsage?.total);
         contextWindow = p.tokenUsage?.modelContextWindow ?? contextWindow;
-        if (p.tokenUsage?.last) lastInput = tokenOf(p.tokenUsage.last);
-        // message_start 带「本次请求」的输入量,前端据此画上下文进度条,并撤掉「第 N 次重试」
-        streamEv({ type: "message_start", message: { model: model || "", usage: anthropicUsage(tokenOf(p.tokenUsage?.last)) } });
+        // 手动压缩请求的用量可能仍包含压缩前的历史。下一轮正常请求才是可展示的快照。
+        if (!manualCompact && p.tokenUsage?.last?.inputTokens > 0) {
+          lastInput = tokenOf(p.tokenUsage.last);
+          emit({ type: "system", subtype: "codex_context_usage", tokens: lastInput.inputTokens,
+            contextWindow, session_id: sid(), uuid: crypto.randomUUID() });
+        }
         break;
       }
       case "error": {
@@ -311,7 +324,8 @@ export function codexQuery({ prompt, options = {} }) {
         break;
       case "thread/compacted":
         // 压缩不一定以 turn/completed 收尾,这里也能结束本轮
-        if (!inTurn) break;
+        if (!inTurn || !manualCompact) break;
+        compactBoundary();
         endTurn({ status: "completed" });
         break;
       case "turn/completed": {
@@ -326,6 +340,10 @@ export function codexQuery({ prompt, options = {} }) {
     inTurn = false;
     for (const id of [...openText]) closeText(id);
     const failed = t.status === "failed";
+    if (manualCompact && !sawCompaction && t.status !== "completed") {
+      emit({ type: "system", subtype: "status", compact_result: "failed", compact_error: t.error?.message,
+        session_id: sid(), uuid: crypto.randomUUID() });
+    }
     if (failed) {
       const detail = t.error?.additionalDetails ? `\n${t.error.additionalDetails}` : "";
       assistant([{ type: "text", text: `⚠️ ${t.error?.message || "Codex 本轮出错"}${detail}` }], { model: "<synthetic>" });
@@ -402,9 +420,15 @@ export function codexQuery({ prompt, options = {} }) {
     lastText = "";
     inTurn = true;
     const done = new Promise((r) => (turnDone = r));
-    if (text.trim() === "/compact") {
+    manualCompact = text.trim() === "/compact";
+    sawCompaction = false;
+    if (manualCompact) {
       emit({ type: "system", subtype: "status", status: "compacting", session_id: sid(), uuid: crypto.randomUUID() });
-      await request("thread/compact/start", { threadId });
+      try {
+        await request("thread/compact/start", { threadId });
+      } catch (error) {
+        endTurn({ status: "failed", error: { message: error.message } });
+      }
     } else {
       const r = await request("turn/start", {
         threadId, input: toUserInput(content),

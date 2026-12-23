@@ -538,7 +538,7 @@ function moveSessionInIndex(idx, sessionId, groupId, beforeId) {
 // system 走白名单:前端(store.tsx 的 handleSdkMessage)只认这四种子类型,其余(hook_started /
 // hook_response / task_* / thinking_tokens / api_retry …)回放时一个分支都不匹配,纯噪音。
 // ⚠️ 前端新加 system 子类型的处理时,记得同步加进这里,否则历史里翻不到。
-const KEEP_SYSTEM = new Set(["init", "status", "compact_boundary", "background_tasks_changed"]);
+const KEEP_SYSTEM = new Set(["init", "status", "compact_boundary", "codex_context_usage", "background_tasks_changed"]);
 function keepInLog(msg) {
   if (msg?.type === "stream_event") return false;       // 流式增量:只用于实时显示,存了回放还会重复一遍
   if (msg?.type !== "system") return true;
@@ -709,12 +709,15 @@ function findMessages(query, sessionId, kind) {
         const text = part.text.replace(/\s+/g, " ").trim();
         const at = text.toLocaleLowerCase().indexOf(q);
         if (at < 0) continue;
-        out.push({ sessionId: entry.id, title: entry.title, kind: part.kind, text: snippet(text, at), ts: msg.timestamp || lastTs });
-        if (out.length >= 100) return out;
+        out.push({ sessionId: entry.id, title: entry.title, kind: part.kind, text: snippet(text, at), ts: msg.timestamp || lastTs, seq: out.length });
       }
     }
   }
-  return out;
+  // 新消息在前:先全量收齐再排,否则"前 100 条"只是索引靠前那几个会话里的老消息。
+  // 老日志同一轮共用一个 ts,按落盘顺序倒排兜底;没 ts 的沉底。
+  const tsOf = (r) => (r.ts ? +new Date(r.ts) || 0 : 0);
+  out.sort((a, b) => tsOf(b) - tsOf(a) || b.seq - a.seq);
+  return out.slice(0, 100).map(({ seq, ...r }) => r);
 }
 // 把 ssh 原始 stderr(含 @@@ banner)映射成简短可读的中文提示
 function sshErrHint(raw, keyPath) {
@@ -1906,8 +1909,11 @@ function contextSize(messages) {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     // 压缩是最后一个上下文事件:之后 assistant 的 usage 都是压缩前的体积,得用压缩后的
-    if (m.type === "system" && m.subtype === "compact_boundary" && m.compact_metadata?.post_tokens != null)
-      return m.compact_metadata.post_tokens;
+    if (m.type === "system" && m.subtype === "codex_context_usage") return m.tokens;
+    if (m.type === "system" && m.subtype === "compact_boundary") {
+      if (m.compact_metadata?.post_tokens != null) return m.compact_metadata.post_tokens;
+      if (m.compact_metadata?.context_usage_pending) return 0;
+    }
     if (m.type !== "assistant" || m.parent_tool_use_id) continue;
     const tokens = inputTokensOf(m.message?.usage);
     if (!tokens) continue;
@@ -3410,7 +3416,7 @@ wss.on("connection", (ws) => {
         break;
       }
       case "search_messages": {
-        send(ws, { type: "search_results", results: findMessages(m.query, m.sessionId, m.kind) });
+        send(ws, { type: "search_results", tag: m.tag, results: findMessages(m.query, m.sessionId, m.kind) });
         break;
       }
       case "ext_usage": { // 设置页 Skills / 插件 / MCP 的「近30天使用N次」:扫 Claude Code 转录,回每轮用到的键(见 extusage.mjs)

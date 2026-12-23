@@ -1,6 +1,6 @@
 import { WorkspaceTabs } from "./WorkspaceTabs";
 import { createContext, Fragment, useContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, isValidElement, type ComponentProps, type ReactNode } from "react";
-import { GitFork, GitBranch, ChevronRight, ChevronDown, Folder, Server, Puzzle, Plug, ArrowDown, Wrench, Check, Copy, X, CircleHelp, Lock, Image as ImageIcon, MessageSquare, Ban, Pin, Pencil, TriangleAlert, Loader2, Brain, RotateCcw, CornerDownRight, Paperclip, Reply, Star, ListChecks, Share2 } from "lucide-react";
+import { GitFork, GitBranch, ChevronRight, ChevronDown, Folder, Server, Puzzle, Plug, ArrowDown, Wrench, Check, Copy, X, CircleHelp, Lock, Image as ImageIcon, MessageSquare, Ban, Pin, Pencil, TriangleAlert, Loader2, Brain, RotateCcw, CornerDownRight, Paperclip, Reply, Star, ListChecks, Share2, Search } from "lucide-react";
 import { splitQuote, stripQuote, type Quote } from "../lib/quote";
 import { progressOf, fmtPct, fmtRate, stripOsc, unmark, type Progress } from "../lib/bgprogress";
 import { addFavorite, removeFavorite, favId, useFavoriteIds, type Favorite } from "../lib/favorites";
@@ -752,7 +752,7 @@ const pokeRepaint = (el: HTMLElement, top: () => number, ok: () => boolean = () 
 type ScrollPos = { top: number; cap: number; stick: boolean; ts: number; off: number };
 const scrollMem = new Map<string, ScrollPos>();
 
-export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { session: Session; onToggleInfo: (tab?: "project" | "branches" | "files") => void; onShowTurn: (anchor: number) => void; onOpenSettings: (tab?: string) => void }) {
+export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettings }: { session: Session; onToggleInfo: (tab?: "project" | "branches" | "files") => void; onSearch: () => void; onShowTurn: (anchor: number) => void; onOpenSettings: (tab?: string) => void }) {
   const { t } = useTranslation();
   const { state, respondPermission, sshReconnect, sshClose, configureSsh, chooseResume, bindProjectDir, requestGitInfo, runTerminal, listSshHosts, sendMessage, enqueuePending, loadOlderHistory } = useStore();
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -1261,6 +1261,8 @@ export function Chat({ session, onToggleInfo, onShowTurn, onOpenSettings }: { se
         {sshOn && sshState !== "connected" && <div className="workspace-status muted">{sshStateLabel}</div>}
         {/* onMouseDown 而非 onClick:WKWebView 里窗口/抽屉失焦后首次 click 会被吞(同 footer-row),mousedown 不会 */}
         {/* 默认开在「分支」:抽屉里最常看的是工作区改动/分支同步状态,不是项目信息 */}
+        {/* 闲聊和项目会话都有:只搜本会话,结果在右侧栏 */}
+        <button className="ghost topbar-search" title={`${t("搜索本会话")} ⌘K`} aria-label={t("搜索本会话")} onMouseDown={(e) => { if (e.button === 0) onSearch(); }}><Search size={15} /></button>
         {!session.casual && <button className="ghost details-trigger" onMouseDown={(e) => { if (e.button === 0) onToggleInfo("branches"); }}>{t("项目详情")} <ChevronRight size={13} /></button>}
         </div>
       </div>

@@ -335,7 +335,7 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
         </div>
         {/* 搜索框与新建按钮并排:搜索框 flex 伸缩,新建按钮定宽 —— 拖动侧栏只有搜索框变 */}
         <div className="search-row">
-          <button className="sidebar-search" {...btnPress(onSearch)}><span className="search-l"><Search size={14} /> {t("搜索")}</span> <kbd><span className="kbd-cmd">⌘</span>K</kbd></button>
+          <button className="sidebar-search" {...btnPress(onSearch)}><span className="search-l"><Search size={14} /> {t("搜索")}</span></button>
           <button className="new-session new-group" {...btnPress(() => createGroup(t("新分组")))} title={t("新建分组")} aria-label={t("新建分组")}><FolderPlus size={16} /></button>
           {/* 只有这个入口重播 logo 进场:删完最后一个会话之类也会落到空态,那种不算「开新头」 */}
           <button className="new-session" {...btnPress(() => { replayBrandIntro(); dispatch({ type: "go_home" }); })} title={t("新建会话")} aria-label={t("新建会话")}><Plus size={16} /></button>

@@ -30,7 +30,8 @@ export function UsageBar({ session, auto, mode, onPreset }:
     <>
       <div className="usage-bar">
         <ContextMeter key={JSON.stringify([session.id, session.info.model])} sid={session.id}
-          tokens={session.contextTokens} windowSize={ctxWindow} status={session.status} />
+          tokens={session.contextTokens} windowSize={ctxWindow} status={session.status}
+          usagePending={prov === "codex" && session.contextTokens === 0} />
         {hasLimits ? <>
           {!usage.session.absent && <LimitMeter label={winLabel(usage.session, "5h")} limit={usage.session} fetchedAt={fetchedAt} stale={stale} />}
           {!usage.weekly.absent && <LimitMeter label={winLabel(usage.weekly, "周")} limit={usage.weekly} fetchedAt={fetchedAt} stale={stale} />}

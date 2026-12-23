@@ -740,7 +740,7 @@ export function Composer({ session }: { session: Session }) {
     const sys = (text: string) => dispatch({ type: "append", id: session.id, item: { kind: "system", text, ts: Date.now() } });
     if (cmd === "/help") {
       const lines = commands.map((c) => `  ${c.cmd}${c.desc ? "  ·  " + t(c.desc) : ""}`);
-      sys(t("可用命令({{count}})\n{{body}}\n\n快捷键\n  /  命令面板 · ↑↓ 选 · Tab 补全 · ⏎ 执行\n  @  选项目文件 · # 选 skill(发送时转成显式调用)\n  ⏎ 发送 · Shift+⏎ 换行 · ↑ 翻输入历史\n  ! 前缀 在项目目录跑终端命令(!ssh 连远端)\n  ⌘K 搜索历史 · Esc/⌘C 打断运行", { count: commands.length, body: lines.join("\n") }));
+      sys(t("可用命令({{count}})\n{{body}}\n\n快捷键\n  /  命令面板 · ↑↓ 选 · Tab 补全 · ⏎ 执行\n  @  选项目文件 · # 选 skill(发送时转成显式调用)\n  ⏎ 发送 · Shift+⏎ 换行 · ↑ 翻输入历史\n  ! 前缀 在项目目录跑终端命令(!ssh 连远端)\n  ⌘K 搜索本会话 · Esc/⌘C 打断运行", { count: commands.length, body: lines.join("\n") }));
       return true;
     }
     if (cmd === "/cost") {

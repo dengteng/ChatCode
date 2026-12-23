@@ -76,7 +76,7 @@ interface State {
   usage: AccountUsage; // 账号级订阅限额(所有会话共享)
   usageKimi: AccountUsage; // Kimi 编程订阅限额(5h/周,独立接口)
   usageCodex: AccountUsage; // ChatGPT 订阅(Codex)限额(5h/周,codex app-server 读)
-  search: SearchResult[];
+  search: Record<string, SearchResult[]>; // 按 tag 分开存:全局搜索弹窗和会话内搜索侧栏可同时开着
   git: Record<string, GitInfo>;
   gitLog: Record<string, GitLogData>;   // 分支 Tab:提交拓扑图数据(按会话)
   gitDiff: Record<string, GitDiffData>; // 分支 Tab:最近一次两 ref 对比结果(按会话)
@@ -103,7 +103,7 @@ const emptyUsage: AccountUsage = { session: { usedPct: null, resetAt: null }, we
 const initial: State = {
   connected: false, index: [], groups: [], closed: [], sessions: {}, activeId: null,
   usage: emptyUsage, usageKimi: emptyUsage, usageCodex: emptyUsage,
-  search: [], git: {}, gitLog: {}, gitDiff: {}, gitCommitDetail: {}, gitFileDiff: {},
+  search: {}, git: {}, gitLog: {}, gitDiff: {}, gitCommitDetail: {}, gitFileDiff: {},
   auth: null, sshHosts: [], sshTests: {}, autoAllow: {}, permMode: {}, spend: {}, wallet: {}, justCreatedId: null,
   homeModels: [], homeModel: (() => { try { return localStorage.getItem(HOME_MODEL_KEY) || "default"; } catch { return "default"; } })(),
   homeEffort: (() => { try { return (localStorage.getItem(HOME_EFFORT_KEY) || null) as EffortLevel | null; } catch { return null; } })(),
@@ -134,7 +134,7 @@ type Action =
   | { type: "set_context"; id: string; contextTokens?: number; contextWindow?: number; fromModel?: string; allowShrink?: boolean } // 两者都可省,省的那个保持原值;fromModel = 本次 message_start 的模型,与主模型不符时丢弃;allowShrink = 允许下降(仅压缩用,主流单调递增)
   | { type: "attach_tokens"; id: string; tokensIn: number; tokensInUncached: number; tokensOut: number }
   | { type: "set_usage"; usage: AccountUsage | null; kimiUsage?: AccountUsage | null; codexUsage?: AccountUsage | null }
-  | { type: "search_results"; results: SearchResult[] }
+  | { type: "search_results"; tag: string; results: SearchResult[] }
   | { type: "auth_status"; status: AuthStatus }
   | { type: "ssh_hosts"; hosts: SshHost[] }
   | { type: "ssh_test"; id: string; ok: boolean; detail: string }
@@ -227,7 +227,7 @@ function reducer(s: State, a: Action): State {
         };
       return { ...s, usage: mergeU(s.usage, a.usage), usageKimi: mergeU(s.usageKimi, a.kimiUsage), usageCodex: mergeU(s.usageCodex, a.codexUsage) };
     }
-    case "search_results": return { ...s, search: a.results };
+    case "search_results": return { ...s, search: { ...s.search, [a.tag]: a.results } };
     case "auth_status": return { ...s, auth: a.status };
     case "home_models": return { ...s, homeModels: a.models };
     case "set_home_effort": { try { a.effort ? localStorage.setItem(HOME_EFFORT_KEY, a.effort) : localStorage.removeItem(HOME_EFFORT_KEY); } catch { /* 隐私模式 */ } return { ...s, homeEffort: a.effort }; }
@@ -608,7 +608,13 @@ function handleSdkMessage(dispatch: (a: Action) => void, id: string, msg: any, l
       auto: md.trigger === "auto",
       preTokens: md.pre_tokens, postTokens: md.post_tokens, durationMs: md.duration_ms,
     } });
-    if (md.post_tokens != null) dispatch({ type: "set_context", id, contextTokens: md.post_tokens, allowShrink: true });
+    if (md.post_tokens != null || md.context_usage_pending)
+      dispatch({ type: "set_context", id, contextTokens: md.post_tokens ?? 0, allowShrink: true });
+    return;
+  }
+  if (msg.type === "system" && msg.subtype === "codex_context_usage") {
+    dispatch({ type: "set_context", id, contextTokens: msg.tokens, contextWindow: msg.contextWindow ?? undefined, allowShrink: true });
+    if (live && stateRef?.current.sessions[id]?.apiRetry) dispatch({ type: "patch", id, patch: { apiRetry: null } });
     return;
   }
   // 流式:文本增量走 stream_event(仅实时会话)。回放历史(!live)必须跳过——旧日志里存了 stream_event,
@@ -806,7 +812,7 @@ interface Api {
   sshClose: (id: string) => void;
   configureSsh: (id: string, config: { host: string; username?: string; port?: string; keyPath?: string }) => void;
   bindProjectDir: (id: string, cwd: string) => void; // 闲聊会话挂上项目目录,变成项目会话
-  searchMessages: (query: string, sessionId?: string, kind?: "all" | "user" | "agent") => void;
+  searchMessages: (query: string, sessionId?: string, kind?: "all" | "user" | "agent", tag?: string) => void;
   requestAuthStatus: () => void;
   syncUiLang: (lang: string) => void; // 语言切换后同步给 sidecar
   refreshUsage: () => void; // 限额窗口重置时即时拉一次新用量
@@ -1048,7 +1054,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           case "auth_action_result":
             if (m.manual) window.alert(`本机无法自动拉起登录窗口,请在终端手动执行:\n${m.manual}`);
             break;
-          case "search_results": dispatch({ type: "search_results", results: m.results }); break;
+          case "search_results": dispatch({ type: "search_results", tag: m.tag || "panel", results: m.results }); break;
           case "git_info": dispatch({ type: "git_info", id: m.sessionId, info: m.info }); break;
           case "git_log": dispatch({ type: "git_log", id: m.sessionId, data: { commits: m.commits, heads: m.heads } }); break;
           case "git_diff": dispatch({ type: "git_diff", id: m.sessionId, data: { from: m.from, to: m.to, ahead: m.ahead, behind: m.behind, files: m.files, error: m.error } }); break;
@@ -1506,7 +1512,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     sshClose(id) { send({ type: "ssh_close", sessionId: id }); },
     configureSsh(id, config) { send({ type: "ssh_configure", sessionId: id, ...config }); },
     bindProjectDir(id, cwd) { send({ type: "casual_to_project", sessionId: id, cwd }); },
-    searchMessages(query, sessionId, kind) { send({ type: "search_messages", query, sessionId, kind }); },
+    searchMessages(query, sessionId, kind, tag = "panel") { send({ type: "search_messages", query, sessionId, kind, tag }); },
     requestAuthStatus() { send({ type: "auth_status" }); },
     syncUiLang(lang) { send({ type: "set_lang", lang }); }, // 语言切换后让 sidecar 同步出消息
     refreshUsage() { send({ type: "usage_refresh" }); },

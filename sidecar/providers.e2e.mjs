@@ -4,6 +4,7 @@
 //   PV_PROMPT="用 Bash 跑 ls" node sidecar/providers.e2e.mjs   # 换成要验的功能(保持一轮能完、输出短)
 //   PV_MODE=commit node sidecar/providers.e2e.mjs          # 验提交说明「AI 生成」走各家模型(一次直问,不起会话)
 //   PV_MODE=context node sidecar/providers.e2e.mjs         # 一轮结束后读取上下文构成
+//   PV_MODE=compact node sidecar/providers.e2e.mjs          # Codex 验压缩完成并恢复用量，其余厂商跑默认冒烟
 //   PV_MODE=bg node sidecar/providers.e2e.mjs              # 验后台命令还在跑时能接着回下一条消息(每家两轮)
 // key 从本机 ~/.ChatCode/settings.json 拷进临时数据目录,跑完删掉。
 import { spawn, execFileSync } from "node:child_process";
@@ -64,6 +65,9 @@ function runCommit(ws, provider, model) {
 function runOne(ws, provider, model) {
   return new Promise((resolve) => {
     let sid = null, text = "", used = "", bg = [], second = false;
+    const compact = process.env.PV_MODE === "compact" && provider === "codex";
+    let compactPhase = 0, compactBoundary = false, contextTokens = 0;
+    const prompt = (text) => ws.send(JSON.stringify({ type: "user_message", sessionId: sid, content: [{ type: "text", text }] }));
     const done = (ok, why) => { clearTimeout(t); ws.off("message", on); resolve({ provider, model, ok, why, used, text: text.trim().slice(0, 60) }); };
     const t = setTimeout(() => done(false, "超时 120s"), 120000);
     const on = (raw) => {
@@ -88,7 +92,27 @@ function runOne(ws, provider, model) {
         if (!second) { second = true; text = ""; ws.send(JSON.stringify({ type: "user_message", sessionId: sid, content: [{ type: "text", text: "只回复两个字母:ok。不要调用工具。" }] })); return; }
         for (const k of bg) ws.send(JSON.stringify({ type: "stop_task", sessionId: sid, taskId: k.task_id }));
       }
+      if (compact && s.type === "system") {
+        if (s.subtype === "compact_boundary") compactBoundary = !!s.compact_metadata?.context_usage_pending;
+        if (s.subtype === "codex_context_usage") contextTokens = s.tokens;
+      }
       if (s.type === "result") {
+        if (compact) {
+          if (s.subtype !== "success" || s.is_error) return done(false, `compact phase=${compactPhase}: ${s.subtype}`);
+          if (compactPhase === 0) {
+            if (!text.trim() || !contextTokens) return done(false, "缺初始回复或上下文用量");
+            compactPhase = 1; contextTokens = 0;
+            prompt("/compact");
+            return;
+          }
+          if (compactPhase === 1) {
+            if (!compactBoundary || contextTokens) return done(false, "压缩后未撤下旧用量");
+            compactPhase = 2; text = "";
+            prompt(PROMPT);
+            return;
+          }
+          return done(!!text.trim() && contextTokens > 0, `compact 完成，下一轮 context=${contextTokens}`);
+        }
         if (process.env.PV_MODE === "context" && s.subtype === "success" && !s.is_error && text.trim()) {
           ws.send(JSON.stringify({ type: "context_usage", sessionId: sid, rid: sid, preview: true }));
           return;
