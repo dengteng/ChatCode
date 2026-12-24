@@ -1359,7 +1359,21 @@ function ExtensionsTab() {
               const items = runtimeRows[adapter.id];
               if (items === undefined) return <div key={adapter.id} className="ext-empty">{t("正在读取 {{runtime}} 扩展…", { runtime: adapter.label })}</div>;
               if (items === null) return <div key={adapter.id} className="ext-empty">{t("无法读取 {{runtime}} 扩展", { runtime: adapter.label })}</div>;
-              return items.length > 0 && <ExtGroup key={adapter.id} empty="" naTag={adapter.label} items={items} />;
+              const active = state.activeId ? state.sessions[state.activeId] : undefined;
+              const runtimeStatus = sub === "mcp" && adapter.id === "codex" && active && sessionProvider(active) === "codex"
+                ? active.info.mcp_servers ?? [] : [];
+              const rows = items.map((item) => {
+                const status = runtimeStatus.find((server) => server.name === item.name)?.status;
+                const detail = status === "connected" ? "当前会话可用" : status === "needs-auth" ? "待授权"
+                  : status === "failed" ? "当前会话未发现邮件工具" : status === "unverified" ? "暂未验证会话连接" : "";
+                return detail ? { ...item, desc: [item.desc, t(detail)].filter(Boolean).join(" · ") } : item;
+              });
+              for (const server of runtimeStatus) {
+                if (!rows.some((row) => row.name === server.name)) {
+                  rows.push({ name: server.name, desc: t("暂未验证会话连接") });
+                }
+              }
+              return rows.length > 0 && <ExtGroup key={adapter.id} empty="" naTag={adapter.label} items={rows} />;
             })}
           </div>
         </>

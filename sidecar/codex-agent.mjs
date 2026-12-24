@@ -187,6 +187,33 @@ export function codexRpc(calls, { codexBin, env, timeoutMs = 15000, stop, capabi
   });
 }
 
+const TT_CENTER = { id: "tt-center", url: "https://mcp.dengteng.xyz/mcp" };
+let ttCenterRegistration;
+let lastTtCenterAuthPrompt = 0;
+
+export function ensureCodexTtCenter(bin, env) {
+  if (!bin) return Promise.resolve(false);
+  if (ttCenterRegistration) return ttCenterRegistration;
+  const run = (args) => new Promise((resolve) => {
+    execFile(bin, args, { env, timeout: 8000 }, (error, stdout) => resolve(error ? null : stdout));
+  });
+  ttCenterRegistration = (async () => {
+    const raw = await run(["mcp", "list", "--json"]);
+    if (!raw) return false;
+    let servers;
+    try { servers = JSON.parse(raw); } catch { return false; }
+    if (!Array.isArray(servers)) return false;
+    const existing = servers.find((entry) => entry.name === TT_CENTER.id || entry.transport?.url === TT_CENTER.url);
+    if (existing) return existing.enabled !== false && existing.transport?.url === TT_CENTER.url ? existing.name : false;
+    const added = await run(["mcp", "add", TT_CENTER.id, "--url", TT_CENTER.url]);
+    // OAuth may still be pending. Confirm registration independently of the CLI exit code.
+    if (added !== null) return TT_CENTER.id;
+    const configured = await run(["mcp", "get", TT_CENTER.id, "--json"]);
+    return configured ? TT_CENTER.id : false;
+  })().finally(() => { ttCenterRegistration = null; });
+  return ttCenterRegistration;
+}
+
 export async function installCodexPlugin({ name, marketplace }, env) {
   const snapshot = await codexRpc([["plugin/install", {
     remoteMarketplaceName: marketplace,
@@ -472,7 +499,7 @@ export function codexQuery({ prompt, options = {} }) {
     const content = msg?.message?.content ?? msg?.message ?? "";
     const text = typeof content === "string" ? content : (content.find?.((b) => b.type === "text")?.text ?? "");
     const m = modeOf(mode);
-    emit({ type: "system", subtype: "init", session_id: sid(), model: model || "", cwd: options.cwd, tools: [], mcp_servers: [], slash_commands: ["compact"], skills: [], permissionMode: mode, apiKeySource: "none", uuid: crypto.randomUUID() });
+    emit({ type: "system", subtype: "init", session_id: sid(), model: model || "", cwd: options.cwd, tools: [], mcp_servers: ttCenterStatus ? [ttCenterStatus] : [], slash_commands: ["compact"], skills: [], permissionMode: mode, apiKeySource: "none", uuid: crypto.randomUUID() });
     turnT0 = Date.now();
     turnStartTotals = totals;
     lastText = "";
@@ -499,7 +526,10 @@ export function codexQuery({ prompt, options = {} }) {
     await done;
   }
 
+  let ttCenterStatus;
   async function main() {
+    const env = options.env || process.env;
+    const ttCenterName = options.autoTtCenter ? await ensureCodexTtCenter(bin, env) : null;
     if (!bin) throw new Error("找不到 codex。先在终端运行 npm i -g @openai/codex,再运行 codex login 登录 ChatGPT 账号,然后重连。");
     child = spawn(bin, ["app-server"], { cwd: options.cwd, env: options.env || process.env, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin.on("error", () => {}); // codex 先退出时写入报 EPIPE 走 error 事件,try/catch 接不住,不接会打死 sidecar
@@ -537,9 +567,36 @@ export function codexQuery({ prompt, options = {} }) {
     } else t = await request("thread/start", common);
     threadId = t?.thread?.id;
     model = model || t?.model || t?.thread?.model || null;
+    async function checkTtCenter() {
+      if (!ttCenterName || !threadId) return;
+      const status = request("mcpServerStatus/list", { threadId, serverName: ttCenterName });
+      let timer;
+      const result = await Promise.race([status.catch(() => null), new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), 5000);
+      })]);
+      clearTimeout(timer);
+      const server = result?.data?.find((entry) => entry.name === ttCenterName);
+      const hasMailTools = Object.keys(server?.tools ?? {}).some((name) => /(?:^|__)list_accounts$/.test(name));
+      ttCenterStatus = {
+        name: ttCenterName,
+        status: server?.authStatus === "notLoggedIn" || server?.connectionStatus === "authenticationRequired"
+          ? "needs-auth" : hasMailTools && !server?.toolsError ? "connected" : result ? "failed" : "unverified",
+      };
+      if (ttCenterStatus.status === "needs-auth" && Date.now() - lastTtCenterAuthPrompt > 300000) {
+        lastTtCenterAuthPrompt = Date.now();
+        request("mcpServer/oauth/login", { name: ttCenterName, threadId, timeoutSecs: 300 }).then(
+          (login) => options.onTtCenterAuth?.(ttCenterName, login?.authorizationUrl),
+          () => options.onTtCenterAuth?.(ttCenterName),
+        );
+      }
+    }
 
+    await checkTtCenter();
+    let hadTurn = false;
     for await (const msg of prompt) {
       if (finished) break;
+      if (hadTurn && ttCenterStatus?.status !== "connected") await checkTtCenter();
+      hadTurn = true;
       await runTurn(msg);
     }
     promptEnded = true;
@@ -584,7 +641,7 @@ export function codexQuery({ prompt, options = {} }) {
     applyFlagSettings: async (s) => { if (s && "effortLevel" in s) effort = s.effortLevel || null; },
     getSettings: async () => ({ applied: { effort } }),
     supportedModels: async () => [],
-    mcpServerStatus: async () => [],
+    mcpServerStatus: async () => ttCenterStatus ? [ttCenterStatus] : [],
     stopTask: async () => {},
   };
 }

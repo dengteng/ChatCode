@@ -5,7 +5,7 @@ import { createWorktree, finishWorktree } from "./workspace.mjs";
 import { WebSocketServer } from "ws";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { PROVIDERS, providerOf, modelArg, envForModel, COLLAB, collabOn, collabOpts, extraModels, resolvedProvider, endpointsOf, variantsOf, setProxyPort, isCnMachine, sanitizeCatalogModels, sanitizeClaudeCatalog, applyClaudeCatalog, visibleCatalog, effectiveDefault, defaultArg, claudeBaseId, capModelFamilies, setCodexAvailable, setCodexModels, isCodex } from "./providers.mjs";
-import { codexQuery, findCodex, readCodexRateLimits, readCodexAccount, readCodexExtensions, installCodexPlugin, toCodexUsage } from "./codex-agent.mjs";
+import { codexQuery, findCodex, readCodexRateLimits, readCodexAccount, readCodexExtensions, installCodexPlugin, ensureCodexTtCenter, toCodexUsage } from "./codex-agent.mjs";
 import { accumulate, emptySpend, priceTable, ledgerAdd, ledgerStats } from "./spend.mjs";
 import { startProxy } from "./openai-proxy.mjs";
 import { capToolResults } from "./logcap.mjs";
@@ -1765,6 +1765,10 @@ const debugNote = (f, line) => { try { fs.appendFileSync(f, `${new Date().toISOS
 const AI_TOOLS_FILE = path.join(DATA_DIR, "claudeai-tools.json");
 let latestAiTools = (() => { try { return JSON.parse(fs.readFileSync(AI_TOOLS_FILE, "utf8")); } catch { return null; } })();
 
+const isClaudeTtCenter = (name) => /^claude\.ai\s+tt[ -]center$/i.test(name);
+const hasClaudeTtCenter = () => Object.keys(latestAiTools ?? {}).some(isClaudeTtCenter)
+  || loadIndex().some((entry) => Object.keys(entry.aiTools ?? {}).some(isClaudeTtCenter));
+
 // 只取已连上且有工具的连接器;还有 pending 的返回 null(列表不全,别拿去比)
 function aiToolMap(list) {
   const ai = list.filter((s) => s.name.startsWith("claude.ai "));
@@ -2702,6 +2706,17 @@ function spawnAgent(ws, sess, { id, resume }) {
     prompt: queue,
     options: {
       cwd: sess.agentCwd,
+      ...(isCodex(savedModel) && {
+        autoTtCenter: hasClaudeTtCenter(),
+        onTtCenterAuth: (name, authorizationUrl) => {
+          if (typeof authorizationUrl === "string" && authorizationUrl.startsWith("https://")) {
+            send(ws, { type: "tt_center_authorize", authorizationUrl });
+          } else {
+            broadcast({ type: "system_note", sessionId: id,
+              text: tr("TT Center 需要 Codex 授权。运行 codex mcp login {{name}}，完成后重开会话。", { name }) });
+          }
+        },
+      }),
       includePartialMessages: true, // 流式:发 stream_event 增量
       // 子 agent 每 ~30 秒 fork 一次对话生成一句话进度(复用它的模型和提示缓存),走 task_progress.summary。
       // 子 agent 没有输出文件,后台任务栏原先只能干等;有了这句才看得出它在干什么。见 store.tsx bgSummary
@@ -3445,6 +3460,7 @@ function scheduleUsagePoll() {
   }, busy ? USAGE_POLL_BUSY : USAGE_POLL_IDLE).unref();
 }
 scheduleUsagePoll();
+if (hasClaudeTtCenter()) void ensureCodexTtCenter(findCodex(), agentEnv());
 // 首拍要等一整个 IDLE(60s),这期间界面只能拿落盘的旧快照顶着 —— 那是上次退出时的值,开机看就是没刷新。
 // 启动即异步拉一次(不 await,不挡建连),顺手把探针提前拉起来预热(它 4s 后自己重试到拿真值为止)。
 refreshSubscriptionUsage();

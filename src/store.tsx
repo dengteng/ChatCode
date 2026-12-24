@@ -1,3 +1,4 @@
+import { openUrl } from "./native";
 import type { InstallRuntimePlugin, DiscoverExtensions, ExtensionEntry } from "./extensionAdapters";
 import { createContext, useContext, useEffect, useMemo, useReducer, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { flushSync } from "react-dom";
@@ -1107,6 +1108,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             patch: { ssh: m.ssh, ...(m.ssh?.status === "connected" ? {} : { termCwd: undefined }) } }); break;
           case "resume_prompt":
             dispatch({ type: "patch", id: m.sessionId, patch: { resumePrompt: { tokens: m.tokens, ageMs: m.ageMs } } });
+            break;
+          case "tt_center_authorize":
+            if (typeof m.authorizationUrl === "string" && m.authorizationUrl.startsWith("https://")) {
+              toast(i18n.t("请在浏览器完成 TT Center 授权"));
+              void openUrl(m.authorizationUrl);
+            }
             break;
           case "system_note":
             dispatch({ type: "append", id: m.sessionId, item: { kind: "system", text: m.text, ts: Date.now() } });
