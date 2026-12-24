@@ -1,6 +1,11 @@
 # chat-code
 
 ## 打包规矩（重要）
+- **默认只打 Apple Silicon（ARM64）包**。应用和内置 Node 都只保留 `arm64`。
+- 只有用户明确要求双架构时才包含 Intel。日常双架构包用
+  `NODE_ARCHS="arm64 x64" npx tauri build --target universal-apple-darwin`，照常签名。
+- 发行 DMG 默认显式用 `ARCHS=arm64 sh scripts/release-dmg.sh`。
+  明确要求双架构时，按交付形式用 `ARCHS="arm64 x64"` 分别出包，或用 `ARCHS=universal` 出通用包。
 - **每次完成改代码的任务后都自动打包**，不用等用户开口。
 - 改完代码只打包，**不要**自动 quit app / `pkill` / 覆盖 `/Applications`。
   原因：会搞坏用户其他会话里正在执行的任务。
@@ -8,7 +13,7 @@
   ```sh
   export APPLE_SIGNING_IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/{print $2; exit}')"
   [ -n "$APPLE_SIGNING_IDENTITY" ] || { echo "无可用签名证书，停手"; exit 1; }
-  PATH="$HOME/.cargo/bin:$PATH" npx tauri build
+  PATH="$HOME/.cargo/bin:$PATH" NODE_ARCHS=arm64 npx tauri build --target aarch64-apple-darwin
   ```
   （`cargo` 在 `~/.cargo/bin`，不在默认 PATH；身份从 keychain 现取，真名不落仓库）
 - 为什么非签不可：adhoc 包在 TCC 里靠 cdhash 认身份，每次重打包 cdhash 变，
@@ -16,8 +21,9 @@
   用开发者证书后 csreq 认 `com.chatcode.app` + 证书，重打包授权不掉。
 - 打完 `codesign -dvvv <app>` 自检：必须是 `Identifier=com.chatcode.app` +
   `Authority=Apple Development: …`，出现 `Signature=adhoc` 就是没签上，重来。
-- 打完只告诉用户新包路径，用户自己装：
-  `src-tauri/target/release/bundle/macos/ChatCode.app`
+- 默认包用 `lipo -archs` 分别检查应用主程序和内置 Node，两者都应只输出 `arm64`。
+- 打完只告诉用户新包路径，用户自己装。默认包在
+  `src-tauri/target/aarch64-apple-darwin/release/bundle/macos/ChatCode.app`。
 - 签名身份**不写进 `tauri.conf.json` / `package.json`**（会把开发者真名 + 证书 ID 提交进仓库）。
 
 ## 功能改动要过各家模型（重要）
