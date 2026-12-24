@@ -1,4 +1,7 @@
 {
+  "上游有新版本，内置 SDK 随 ChatCode 发布更新。": "A newer upstream version is available. The bundled SDK updates with ChatCode releases.",
+  "查看应用发布": "View app releases",
+  "更新指南": "Update guide",
   "请在浏览器完成 TT Center 授权": "Finish authorizing TT Center in your browser",
   "暂未验证会话连接": "Session connection unverified",
   "当前会话未发现邮件工具": "Mail tools unavailable in this session",

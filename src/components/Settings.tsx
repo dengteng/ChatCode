@@ -1,3 +1,4 @@
+import { RuntimeUpdates } from "./RuntimeUpdates";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
@@ -475,6 +476,7 @@ function AccountTab() {
             : <button className="primary" disabled={!c?.installed} {...btnPress(() => authAction("claude", "login"))}>{t("登录")}</button>}
         </div>
       </div>
+      <RuntimeUpdates auth={state.auth} provider="claude" />
 
       <div className="provider-row">
         <div className="provider-id"><ProviderLogo name="ChatGPT" cls="openai" ini="O" /><div><b>ChatGPT</b><div className="muted">{x?.version ? `OpenAI · codex v${x.version}` : "OpenAI · codex"}</div></div></div>
@@ -491,6 +493,7 @@ function AccountTab() {
                 {...btnPress(() => authAction("codex", "login"))}>{x && !x.installed ? t("安装并登录") : t("登录")}</button>}
         </div>
       </div>
+      <RuntimeUpdates auth={state.auth} provider="codex" />
 
       {shownProvs.map((m) => <ProviderRow key={m.id} meta={m} onEdit={(mode) => setEdit({ id: m.id, mode })} />)}
       {addable.length > 0 && (

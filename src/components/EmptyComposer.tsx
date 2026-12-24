@@ -1,3 +1,4 @@
+import { RuntimeUpdates } from "./RuntimeUpdates";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, ArrowUp, X, ChevronDown, Info, Folder, File, CornerLeftUp, Sparkles, History } from "lucide-react";
@@ -392,6 +393,7 @@ export function EmptyComposer() {
           </button>
           {modelMenu && (
             <div className="palette empty-model-menu">
+              <RuntimeUpdates auth={state.auth} />
               <div className="palette-scroll">
                 {state.homeModels.map((m) => {
                   const row = modelRow(state.homeModels, m), prov = modelProvider(m);

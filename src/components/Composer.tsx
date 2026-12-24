@@ -1,3 +1,4 @@
+import { RuntimeUpdates } from "./RuntimeUpdates";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Folder, File, CornerLeftUp, RotateCw, ChevronDown, X, Sparkles, Clock, Send, Reply } from "lucide-react";
 import { quoteBlock, splitQuote, type Quote } from "../lib/quote";
@@ -1475,6 +1476,7 @@ export function Composer({ session }: { session: Session }) {
       )}
       {modelMenu && (
         <div className="palette" ref={modelMenuRef}>
+          <RuntimeUpdates auth={state.auth} />
           {effortOpts.length > 0 && (
             <div className="effort-row">
               <span className="muted">effort</span>

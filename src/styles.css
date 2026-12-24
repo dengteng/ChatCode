@@ -2897,3 +2897,15 @@ body.dragging-session, body.dragging-session * { cursor: grabbing !important; us
 .session-search-hit { display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left; border: none; border-radius: 6px; background: transparent; padding: 8px; }
 .session-search-hit:hover { background: color-mix(in srgb, var(--accent) 16%, var(--panel)); }
 .session-search-meta { display: flex; justify-content: space-between; align-items: baseline; }
+
+.runtime-updates { display: grid; gap: 4px; margin-bottom: 10px; }
+.palette > .runtime-updates { margin-bottom: 0; border-bottom: 1px solid var(--border); }
+.runtime-update {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 10px; font-size: 12px;
+}
+.runtime-update button {
+  flex-shrink: 0; padding: 3px 8px; border-radius: 6px;
+  border: 1px solid var(--border); color: var(--accent); cursor: pointer;
+}
+.runtime-update button:hover { background: var(--agent); }
