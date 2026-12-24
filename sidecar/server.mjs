@@ -20,6 +20,7 @@ import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
+import { cliUpdateCommand, cliVersion } from "./runtime-update.mjs";
 import { extUsage } from "./extusage.mjs";
 
 // 一个漏接的 reject 不该掀掉整个后台:Node 默认直接退出,前端只能一直「正在重连」,所有会话跟着断。
@@ -1688,10 +1689,44 @@ async function authStatus() {
   }
   // catalogAt:远程模型清单上次拉成功的时刻(0 = 还没拉到过)。设置页拿它显示「上次更新」,
   // 让「立即刷新」这个按钮有个可对照的状态,而不是点完只看见一句 toast。
-  return { claude, github, codex, providers, cnEndpoint: !!settings.cnEndpoint, catalogAt: settings.modelCatalogAt || 0,
+  return { claude, github, codex, providers, cliUpdate: {
+    claude: !!cliUpdateCommand("claude", CLAUDE_BIN), codex: !!cliUpdateCommand("codex", findCodex()),
+  }, cnEndpoint: !!settings.cnEndpoint, catalogAt: settings.modelCatalogAt || 0,
     resumeMode: settings.resumeMode === "summary" || settings.resumeMode === "full" ? settings.resumeMode : "ask",
     autoResume: settings.autoResume === true, collab: settings.collab !== false,
     debugBrowser: settings.debugBrowser || "", browsers: browserOptions() };
+}
+
+let updatingCli = null;
+async function updateCli(ws, runtime) {
+  const reply = (result) => send(ws, { type: "cli_update_result", runtime, ...result });
+  if (updatingCli) return reply({ error: "busy" });
+
+  const launcher = runtime === "claude" ? CLAUDE_BIN : findCodex();
+  const command = cliUpdateCommand(runtime, launcher);
+  if (!command) return reply({ error: "unsupported" });
+
+  updatingCli = runtime;
+  broadcast({ type: "cli_update_state", updating: runtime });
+  let version;
+  try {
+    const home = os.homedir();
+    const before = cliVersion((await execOut(launcher, ["--version"], home)).stdout);
+    if (!before) return reply({ error: "version" });
+
+    const result = await execOut(command.bin, command.args, home, command.env, 5 * 60_000);
+    const installed = await execOut(launcher, ["--version"], home);
+    version = installed.ok ? cliVersion(installed.stdout) : undefined;
+    if (!result.ok) {
+      const code = result.err?.killed ? "timeout" : result.err?.code;
+      return reply({ error: code === "timeout" ? "timeout" : "command", code });
+    }
+    if (!version) return reply({ error: "version" });
+    reply({ version, changed: version !== before });
+  } finally {
+    updatingCli = null;
+    broadcast({ type: "cli_update_state", updating: null, runtime, version });
+  }
 }
 
 // 新发布但 SDK supportedModels 还没上报(后端按账户放量,菜单里看不到)的 Claude 模型手动补进来。
@@ -3478,6 +3513,7 @@ wss.on("connection", (ws) => {
   ws.on("error", (e) => console.error("[ws] 客户端出错:", e.message));
 
   send(ws, indexPayload());
+  send(ws, { type: "cli_update_state", updating: updatingCli });
   if (lastUsage || lastKimiUsage || lastCodexUsage) send(ws, { type: "usage", usage: lastUsage, kimiUsage: lastKimiUsage, codexUsage: lastCodexUsage });
   else { refreshSubscriptionUsage(); refreshKimiUsage(); refreshCodexUsage(); }
   send(ws, { type: "wallet", wallet: walletPayload() }); // 今日/本月来自落盘账本,新窗口开着就有
@@ -4253,6 +4289,11 @@ wss.on("connection", (ws) => {
           send(ws, { type: "terminal_result", sessionId: m.sessionId, command: tr("退出远程连接"), cwd: local, cwdChanged: true,
             output: tr("✅ 已切回本地目录,后续 ! 命令在本地执行"), exitCode: 0 });
         }
+        break;
+      }
+      case "cli_update": {
+        if (m.runtime !== "claude" && m.runtime !== "codex") break;
+        updateCli(ws, m.runtime).catch(() => send(ws, { type: "cli_update_result", runtime: m.runtime, error: "command" }));
         break;
       }
       case "auth_status": {

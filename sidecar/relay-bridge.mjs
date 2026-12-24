@@ -61,6 +61,7 @@ export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, 
   }
 
   function toLocal(cid, data) {
+    if (data?.type === "cli_update") return; // 全局 CLI 更新只允许在本机界面发起。
     const entry = locals.get(cid);
     if (!entry) return; // app_msg 早于 app_open：正常情况下 relay 保证顺序，忽略即可
     const s = JSON.stringify(data);

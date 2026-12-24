@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { fetch } from "@tauri-apps/plugin-http";
 import { openUrl } from "../native";
 import { btnPress } from "../lib/utils";
+import { useStore } from "../store";
 import { SDK_VERSION } from "../version";
 import type { AuthStatus } from "../types";
 
@@ -80,6 +81,7 @@ export function RuntimeUpdates({ auth, provider }: {
   provider?: "claude" | "codex";
 }) {
   const { t } = useTranslation();
+  const { state: { connected, cliUpdating }, updateCli } = useStore();
   const [latest, setLatest] = useState<Versions>({});
   const claude = provider !== "codex";
   const codex = provider !== "claude" && !!auth?.codex?.version;
@@ -114,7 +116,10 @@ export function RuntimeUpdates({ auth, provider }: {
     <div className="runtime-updates">
       {updates.map(({ runtime, from, to }) => {
         const pkg = PACKAGES[runtime];
-        const action = runtime === "sdk" ? t("查看应用发布") : t("更新指南");
+        const canUpdate = runtime !== "sdk" && !!auth?.cliUpdate?.[runtime];
+        const busy = cliUpdating === runtime;
+        const action = runtime === "sdk" ? t("查看应用发布")
+          : busy ? t("更新中…") : canUpdate ? t("更新") : t("更新指南");
         return (
           <div className="runtime-update" key={runtime}>
             <div>
@@ -122,7 +127,11 @@ export function RuntimeUpdates({ auth, provider }: {
               {runtime === "sdk" && <div className="muted">{t("上游有新版本，内置 SDK 随 ChatCode 发布更新。")}</div>}
             </div>
             <button type="button" aria-label={`${pkg.name} · ${action}`}
-              {...btnPress(() => openUrl(pkg.url))}>
+              disabled={canUpdate && (!connected || !!cliUpdating)}
+              {...btnPress(() => {
+                if (runtime !== "sdk" && canUpdate) updateCli(runtime);
+                else openUrl(pkg.url);
+              })}>
               {action}
             </button>
           </div>

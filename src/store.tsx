@@ -3,7 +3,7 @@ import type { InstallRuntimePlugin, DiscoverExtensions, ExtensionEntry } from ".
 import { createContext, useContext, useEffect, useMemo, useReducer, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
-import type { AccountUsage, AuthStatus, ClosedEntry, ContextUsage, EffortLevel, GitCommitDetail, GitDiffData, GitInfo, GitLogData, IndexEntry, LimitUsage, ModelInfo, PermissionSuggestion, ResumeChoice, SearchResult, Session, SessionGroup, SessionInfo, Spend, SshHost, TimelineItem, Wallet } from "./types";
+import type { AccountUsage, AuthStatus, CliRuntime, ClosedEntry, ContextUsage, EffortLevel, GitCommitDetail, GitDiffData, GitInfo, GitLogData, IndexEntry, LimitUsage, ModelInfo, PermissionSuggestion, ResumeChoice, SearchResult, Session, SessionGroup, SessionInfo, Spend, SshHost, TimelineItem, Wallet } from "./types";
 import { sessionProvider, modelName, modelLabel, modelInList, homeModelRow, modelProvider, ARCHIVE_ID } from "./types";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { toast, dismissToast } from "./components/Toast";
@@ -84,6 +84,7 @@ interface State {
   gitDiff: Record<string, GitDiffData>; // 分支 Tab:最近一次两 ref 对比结果(按会话)
   gitCommitDetail: Record<string, GitCommitDetail>; // 拓扑图点开的那个提交的详情(按会话)
   gitFileDiff: Record<string, { from: string; to: string; file: string; patch: string; clipped?: boolean; error?: string }>; // 对比视图点开的单文件 patch(clipped=文件太大,只给了改动附近的上下文)
+  cliUpdating: CliRuntime | null;
   auth: AuthStatus | null;                          // 设置:账号登录状态
   sshHosts: SshHost[];                              // 设置:全局 SSH 主机预设
   sshTests: Record<string, { ok: boolean; detail: string }>; // 预设连通性测试结果(按 host id)
@@ -106,7 +107,7 @@ const initial: State = {
   connected: false, index: [], groups: [], closed: [], sessions: {}, activeId: null,
   usage: emptyUsage, usageKimi: emptyUsage, usageCodex: emptyUsage,
   search: {}, git: {}, gitLog: {}, gitDiff: {}, gitCommitDetail: {}, gitFileDiff: {},
-  auth: null, sshHosts: [], sshTests: {}, autoAllow: {}, permMode: {}, spend: {}, wallet: {}, justCreatedId: null,
+  auth: null, cliUpdating: null, sshHosts: [], sshTests: {}, autoAllow: {}, permMode: {}, spend: {}, wallet: {}, justCreatedId: null,
   homeModels: [], homeModel: (() => { try { return localStorage.getItem(HOME_MODEL_KEY) || "default"; } catch { return "default"; } })(),
   homeEffort: (() => { try { return (localStorage.getItem(HOME_EFFORT_KEY) || null) as EffortLevel | null; } catch { return null; } })(),
 };
@@ -138,6 +139,7 @@ type Action =
   | { type: "set_usage"; usage: AccountUsage | null; kimiUsage?: AccountUsage | null; codexUsage?: AccountUsage | null }
   | { type: "search_results"; tag: string; results: SearchResult[] }
   | { type: "auth_status"; status: AuthStatus }
+  | { type: "cli_update_state"; updating: CliRuntime | null; runtime?: CliRuntime; version?: string }
   | { type: "ssh_hosts"; hosts: SshHost[] }
   | { type: "ssh_test"; id: string; ok: boolean; detail: string }
   | { type: "set_auto_allow"; id: string; on: boolean }
@@ -231,6 +233,13 @@ function reducer(s: State, a: Action): State {
     }
     case "search_results": return { ...s, search: { ...s.search, [a.tag]: a.results } };
     case "auth_status": return { ...s, auth: a.status };
+    case "cli_update_state": {
+      const account = a.runtime && s.auth?.[a.runtime];
+      const auth = account && a.runtime && a.version
+        ? { ...s.auth!, [a.runtime]: { ...account, version: a.version } }
+        : s.auth;
+      return { ...s, auth, cliUpdating: a.updating };
+    }
     case "home_models": return { ...s, homeModels: a.models };
     case "set_home_effort": { try { a.effort ? localStorage.setItem(HOME_EFFORT_KEY, a.effort) : localStorage.removeItem(HOME_EFFORT_KEY); } catch { /* 隐私模式 */ } return { ...s, homeEffort: a.effort }; }
     case "set_home_model": { try { localStorage.setItem(HOME_MODEL_KEY, a.model); } catch { /* 隐私模式 */ } return { ...s, homeModel: a.model }; }
@@ -816,6 +825,7 @@ interface Api {
   bindProjectDir: (id: string, cwd: string) => void; // 闲聊会话挂上项目目录,变成项目会话
   searchMessages: (query: string, sessionId?: string, kind?: "all" | "user" | "agent", tag?: string) => void;
   requestAuthStatus: () => void;
+  updateCli: (runtime: CliRuntime) => void;
   syncUiLang: (lang: string) => void; // 语言切换后同步给 sidecar
   refreshUsage: () => void; // 限额窗口重置时即时拉一次新用量
   refreshModelCatalog: () => void; // 设置里手动拉远程模型清单(绕过一天的 TTL)
@@ -966,6 +976,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ws.onclose = (ev) => {
         console.warn(`[ws] 断开 code=${ev.code} reason=${ev.reason || "(空)"} wasClean=${ev.wasClean}`);
         dispatch({ type: "connected", v: false });
+        dispatch({ type: "cli_update_state", updating: null });
         interruptAcks.clear(); // 回执随连接一起丢了,别把队列永远按住
         prefetched.current = false;
         olderInflight.clear(); // 要更早历史的请求跟着断线丢了,不清的话往上翻永远停在"加载中"
@@ -1025,6 +1036,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // 两条通路都指向「对端队列」这一栏 —— 本机自己的队列是前端 pending,不会经这两条回来,不重复。
           case "msg_queue": dispatch({ type: "set_peer_queue", id: m.sessionId, items: (m.items || []).map((x: any) => ({ ...x, srv: true })) }); break; // srv:sidecar 真队列,能取消
           case "peer_pending": dispatch({ type: "set_peer_queue", id: m.sessionId, items: m.items || [] }); break;
+          case "cli_update_state":
+            dispatch({ type: "cli_update_state", updating: m.updating, runtime: m.runtime, version: m.version });
+            break;
+          case "cli_update_result": {
+            const name = m.runtime === "claude" ? "Claude Code CLI" : "Codex CLI";
+            if (m.error) {
+              const reason = m.error === "busy" ? i18n.t("已有 CLI 正在更新")
+                : m.error === "unsupported" ? i18n.t("请按更新指南手动更新")
+                : m.error === "version" ? i18n.t("无法读取已安装版本")
+                : m.error === "timeout" ? i18n.t("更新命令超时")
+                : m.code ? i18n.t("更新命令退出（{{code}}）", { code: m.code })
+                : i18n.t("更新命令执行失败");
+              toast(i18n.t("{{name}} 更新失败：{{reason}}", { name, reason }), "error");
+            } else {
+              toast(i18n.t(m.changed ? "{{name}} 已更新至 {{version}}" : "{{name}} 当前渠道暂无更新（{{version}}）",
+                { name, version: m.version }), m.changed ? "success" : "info");
+            }
+            break;
+          }
           case "auth_status": {
             // 旧版开关存在 localStorage(只这台电脑的前端能用);搬进 sidecar 后让它一次性迁过去
             if (localStorage.getItem("ChatCode-auto-resume-quota") !== null) {
@@ -1534,6 +1564,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     bindProjectDir(id, cwd) { send({ type: "casual_to_project", sessionId: id, cwd }); },
     searchMessages(query, sessionId, kind, tag = "panel") { send({ type: "search_messages", query, sessionId, kind, tag }); },
     requestAuthStatus() { send({ type: "auth_status" }); },
+    updateCli(runtime) {
+      if (stateRef.current.cliUpdating) return;
+      if (!send({ type: "cli_update", runtime })) return;
+      dispatch({ type: "cli_update_state", updating: runtime });
+    },
     syncUiLang(lang) { send({ type: "set_lang", lang }); }, // 语言切换后让 sidecar 同步出消息
     refreshUsage() { send({ type: "usage_refresh" }); },
     refreshModelCatalog() {

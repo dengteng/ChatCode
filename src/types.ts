@@ -375,7 +375,10 @@ export interface ProviderState {
                                   // 随探测结果变:同一家换把 key 可能从订阅翻成按量
 }
 // 设置:账号登录状态(Claude + GitHub + 其他 LLM provider)
+export type CliRuntime = "claude" | "codex";
+
 export interface AuthStatus {
+  cliUpdate?: Partial<Record<CliRuntime, boolean>>;
   claude: { installed: boolean; loggedIn: boolean; method: string; version?: string; credAt?: number }; // version = 实际在用的 claude CLI 版本;credAt = 钥匙串里凭证最后写入时刻(ms),判"登录失效后重新登录过没有"
 
   github: { installed: boolean; loggedIn: boolean; account?: string; detail?: string };
