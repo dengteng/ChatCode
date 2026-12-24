@@ -10,3 +10,4 @@
 - [project-vault-publish-artifacts](project-vault-publish-artifacts.md) — 打包/出图产物一律自动上传到 tt-knowledge 的 dengtengly@gmail.com 空间，各项目共用一套 vault 客户端
 # chat-code 项目记忆索引
 - [project-cloud-sync](project-cloud-sync.md) — 云端登录/版本/同步架构 + 部署前提(migrate、填域名、projectId)
+- [ChatGPT 订阅不采用（本机版）](project-openai-subscription-decision.local-copy.md) — 评估并跑通过,但用户决定不采用;附代理进程规则的坑;12-16 P1+P2 已接 codex app-server,Plus、Free 真账号都已跑通;菜单按账号 model/list 动态生成
