@@ -834,7 +834,7 @@ function AboutTab() {
 
 // mkt:插件所属市场。同名插件可以来自不同市场(如 superpowers@superpowers 与 superpowers@superpowers-dev),
 // 只按 name 找就会把开关点到另一个同名插件上("已经是停用的"报错)。行的身份、React key 都得带上它。
-type ExtRow = { name: string; desc: string; status?: string; path?: string; url?: string; on?: boolean; project?: string; mkt?: string; synced?: boolean; uses?: number; update?: string }; // update:skill 是有新提交的仓库地址;插件恒有(点了才去查)
+type ExtRow = { name: string; desc: string; status?: string; configuredEnabled?: boolean; path?: string; url?: string; on?: boolean; project?: string; mkt?: string; synced?: boolean; uses?: number; update?: string }; // update:skill 是有新提交的仓库地址;插件恒有(点了才去查)
 
 // 项目名标签最多 10 个字符,超长省略号截断(完整名放 title 里)
 const shortProject = (s: string) => (s.length > 10 ? s.slice(0, 10) + "…" : s);
@@ -893,6 +893,9 @@ function ExtGroup({ items, empty, onToggle, onDelete, onUpdate, naTag, naHint }:
                 {it.on === undefined && it.synced
                   ? <span className="ext-tag na" title={t("claude.ai 同步下发的技能,请到 claude.ai 里管理;本地停用会被下次同步覆盖")}>claude.ai</span>
                   : it.on === undefined && naTag && <span className="ext-tag na" title={naHint ? t(naHint) : undefined}>{t(naTag)}</span>}
+                {it.configuredEnabled !== undefined && <span className="ext-tag na">
+                  {t(it.configuredEnabled ? "已启用" : "已停用")}
+                </span>}
                 {!!it.uses && <span className="ext-uses">{t("近30天使用{{count}}次", { count: it.uses })}</span>}
               </span>
               {editing === it.name ? (
@@ -1265,6 +1268,18 @@ function ExtensionsTab() {
       .sort((a, b) => (+!!exts?.skillPath[a] - +!!exts?.skillPath[b]) || a.localeCompare(b)),
     [loadedSkills, exts, gone]);
   const [sub, setSub] = useState<"skills" | "plugins" | "mcp" | "market">("skills");
+  const [codexMcp, setCodexMcp] = useState<[string, boolean][]>();
+  const [codexMcpError, setCodexMcpError] = useState(false);
+  useEffect(() => {
+    if (sub !== "mcp") return;
+    let live = true;
+    invoke<[string, boolean][]>("list_codex_mcp").then(rows => {
+      if (live) { setCodexMcp(rows); setCodexMcpError(false); }
+    }).catch(() => {
+      if (live) setCodexMcpError(true);
+    });
+    return () => { live = false; };
+  }, [sub]);
   const TABS: [typeof sub, string][] = [["skills", "Skills"], ["plugins", "Plugin"], ["mcp", "MCP"], ["market", "市场"]];
 
   const checkUpdates = async () => {
@@ -1337,19 +1352,26 @@ function ExtensionsTab() {
                 await uninstallPlugin(it.name, it.mkt || "");
                 await after(t("已卸载 {{name}}", { name: it.name }));
               }} />}
-            {sub === "mcp" && <ExtGroup empty={exts ? "未配置 MCP" : "读取中…"}
-              naTag="claude.ai" naHint="claude.ai 下发的远程连接器,本地没有配置文件,请到 claude.ai 里管理"
-              items={mcpNames.map((n) => ({ name: n, status: loadedMcp.find((s) => s.name === n)?.status, url: exts?.mcpUrl[n], on: exts?.mcpMeta[n]?.on, desc: exts?.mcpDesc[n] || (isCloudMcp(n) ? t("claude.ai 远程连接器") : ""), uses: usage?.mcp(n) }))}
-              onToggle={async (it) => {
-                const m = exts?.mcpMeta[it.name]; if (!m) return;
-                await setMcpOn(it.name, m.scope, m.config, !it.on, m.cwd);
-                await after(it.on ? t("已停用 {{name}}", { name: it.name }) : t("已启用 {{name}}", { name: it.name }));
-              }}
-              onDelete={async (it) => {
-                const m = exts?.mcpMeta[it.name]; if (!m) return;
-                await removeMcp(it.name, m.scope, !!it.on, m.cwd);
-                await after(t("已删除 {{name}}", { name: it.name }));
-              }} />}
+            {sub === "mcp" && <>
+              {(mcpNames.length > 0 || !codexMcp?.length) && <ExtGroup empty={exts && (codexMcp || codexMcpError) ? "未配置 MCP" : "读取中…"}
+                naTag="claude.ai" naHint="claude.ai 下发的远程连接器,本地没有配置文件,请到 claude.ai 里管理"
+                items={mcpNames.map((n) => ({ name: n, status: loadedMcp.find((s) => s.name === n)?.status, url: exts?.mcpUrl[n], on: exts?.mcpMeta[n]?.on, desc: exts?.mcpDesc[n] || (isCloudMcp(n) ? t("claude.ai 远程连接器") : ""), uses: usage?.mcp(n) }))}
+                onToggle={async (it) => {
+                  const m = exts?.mcpMeta[it.name]; if (!m) return;
+                  await setMcpOn(it.name, m.scope, m.config, !it.on, m.cwd);
+                  await after(it.on ? t("已停用 {{name}}", { name: it.name }) : t("已启用 {{name}}", { name: it.name }));
+                }}
+                onDelete={async (it) => {
+                  const m = exts?.mcpMeta[it.name]; if (!m) return;
+                  await removeMcp(it.name, m.scope, !!it.on, m.cwd);
+                  await after(t("已删除 {{name}}", { name: it.name }));
+                }} />}
+              {!!codexMcp?.length && <ExtGroup empty="未配置 MCP" naTag="Codex"
+                items={codexMcp.map(([name, enabled]) => ({
+                  name, desc: "", configuredEnabled: enabled,
+                }))} />}
+              {codexMcpError && <div className="ext-empty">{t("无法读取 Codex MCP 配置")}</div>}
+            </>}
           </div>
         </>
       )}

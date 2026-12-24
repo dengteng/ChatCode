@@ -9,6 +9,7 @@ dependencies = [
  "base64 0.22.1",
  "objc2",
  "objc2-foundation",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
