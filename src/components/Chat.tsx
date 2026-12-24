@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { rawHtml, isImg, dataUrl } from "../lib/mdhtml";
-import { decodeMarkdownPath, rehypeProsePaths } from "../lib/prosepath";
+import { decodeMarkdownPath, fileReferencePath, rehypeProsePaths } from "../lib/prosepath";
 import { selectionClip, clipText, clipHtml, type Clip } from "../lib/selclip";
 import { invoke } from "@tauri-apps/api/core";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -151,7 +151,7 @@ const hostOf = (s: string) => s.split("@").pop();
 
 // 菜单用 portal 挂到 body + fixed 定位 —— 否则在 <pre>/overflow 容器里会被裁掉,弹不出来。
 // label/onActivate:别处(每轮改动卡片)借这个悬浮菜单时,自定义显示内容和点击行为
-export function PathToken({ raw, cwd, isUrl, prefix, label, onActivate }: { raw: string; cwd: string; isUrl: boolean; prefix?: string; label?: ReactNode; onActivate?: () => void }) {
+export function PathToken({ raw: reference, cwd, isUrl, prefix, label, onActivate }: { raw: string; cwd: string; isUrl: boolean; prefix?: string; label?: ReactNode; onActivate?: () => void }) {
   const { t } = useTranslation();
   const ssh = useContext(SshCtx);
   const mode = useContext(PathMode);
@@ -162,7 +162,8 @@ export function PathToken({ raw, cwd, isUrl, prefix, label, onActivate }: { raw:
   const token = useRef<HTMLSpanElement>(null);
   const menuRef = useRef<HTMLSpanElement>(null);
   const primaryRef = useRef<HTMLButtonElement>(null); // 最常用的按钮,要落在光标正下方
-  const href = webHref(raw, isUrl);   // 非 null = 在线链接
+  const href = webHref(reference, isUrl);
+  const raw = href ? reference : fileReferencePath(reference, isEditable);   // 非 null = 在线链接
   const isWeb = href !== null;
   const fixed: Where | "probe" = prefix !== undefined ? (ssh && hostOf(prefix) === hostOf(ssh.host) ? "remote" : "none")
     : !ssh ? "local" : mode !== "auto" ? mode : "probe";
@@ -261,7 +262,7 @@ export function PathToken({ raw, cwd, isUrl, prefix, label, onActivate }: { raw:
         toggle(e.clientX, e.clientY + 6);
       }}>
       {fixed === "remote" && <Server size={11} className="path-remote-icon" />}
-      <span className="path-token-label">{label ?? (prefix !== undefined ? `${prefix}:${raw}` : raw)}</span>
+      <span className="path-token-label">{label ?? (prefix !== undefined ? `${prefix}:${reference}` : reference)}</span>
       {menu && createPortal(
         <span ref={menuRef} className={`path-actions ${where === "both" ? "stacked" : ""}`}
           style={{ left: pos ? pos.left : menu.cx, top: pos?.top ?? menu.y, paddingTop: 4, visibility: pos ? "visible" : "hidden" }}
@@ -675,7 +676,7 @@ export function makeMdComponents(cwd: string) {
       const { url, rest } = splitAutoLink(href, children);
       const isUrl = /^(https?:\/\/|mailto:)/i.test(url);
       const isPath = !node?.properties.dataProsePath && !webHref(url, isUrl) && !/^(?:[a-z][\w+.-]*:|#|\/\/)/i.test(url);
-      return <><PathToken raw={isPath ? decodeMarkdownPath(url) : url} cwd={cwd} isUrl={isUrl} />{rest}</>;
+      return <><PathToken raw={isPath ? decodeMarkdownPath(url) : url} cwd={cwd} isUrl={isUrl} label={isPath ? children : undefined} />{rest}</>;
     },
     code: ({ children }: { children?: ReactNode }) => {
       const text = String(children ?? "");

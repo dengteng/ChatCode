@@ -1,6 +1,6 @@
 // prosePaths 自检。跑法(零新依赖):
 //   npx esbuild src/lib/prosepath.check.ts --bundle --format=esm | node --input-type=module
-import { decodeMarkdownPath, prosePaths } from "./prosepath";
+import { decodeMarkdownPath, fileReferencePath, prosePaths } from "./prosepath";
 
 // 和 Chat.tsx 的 proseOk 同形:绝对路径看首段,相对路径看扩展名
 const ok = (raw: string) => /^~\//.test(raw) || (raw.startsWith("/") ? /^\/(Users|tmp)\//.test(raw) : /\.(ts|tsx|md|dmg)$/.test(raw));
@@ -27,4 +27,11 @@ for (const [href, expected] of [
   ["/tmp/100%.xlsx", "/tmp/100%.xlsx"],
 ]) {
   if (decodeMarkdownPath(href) !== expected) throw new Error(`路径解码错误: ${href}`);
+}
+
+const ref = "/Users/a/chatcode/docs/memory/project-two-macs-memory-split.md";
+for (const value of [ref, ref + ":11", ref + ":11:3"]) {
+  if (fileReferencePath(value, (p) => p.endsWith(".md")) !== ref) {
+    throw new Error("File reference lost its full filename");
+  }
 }

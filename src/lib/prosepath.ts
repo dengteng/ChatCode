@@ -29,6 +29,13 @@ export function prosePaths(text: string, ok: (raw: string) => boolean): Piece[] 
   return out;
 }
 
+// File references may carry a source line (and optional column). Keep the
+// suffix in the label, while filesystem operations receive the filename.
+export function fileReferencePath(raw: string, isFile: (path: string) => boolean): string {
+  const match = /^(.*\.[A-Za-z][\w-]*):[1-9]\d*(?::[1-9]\d*)?$/.exec(raw);
+  return match && isFile(match[1]) ? match[1] : raw;
+}
+
 // Markdown 的链接目标会经过 URI 编码。本地路径还原一次后才能交给文件菜单。
 export function decodeMarkdownPath(href: string): string {
   try {
