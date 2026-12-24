@@ -5,7 +5,7 @@ import { createWorktree, finishWorktree } from "./workspace.mjs";
 import { WebSocketServer } from "ws";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { PROVIDERS, providerOf, modelArg, envForModel, COLLAB, collabOn, collabOpts, extraModels, resolvedProvider, endpointsOf, variantsOf, setProxyPort, isCnMachine, sanitizeCatalogModels, sanitizeClaudeCatalog, applyClaudeCatalog, visibleCatalog, effectiveDefault, defaultArg, claudeBaseId, capModelFamilies, setCodexAvailable, setCodexModels, isCodex } from "./providers.mjs";
-import { codexQuery, findCodex, readCodexRateLimits, readCodexAccount, toCodexUsage } from "./codex-agent.mjs";
+import { codexQuery, findCodex, readCodexRateLimits, readCodexAccount, readCodexExtensions, installCodexPlugin, toCodexUsage } from "./codex-agent.mjs";
 import { accumulate, emptySpend, priceTable, ledgerAdd, ledgerStats } from "./spend.mjs";
 import { startProxy } from "./openai-proxy.mjs";
 import { capToolResults } from "./logcap.mjs";
@@ -15,6 +15,7 @@ import { listDir, sendFile } from "./workfiles.mjs";
 import { snapTree as snapTreeWith, turnChanges as turnChangesWith } from "./turnsnap.mjs";
 import { HIST_ROUNDS, historyChunk, mobileBubbles, usageBase } from "./histpage.mjs";
 import fs from "node:fs";
+import { projectMemoryContext } from "./project-memory.mjs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
@@ -2462,6 +2463,8 @@ setInterval(() => {
     s.queue.end();
   }
 }, 60_000).unref();
+const extensionReaders = new Map([["codex", readCodexExtensions]]);
+
 const REVIVE_TYPES = new Set(["terminal_command", "context_usage", "clear_context", "ssh_reconnect", "ssh_configure", "ssh_close"]);
 function reviveReaped(ws, id) {
   if (!reaped.has(id) || sessions.has(id)) return;
@@ -3117,6 +3120,11 @@ function deliverUserMessage(ws, m) {
     const cwd = sess.agentCwd || resolveCwd(m.sessionId);
     sess.turnSnap = snapTree(cwd);
     const brief = isSlashCmd ? null : await gitBrief(cwd, sess);
+    if (!isSlashCmd && sess.ssh?.status !== "connected") {
+      const project = loadIndex().find((entry) => entry.id === m.sessionId)?.cwd || cwd;
+      const memory = projectMemoryContext(project);
+      if (memory) notes.push(memory);
+    }
     const content = [...notes.map((text) => ({ type: "text", text })), ...body,
       ...(brief ? [{ type: "text", text: brief }] : [])];
     // 送给 agent 的带注入;日志/回显仍用干净的 userMsg
@@ -3498,6 +3506,25 @@ wss.on("connection", (ws) => {
       }
       case "search_messages": {
         send(ws, { type: "search_results", tag: m.tag, results: findMessages(m.query, m.sessionId, m.kind) });
+        break;
+      }
+      case "extension_plugin_install": {
+        const reply = (authorized) => send(ws, { type: "extension_plugin_install", rid: m.rid, authorized });
+        const { name, marketplace } = m.target || {};
+        if (m.runtime !== "codex" || typeof name !== "string" || !name.trim() ||
+            typeof marketplace !== "string" || !marketplace.trim()) {
+          reply(null);
+          break;
+        }
+        installCodexPlugin({ name, marketplace }, agentEnv()).then(reply, () => reply(null));
+        break;
+      }
+      case "extension_inventory": {
+        const cwds = Array.isArray(m.cwds) ? m.cwds.filter((cwd) => typeof cwd === "string" && path.isAbsolute(cwd)) : [];
+        const reply = (items) => send(ws, { type: "extension_inventory", rid: m.rid, items });
+        const reader = extensionReaders.get(m.runtime);
+        if (reader) reader(m.kind, cwds, agentEnv()).then(reply, () => reply(null));
+        else reply(null);
         break;
       }
       case "ext_usage": { // 设置页 Skills / 插件 / MCP 的「近30天使用N次」:扫 Claude Code 转录,回每轮用到的键(见 extusage.mjs)

@@ -162,7 +162,7 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
     return () => window.removeEventListener("focus", requestAuthStatus);
   }, [state.connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEnsureMemory(state.index.filter((e) => !e.casual && !e.workspace).map((e) => e.cwd)); // 配了全局记忆根目录就给每个项目补上,并静默补全记忆索引
+  useEnsureMemory(state.index.filter((e) => !e.casual && !e.workspace).map((e) => e.cwd)); // 将已有项目记忆迁移到仓库目录
   // 最近 10 个不重复项目目录(index[0] 最新),新建会话时可一键复用
   const recentDirs = [...new Set(state.index.filter(e => !e.workspace).map((e) => e.cwd).filter(Boolean))].slice(0, 10);
   const roots = state.index.filter((e) => !e.inheritFrom || !state.index.some((p) => p.id === e.inheritFrom));

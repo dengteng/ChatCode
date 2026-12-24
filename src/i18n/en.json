@@ -1,4 +1,12 @@
 {
+  "仓库记忆目录": "Repository memory folder",
+  "迁移现有项目记忆": "Migrate existing project memory",
+  "项目记忆保存在仓库的 docs/memory，随 Git 提交、推送和拉取同步。": "Project memory lives in docs/memory and syncs through Git commits, pushes, and pulls.",
+  "项目规则": "Project rules",
+  "待授权": "Authorization required",
+  "插件安装结果已更新": "Plugin installation results updated",
+  "正在读取 {{runtime}} 扩展…": "Loading {{runtime}} extensions…",
+  "无法读取 {{runtime}} 扩展": "Could not load {{runtime}} extensions",
   "无法读取 Codex MCP 配置": "Could not read Codex MCP configuration",
   "已启用": "Enabled",
   "界面语言": "Interface language",

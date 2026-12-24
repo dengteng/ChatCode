@@ -37,7 +37,26 @@ export function MemoryTab({ cwd, highlight }: { cwd: string; highlight?: string 
   const listRef = useRef<HTMLDivElement>(null);
 
   const load = () => { setLoading(true); scanMemories(cwd).then((s) => { setScan(s); setLoading(false); }); };
-  useEffect(load, [cwd]);
+  useEffect(() => {
+    let active = true;
+    let reading = false;
+    setScan(null);
+    setLoading(true);
+    const refresh = async () => {
+      if (reading || document.hidden) return;
+      reading = true;
+      try {
+        const next = await scanMemories(cwd);
+        if (active) setScan(next);
+      } finally {
+        reading = false;
+        if (active) setLoading(false);
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => { void refresh(); }, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [cwd]);
 
   // 被点进来:展开并滚动 + 闪烁定位
   useEffect(() => {
@@ -65,6 +84,13 @@ export function MemoryTab({ cwd, highlight }: { cwd: string; highlight?: string 
       </div>
 
       <MemoryLocation scan={scan} />
+
+      {scan.rules.length > 0 && <section className="mem-group">
+        <h4 className="mem-group-title">{t("项目规则")}</h4>
+        {scan.rules.map(({ file, path }) => (
+          <button key={path} className="mem-note-edit" {...btnPress(() => openEditorWindow(path, file))}>{file}</button>
+        ))}
+      </section>}
 
       {total === 0 && <div className="muted mem-empty">{t("这个项目还没有记忆。agent 在对话里记下的事实会出现在这里。")}</div>}
 
@@ -116,7 +142,7 @@ function MemoryLocation({ scan }: { scan: MemoryScan }) {
   if (!scan.custom) return null;
   return (
     <div className="mem-sync muted" title={scan.dir}>
-      <Cloud size={12} /> {t("已同步到")} <span className="mem-sync-path" onClick={() => revealPath(scan.dir)}>{scan.dir}</span>
+      <Cloud size={12} /> {t(scan.dir.endsWith("/docs/memory") ? "仓库记忆目录" : "记忆存储位置")} <span className="mem-sync-path" onClick={() => revealPath(scan.dir)}>{scan.dir}</span>
     </div>
   );
 }

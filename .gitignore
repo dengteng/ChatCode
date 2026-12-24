@@ -31,7 +31,8 @@ src-tauri/resources/
 release/
 
 # 文档与宣传素材:本地留着,不入库
-docs/
+docs/*
+!docs/memory/
 
 # 产品介绍图文工作目录:截图副本 + 计划,本地留着,不入库
 .product-intro/

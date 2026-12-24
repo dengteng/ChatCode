@@ -9,11 +9,12 @@ import remarkGfm from "remark-gfm";
 import { rawHtml, useMdImages } from "../lib/mdhtml";
 import { useStore, useApi, DOCK_BOUNCE_KEY, dockBounceOn, SOUND_KEY, soundOn, playDing } from "../store";
 import { toast } from "./Toast";
-import { THEMES, EFFORT_LEVELS, modelName, modelProvider, providerBrand, homeModelRow, isDefaultRow, type EffortLevel, type ResumeMode, type SshHost, type ThemeId, type CustomArt } from "../types";
-import { loadExtensions, loadMarketplace, marketplaceNames, installPlugin, uninstallPlugin, updatePlugin, enablePlugin, disablePlugin, addMarketplace, removeMarketplace, installSkillGit, checkSkillUpdates, skillDir, setSkillOn, removeSkill, setMcpOn, removeMcp, loadExtNotes, usageCounter, saveExtNote, SEED_MARKETPLACES, type Exts, type MarketPlugin } from "../extensions";
+import { THEMES, EFFORT_LEVELS, modelName, modelProvider, sessionProvider, providerBrand, homeModelRow, isDefaultRow, type EffortLevel, type ResumeMode, type SshHost, type ThemeId, type CustomArt } from "../types";
+import { loadMarketplace, marketplaceNames, uninstallPlugin, updatePlugin, enablePlugin, disablePlugin, addMarketplace, removeMarketplace, installSkillGit, checkSkillUpdates, skillDir, setSkillOn, removeSkill, setMcpOn, removeMcp, loadExtNotes, usageCounter, saveExtNote, SEED_MARKETPLACES, type Exts, type MarketPlugin } from "../extensions";
+import { claudeExtensions, extensionAdapters, installCompatiblePlugin, type ExtensionEntry } from "../extensionAdapters";
 import { EXT_NOTE_ZH } from "../extNotesZh";
 import { openEditorWindow } from "../popout";
-import { MEMORY_ROOT_KEY, VAULT_MEMORY_DIR, getMemoryRoot, applyMemoryRoot, detectObsidianVaults } from "../memory";
+import { migrateProjectMemories } from "../memory";
 import { btnPress } from "../lib/utils";
 import { loadFavorites, removeFavorite, favSessionId, favPreview, FAV_EVT, type Favorite } from "../lib/favorites";
 import { createPortal } from "react-dom";
@@ -328,62 +329,22 @@ function FavoritesTab({ onClose }: { onClose: () => void }) {
 function MemorySettingsTab() {
   const { t } = useTranslation();
   const { state } = useStore();
-  const [root, setRoot] = useState(getMemoryRoot);
   const [busy, setBusy] = useState(false);
-  const [vaults, setVaults] = useState<string[]>([]);
-  useEffect(() => { detectObsidianVaults().then(setVaults).catch(() => {}); }, []);
-  const applyRoot = async (p: string) => {
-    if (p === root) return;
-    localStorage.setItem(MEMORY_ROOT_KEY, p);
-    setRoot(p);
+  const migrate = async () => {
     setBusy(true);
-    const r = await applyMemoryRoot(state.index.filter((e) => !e.casual).map((e) => e.cwd), p, true);
-    setBusy(false);
-    if (r.failed.length) toast(t("{{ok}} 个项目已改存,{{n}} 个失败:{{dirs}}", { ok: r.ok, n: r.failed.length, dirs: r.failed.join("、") }), "error");
-    else toast(t("已应用到 {{ok}} 个项目", { ok: r.ok }), "success");
+    try {
+      const result = await migrateProjectMemories(state.index.filter((e) => !e.casual && !e.workspace).map((e) => e.cwd));
+      if (result.failed.length) toast(t("{{ok}} 个项目已改存,{{n}} 个失败:{{dirs}}", {
+        ok: result.ok, n: result.failed.length, dirs: result.failed.join("、"),
+      }), "error");
+      else toast(t("已应用到 {{ok}} 个项目", { ok: result.ok }), "success");
+    } finally { setBusy(false); }
   };
-  const pick = async () => {
-    let p: string | null = null;
-    try { p = await invoke<string | null>("choose_directory"); } catch { /* 取消选择 */ }
-    if (p) await applyRoot(p);
-  };
-  const clear = () => { localStorage.removeItem(MEMORY_ROOT_KEY); setRoot(""); };
   return (
     <section className="settings-section">
       <h4>{t("记忆存储位置")}</h4>
-      <div className="provider-row setting-row">
-        <div className="provider-id"><div>
-          <b>{t("根目录")}</b>
-          <div className="muted" title={root}>{root || t("未设置:各项目用默认位置")}</div>
-        </div></div>
-        <div className="provider-actions">
-          {root && <button disabled={busy} {...btnPress(clear)}>{t("清除")}</button>}
-          <button className="primary" disabled={busy} {...btnPress(pick)}>{busy ? t("迁移中…") : root ? t("更改…") : t("选择…")}</button>
-        </div>
-      </div>
-      {vaults.length > 0 && (
-        <>
-          <h4>{t("检测到 Obsidian 库")}</h4>
-          {vaults.map((v) => {
-            const r = `${v}/${VAULT_MEMORY_DIR}`;
-            const cur = root.replace(/\/+$/, "") === r;
-            return (
-              <div key={v} className="provider-row setting-row">
-                <div className="provider-id"><div>
-                  <b>{v.split("/").pop()}</b>
-                  <div className="muted" title={r}>{r}</div>
-                </div></div>
-                <div className="provider-actions">
-                  <button className="primary" disabled={busy || cur} {...btnPress(() => applyRoot(r))}>{cur ? t("使用中") : t("使用这个库")}</button>
-                </div>
-              </div>
-            );
-          })}
-          <p className="settings-note">{t("记忆会存到库里的 claude-memory 文件夹,同步由你在 Obsidian 里配的同步方式负责。")}</p>
-        </>
-      )}
-      <p className="settings-note">{t("所有项目的记忆都存到「根目录/项目名」下,一次配置全部生效;新开的项目会自动套用。选 Obsidian 库、iCloud、Dropbox 里的文件夹,就由同步盘负责传到其他电脑。其他电脑填同一个根目录名下的同名项目即可共用。")}</p>
-      <p className="settings-note">{t("选择或更改时,现有记忆会并进新位置,旧目录原样保留不删。项目已单独设过位置的,换根目录时也会改过去;清除根目录只是不再自动套用,各项目保持当前位置。")}</p>
+      <p className="settings-note">{t("项目记忆保存在仓库的 docs/memory，随 Git 提交、推送和拉取同步。")}</p>
+      <button className="primary" disabled={busy} {...btnPress(migrate)}>{busy ? t("迁移中…") : t("迁移现有项目记忆")}</button>
     </section>
   );
 }
@@ -834,7 +795,7 @@ function AboutTab() {
 
 // mkt:插件所属市场。同名插件可以来自不同市场(如 superpowers@superpowers 与 superpowers@superpowers-dev),
 // 只按 name 找就会把开关点到另一个同名插件上("已经是停用的"报错)。行的身份、React key 都得带上它。
-type ExtRow = { name: string; desc: string; status?: string; configuredEnabled?: boolean; path?: string; url?: string; on?: boolean; project?: string; mkt?: string; synced?: boolean; uses?: number; update?: string }; // update:skill 是有新提交的仓库地址;插件恒有(点了才去查)
+type ExtRow = { sourceId?: string; name: string; desc: string; status?: string; configuredEnabled?: boolean; path?: string; url?: string; on?: boolean; project?: string; mkt?: string; synced?: boolean; uses?: number; update?: string }; // update:skill 是有新提交的仓库地址;插件恒有(点了才去查)
 
 // 项目名标签最多 10 个字符,超长省略号截断(完整名放 title 里)
 const shortProject = (s: string) => (s.length > 10 ? s.slice(0, 10) + "…" : s);
@@ -858,7 +819,7 @@ function ExtGroup({ items, empty, onToggle, onDelete, onUpdate, naTag, naHint }:
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [askDel, setAskDel] = useState<ExtRow | null>(null); // 弹窗确认(Tauri 的 confirm() 不可靠,自己画一个)
-  const rowKey = (it: ExtRow) => (it.mkt ? `${it.name}@${it.mkt}` : it.name); // 同名不同市场的插件要能分开
+  const rowKey = (it: ExtRow) => it.sourceId || (it.mkt ? `${it.name}@${it.mkt}` : it.name); // 同名不同市场的插件要能分开
   const act = async (name: string, fn: () => Promise<void>) => {
     setBusy(name); setAskDel(null);
     try { await fn(); } catch (e: any) { errToast(String(e?.message || e).split("\n")[0] || t("操作失败")); }
@@ -1008,7 +969,8 @@ function SkillInstaller({ onInstalled, onCheck }: { onInstalled: () => void; onC
 // 改动插件后自动重启空闲会话让新 Skills · MCP 生效;工作中的会话不动,只提示手动重开。
 function Marketplace({ onChanged }: { onChanged: () => void }) {
   const { t } = useTranslation();
-  const { state, restartSession } = useStore();
+  const { state, restartSession, installRuntimePlugin } = useStore();
+  const [installResults, setInstallResults] = useState<Record<string, Awaited<ReturnType<typeof installCompatiblePlugin>>>>({});
   const [items, setItems] = useState<MarketPlugin[] | null>(null);
   const [mkts, setMkts] = useState<string[]>([]);
   const [q, setQ] = useState("");
@@ -1046,6 +1008,22 @@ function Marketplace({ onChanged }: { onChanged: () => void }) {
       toast(working > 0 ? t("{{msg}},{{count}} 个工作中会话需完成后手动重开", { msg: ok, count: working }) : ok);
     } catch (e: any) { errToast(String(e?.message || e).split("\n")[0] || t("操作失败")); }
     finally { setBusy(null); }
+  };
+
+  const install = async (plugin: MarketPlugin, key: string) => {
+    setBusy(key);
+    try {
+      const results = await installCompatiblePlugin(plugin, installRuntimePlugin);
+      setInstallResults((previous) => ({ ...previous, [key]: results }));
+      refresh();
+      onChanged();
+      if (results.some(({ status }) => status !== "failed")) {
+        const working = applyToSessions();
+        if (working) toast(t("{{msg}},{{count}} 个工作中会话需完成后手动重开", {
+          msg: t("插件安装结果已更新"), count: working,
+        }));
+      }
+    } finally { setBusy(null); }
   };
 
   const openPreview = (p: MarketPlugin) => {
@@ -1162,6 +1140,8 @@ function Marketplace({ onChanged }: { onChanged: () => void }) {
           : visible.map((p) => {
             const key = `${p.name}@${p.marketplace}`;
             const b = busy === key;
+            const results = installResults[key];
+            const retry = results?.some(({ status }) => status === "failed");
             return (
               <div key={key} className={`mkt-item${p.installed && !p.enabled ? " off" : ""}`}>
                 <div className="mkt-item-main" onClick={() => openPreview(p)} title={t("查看详情 / README")}>
@@ -1172,6 +1152,10 @@ function Marketplace({ onChanged }: { onChanged: () => void }) {
                     <span className="mkt-mkt">{p.marketplace}</span>
                   </div>
                   {p.desc && <div className="mkt-item-desc">{p.desc}</div>}
+                  {results && <div className="mkt-item-desc" role="status">
+                    {results.map(({ label, status }) => label + " · " +
+                      t(status === "installed" ? "已安装" : status === "auth" ? "待授权" : "安装失败")).join(" / ")}
+                  </div>}
                 </div>
                 <div className="mkt-item-acts">
                   {p.installed && (
@@ -1187,15 +1171,15 @@ function Marketplace({ onChanged }: { onChanged: () => void }) {
                       </button>
                     )
                   )}
-                  {p.installed ? (
+                  {p.installed && !retry ? (
                     <button className="mkt-btn ghost" disabled={b} title={t("卸载")}
                       {...btnPress(() => run(key, () => uninstallPlugin(p.name, p.marketplace), t("已卸载 {{name}}", { name: p.name }), true))}>
                       {b ? <Loader2 size={13} className="spin" /> : <Trash2 size={13} />}
                     </button>
                   ) : (
                     <button className="mkt-btn" disabled={b}
-                      {...btnPress(() => run(key, () => installPlugin(p.name, p.marketplace), t("已安装 {{name}}", { name: p.name }), true))}>
-                      {b ? <Loader2 size={13} className="spin" /> : <Download size={13} />} {t("安装")}
+                      {...btnPress(() => install(p, key))}>
+                      {b ? <Loader2 size={13} className="spin" /> : <Download size={13} />} {t(retry ? "重试" : "安装")}
                     </button>
                   )}
                 </div>
@@ -1224,12 +1208,12 @@ function ExtensionsTab() {
   // 云端连接器只认**最近一次启动**的那份快照:老会话的快照是它启动那一刻的,用户之后在 claude.ai 卸掉的连接器
   // 还挂在上面(红点、删不掉)。本地 MCP 有磁盘配置兜底(下面 mcpNames 的过滤),照旧取各会话并集拿实时状态。
   const loadedMcp = useMemo(() => {
-    const ss = Object.values(state.sessions).filter((s) => s.info.mcp_servers);
+    const ss = Object.values(state.sessions).filter((s) => sessionProvider(s) !== "codex" && s.info.mcp_servers);
     const newest = ss.reduce<typeof ss[number] | null>((a, s) => (!a || (s.info.initAt ?? 0) > (a.info.initAt ?? 0) ? s : a), null);
     return [...new Map(ss.flatMap((s) => (s.info.mcp_servers ?? []).filter((sv) => s === newest || !isCloudMcp(sv.name)))
       .map((sv) => [sv.name, sv] as const)).values()];
   }, [state.sessions]);
-  const loadedSkills = useMemo(() => [...new Set(Object.values(state.sessions).flatMap((s) => s.info.skills ?? []))], [state.sessions]);
+  const loadedSkills = useMemo(() => [...new Set(Object.values(state.sessions).filter((s) => sessionProvider(s) !== "codex").flatMap((s) => s.info.skills ?? []))], [state.sessions]);
   // 项目级 skill 在各自 cwd 下,只扫一个的话别的项目的 skill 会变成"扫不到 = 没有按钮"的一行
   const cwds = useMemo(() => {
     const all = [...Object.values(state.sessions).map((s) => s.cwd), state.index[0]?.cwd ?? ""].filter(Boolean);
@@ -1240,11 +1224,11 @@ function ExtensionsTab() {
   const [gone, setGone] = useState<string[]>(loadGoneSkills);
   const [updates, setUpdates] = useState<Record<string, string>>({}); // skill 目录 → 仓库地址(远端有新提交的)
   // 近30天用量:sidecar 扫转录,首次要几秒;没回来之前不显示次数(而不是先显示 0)
-  const { extUsage } = useApi();
+  const { extUsage, discoverExtensions } = useApi();
   const [usage, setUsage] = useState<ReturnType<typeof usageCounter> | null>(null);
   useEffect(() => { let live = true; extUsage().then((turns) => { if (live && turns) setUsage(usageCounter(turns)); }); return () => { live = false; }; }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const reloadExts = async () => {
-    const ex = await loadExtensions(cwds).catch(() => null);
+    const ex = await claudeExtensions.discover(cwds).catch(() => null);
     if (!ex) return;
     setExts(ex);
     // 重新装回来的就不再算"已删除",让它回到列表
@@ -1268,18 +1252,22 @@ function ExtensionsTab() {
       .sort((a, b) => (+!!exts?.skillPath[a] - +!!exts?.skillPath[b]) || a.localeCompare(b)),
     [loadedSkills, exts, gone]);
   const [sub, setSub] = useState<"skills" | "plugins" | "mcp" | "market">("skills");
-  const [codexMcp, setCodexMcp] = useState<[string, boolean][]>();
-  const [codexMcpError, setCodexMcpError] = useState(false);
+  const [inventory, setInventory] = useState<{ key: string; rows: Record<string, ExtensionEntry[] | null> }>({ key: "", rows: {} });
+  const inventoryKey = JSON.stringify([sub, cwds]);
   useEffect(() => {
-    if (sub !== "mcp") return;
+    if (sub === "market") return;
     let live = true;
-    invoke<[string, boolean][]>("list_codex_mcp").then(rows => {
-      if (live) { setCodexMcp(rows); setCodexMcpError(false); }
-    }).catch(() => {
-      if (live) setCodexMcpError(true);
-    });
+    setInventory({ key: inventoryKey, rows: {} });
+    for (const adapter of extensionAdapters) {
+      const update = (items: ExtensionEntry[] | null) => {
+        if (live) setInventory((previous) => ({ key: inventoryKey, rows: { ...previous.rows, [adapter.id]: items } }));
+      };
+      adapter.discover(sub, cwds, discoverExtensions).then(update, () => update(null));
+    }
     return () => { live = false; };
-  }, [sub]);
+  }, [inventoryKey, discoverExtensions]); // eslint-disable-line react-hooks/exhaustive-deps
+  const runtimeRows = inventory.key === inventoryKey ? inventory.rows : {};
+  const hasRuntimeRows = Object.values(runtimeRows).some((rows) => !!rows?.length);
   const TABS: [typeof sub, string][] = [["skills", "Skills"], ["plugins", "Plugin"], ["mcp", "MCP"], ["market", "市场"]];
 
   const checkUpdates = async () => {
@@ -1319,7 +1307,7 @@ function ExtensionsTab() {
           <div className="ext-panel in-settings">
             {sub === "skills" && <>
               <SkillInstaller onInstalled={reloadExts} onCheck={checkUpdates} />
-              <ExtGroup empty={exts ? "未安装 Skills" : "读取中…"}
+              {(skillNames.length > 0 || !hasRuntimeRows) && <ExtGroup empty={exts ? "未安装 Skills" : "读取中…"}
                 naTag="内置" naHint="Claude Code 内置的技能,本地没有 SKILL.md 文件,所以不能停用或删除"
                 items={skillNames.map((n) => ({ name: n, desc: exts?.skillDesc[n] || "", path: exts?.skillPath[n], on: exts?.skillOn[n], project: exts?.skillProject[n], synced: !!exts?.skillSynced[n], uses: usage?.skill(n),
                   update: exts?.skillPath[n] && updates[skillDir(exts.skillPath[n])] }))}
@@ -1335,9 +1323,9 @@ function ExtensionsTab() {
                   const next = [...new Set([...loadGoneSkills(), it.name])];
                   saveGoneSkills(next); setGone(next); // 立刻从列表消失,不等会话重开
                   await after(t("已删除 {{name}}", { name: it.name }));
-                }} />
+                }} />}
             </>}
-            {sub === "plugins" && <ExtGroup empty={exts ? "未安装插件" : "读取中…"}
+            {sub === "plugins" && (!!exts?.plugins.length || !hasRuntimeRows) && <ExtGroup empty={exts ? "未安装插件" : "读取中…"}
               items={(exts?.plugins ?? []).map((p) => ({ name: p.name, desc: p.desc, path: p.path, on: p.on, mkt: p.marketplace, uses: usage?.plugin(p.name), update: p.marketplace }))}
               onUpdate={async (it) => {
                 const r = await updatePlugin(it.name, it.mkt || "");
@@ -1353,7 +1341,7 @@ function ExtensionsTab() {
                 await after(t("已卸载 {{name}}", { name: it.name }));
               }} />}
             {sub === "mcp" && <>
-              {(mcpNames.length > 0 || !codexMcp?.length) && <ExtGroup empty={exts && (codexMcp || codexMcpError) ? "未配置 MCP" : "读取中…"}
+              {(mcpNames.length > 0 || !hasRuntimeRows) && <ExtGroup empty={exts ? "未配置 MCP" : "读取中…"}
                 naTag="claude.ai" naHint="claude.ai 下发的远程连接器,本地没有配置文件,请到 claude.ai 里管理"
                 items={mcpNames.map((n) => ({ name: n, status: loadedMcp.find((s) => s.name === n)?.status, url: exts?.mcpUrl[n], on: exts?.mcpMeta[n]?.on, desc: exts?.mcpDesc[n] || (isCloudMcp(n) ? t("claude.ai 远程连接器") : ""), uses: usage?.mcp(n) }))}
                 onToggle={async (it) => {
@@ -1366,12 +1354,13 @@ function ExtensionsTab() {
                   await removeMcp(it.name, m.scope, !!it.on, m.cwd);
                   await after(t("已删除 {{name}}", { name: it.name }));
                 }} />}
-              {!!codexMcp?.length && <ExtGroup empty="未配置 MCP" naTag="Codex"
-                items={codexMcp.map(([name, enabled]) => ({
-                  name, desc: "", configuredEnabled: enabled,
-                }))} />}
-              {codexMcpError && <div className="ext-empty">{t("无法读取 Codex MCP 配置")}</div>}
             </>}
+            {extensionAdapters.map((adapter) => {
+              const items = runtimeRows[adapter.id];
+              if (items === undefined) return <div key={adapter.id} className="ext-empty">{t("正在读取 {{runtime}} 扩展…", { runtime: adapter.label })}</div>;
+              if (items === null) return <div key={adapter.id} className="ext-empty">{t("无法读取 {{runtime}} 扩展", { runtime: adapter.label })}</div>;
+              return items.length > 0 && <ExtGroup key={adapter.id} empty="" naTag={adapter.label} items={items} />;
+            })}
           </div>
         </>
       )}

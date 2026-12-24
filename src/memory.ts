@@ -29,6 +29,7 @@ export interface MemoryScan {
   entries: MemoryEntry[];  // 有独立文件的记忆,按 mtime 倒序
   indexNotes: IndexNote[]; // 仅写在 MEMORY.md 索引里、无独立文件的记忆
   orphanIndex: string[];   // 索引里带 .md 链接、但文件已不存在的条目
+  rules: { file: string; path: string }[];
   hasIndex: boolean;       // 是否存在 MEMORY.md
 }
 
@@ -50,8 +51,11 @@ async function readJson(path: string): Promise<Record<string, any> | null> {
 }
 const expandHome = (p: string, home: string) => (p.startsWith("~/") ? `${home}/${p.slice(2)}` : p).replace(/\/+$/, "");
 
-export async function resolveMemoryDir(cwd: string): Promise<{ dir: string; custom: boolean }> {
+export async function resolveMemoryDir(cwd: string, preferRepository = true): Promise<{ dir: string; custom: boolean }> {
   const home = (await homeDir()).replace(/\/$/, "");
+  const repositoryDir = `${cwd}/docs/memory`;
+  const repositoryFiles = await invoke<[string, boolean, number][]>("read_dir_meta", { path: repositoryDir }).catch(() => []);
+  if (preferRepository && repositoryFiles.length) return { dir: repositoryDir, custom: true };
   for (const f of [`${cwd}/.claude/settings.local.json`, `${home}/.claude/settings.json`]) {
     const v = (await readJson(f))?.autoMemoryDirectory;
     if (typeof v === "string" && v.trim()) return { dir: expandHome(v.trim(), home), custom: true };
@@ -103,7 +107,7 @@ export async function syncMemoryTo(cwd: string, root: string, name: string): Pro
   if (settingsRaw.trim()) {
     try { settings = JSON.parse(settingsRaw); } catch { throw new Error(".claude/settings.local.json 不是合法 JSON,先手动修好"); }
   }
-  const { dir: from } = await resolveMemoryDir(cwd);
+  const { dir: from } = await resolveMemoryDir(cwd, false);
   if (from !== target) {
     const rows = await invoke<[string, boolean, number][]>("read_dir_meta", { path: from }).catch(() => [] as [string, boolean, number][]);
     for (const [file, isDir] of rows) {
@@ -129,63 +133,37 @@ export async function syncMemoryTo(cwd: string, root: string, name: string): Pro
   return target;
 }
 
-// 全局记忆根目录:「设置 → 记忆」里配一次,所有项目的记忆都存到 <根目录>/<项目名>。每台电脑各存 localStorage。
-// 空 = 没配,各项目照旧用默认位置(或自己单独设过的位置)。
-export const MEMORY_ROOT_KEY = "ChatCode-memory-sync-root";
-export const getMemoryRoot = () => localStorage.getItem(MEMORY_ROOT_KEY) ?? "";
-
-// Obsidian 自己记着所有库的位置(obsidian.json),设置里据此一键选用,不用用户自己找目录。最近用过的排前面。
-export const VAULT_MEMORY_DIR = "claude-memory"; // 库里放记忆的文件夹名
 export function parseObsidianVaults(raw: string): string[] {
   try {
     const vs = Object.values(JSON.parse(raw).vaults ?? {}) as { path?: string; ts?: number }[];
     return vs.filter((v) => v.path).sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0)).map((v) => v.path!.replace(/\/+$/, ""));
   } catch { return []; }
 }
-export async function detectObsidianVaults(): Promise<string[]> {
-  const home = (await homeDir()).replace(/\/$/, "");
-  const paths = parseObsidianVaults(await readText(`${home}/Library/Application Support/obsidian/obsidian.json`));
-  const alive = await Promise.all(paths.map((p) => invoke<unknown[]>("read_dir_meta", { path: p }).then((r) => r.length > 0, () => false))); // 库目录已删的不列
-  return paths.filter((_, i) => alive[i]);
-}
 
-const rootApplied = new Set<string>(); // `${根目录}\n${cwd}`:本次运行已套过的,自动补套不重复读盘
+const migratedProjects = new Set<string>();
 
-// 把全局根目录套到这批项目上(逐个走 syncMemoryTo:迁移现有记忆 + 写 autoMemoryDirectory)。
-// force=false(自动补套):项目已有自己的记忆目录就不碰。
-// force=true(换了根目录):已经在新根目录下的保留,其余改过去。旧目录原样保留不删。
-export async function applyMemoryRoot(cwds: string[], root: string, force: boolean): Promise<{ ok: number; failed: string[] }> {
-  const prefix = `${root.replace(/\/+$/, "")}/`;
+export async function migrateProjectMemories(cwds: string[]) {
   let ok = 0;
   const failed: string[] = [];
   for (const cwd of new Set(cwds.filter(Boolean))) {
-    const key = `${root}\n${cwd}`;
-    if (!force && rootApplied.has(key)) continue;
+    if (migratedProjects.has(cwd)) continue;
     try {
-      // 项目目录没了就跳过:write_file 会把 .claude/ 在原地重建出来
-      if (!(await invoke<unknown[]>("read_dir_meta", { path: cwd })).length) continue;
-      const cur = await resolveMemoryDir(cwd);
-      if (cur.custom && (!force || cur.dir.startsWith(prefix))) { rootApplied.add(key); continue; }
-      await syncMemoryTo(cwd, root, await defaultSyncName(cwd));
-      rootApplied.add(key);
+      // .git is a directory in a clone and a file in a linked worktree.
+      const parent = await invoke<[string, boolean, number][]>("read_dir_meta", { path: cwd });
+      if (!parent.some(([name]) => name === ".git")) continue;
+      await syncMemoryTo(cwd, `${cwd}/docs`, "memory");
+      migratedProjects.add(cwd);
       ok++;
     } catch { failed.push(cwd); }
   }
   return { ok, failed };
 }
 
-// 常驻挂一次(新开的项目、重启后恢复的项目都算):
-// 配了根目录就给还没单独设过记忆目录的项目补上;再逐个扫一遍记忆目录,scanMemories 顺带把漏登记的补进索引
 export function useEnsureMemory(cwds: string[]) {
   const key = [...new Set(cwds.filter(Boolean))].sort().join("\n");
   useEffect(() => {
     if (!key) return;
-    const list = key.split("\n");
-    const root = getMemoryRoot();
-    void (async () => {
-      if (root) await applyMemoryRoot(list, root, false);
-      for (const cwd of list) await scanMemories(cwd).catch(() => {});
-    })();
+    void migrateProjectMemories(key.split("\n"));
   }, [key]);
 }
 
@@ -266,5 +244,9 @@ export async function scanMemories(cwd: string): Promise<MemoryScan> {
   const orphanIndex = [...indexedSet].filter((f) => !present.has(f));
   // 仅写在索引里、没有独立文件的记忆(既非文件、也非坏链)
   const indexNotes: IndexNote[] = idxItems.filter((i) => !i.file && i.title).map((i) => ({ title: i.title, hook: i.hook }));
-  return { dir, custom, entries, indexNotes, orphanIndex, hasIndex };
+  const rules = (await Promise.all(["AGENTS.md", "CLAUDE.md"].map(async (file) => {
+    const path = `${cwd}/${file}`;
+    return (await readText(path)).trim() ? { file, path } : null;
+  }))).filter((rule) => rule !== null);
+  return { dir, custom, entries, indexNotes, orphanIndex, hasIndex, rules };
 }

@@ -1,3 +1,4 @@
+import type { InstallRuntimePlugin, DiscoverExtensions, ExtensionEntry } from "./extensionAdapters";
 import { createContext, useContext, useEffect, useMemo, useReducer, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
@@ -836,6 +837,8 @@ interface Api {
   contextUsage: (id: string, preview: boolean) => Promise<ContextUsage>;
   compareBranches: (id: string, base: string, head: string) => void;
   suggestCommit: (id: string, force?: boolean, ai?: boolean, hints?: string) => Promise<{ message: string; merge?: boolean }>; // commit 弹窗:总结待提交改动;无新对话复用缓存,force 强制重跑;ai = 让模型读 diff 重写;hints = 给 AI 参考的小结初稿
+  discoverExtensions: DiscoverExtensions;
+  installRuntimePlugin: InstallRuntimePlugin;
   extUsage: () => Promise<string[][] | null>; // 近30天每轮用到的 skill / MCP / agent 键(设置页「近30天使用N次」);拿不到回 null
   favExists: (id: string, text: string) => Promise<boolean>; // 收藏的原消息是否还在会话日志里(/clear 会清掉)
   archiveSession: (id: string) => void; // 放进「归档」组顶部
@@ -920,6 +923,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // commit 自动总结的待响应 promise(按 sessionId 存,一个会话同时最多一个弹窗)
   const commitWaiters = useRef(new Map<string, { resolve: (r: { message: string; merge?: boolean }) => void; reject: (e: Error) => void }>());
   const favWaiters = useRef(new Map<string, (ok: boolean) => void>());
+  const pluginInstallWaiters = useRef(new Map<string, (authorized: boolean | null) => void>());
+  const extensionWaiters = useRef(new Map<string, (items: ExtensionEntry[] | null) => void>());
   const usageWaiters = useRef(new Map<string, (turns: string[][] | null) => void>());
   const ctxWaiters = useRef(new Map<string, { resolve: (d: ContextUsage) => void; reject: (e: Error) => void }>()); // 按请求匹配，避免刷新后拿到旧快照
   // 启动预取只做一次:连上后首个 index 到达时,异步暖各会话 git 分支状态 + 5h/周用量。断线重连会重置。
@@ -1068,6 +1073,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             if (w) { ctxWaiters.current.delete(m.rid); m.error ? w.reject(new Error(m.error)) : w.resolve(m.data); }
             break;
           }
+          case "extension_plugin_install":
+            pluginInstallWaiters.current.get(m.rid)?.(typeof m.authorized === "boolean" ? m.authorized : null);
+            pluginInstallWaiters.current.delete(m.rid);
+            break;
+          case "extension_inventory":
+            extensionWaiters.current.get(m.rid)?.(Array.isArray(m.items) ? m.items : null);
+            extensionWaiters.current.delete(m.rid);
+            break;
           case "ext_usage": usageWaiters.current.get(m.rid)?.(Array.isArray(m.turns) ? m.turns : null); usageWaiters.current.delete(m.rid); break;
           case "fav_exists": favWaiters.current.get(m.rid)?.(m.exists); favWaiters.current.delete(m.rid); break;
           // clipped 要带上:漏了的话「文件较大,只显示改动附近」那行提示永远不显示,用户会以为看到的是全文
@@ -1558,6 +1571,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         commitWaiters.current.get(id)?.reject(new Error(i18n.t("已被新的请求取代"))); // 旧的未决请求作废
         commitWaiters.current.set(id, { resolve, reject });
         send({ type: "commit_suggest", sessionId: id, force: !!force, ai: !!ai, hints });
+      });
+    },
+    installRuntimePlugin(runtime, target) {
+      return new Promise((resolve) => {
+        const rid = crypto.randomUUID();
+        pluginInstallWaiters.current.set(rid, resolve);
+        if (!send({ type: "extension_plugin_install", rid, runtime, target })) {
+          pluginInstallWaiters.current.delete(rid);
+          resolve(null);
+          return;
+        }
+        setTimeout(() => { if (pluginInstallWaiters.current.delete(rid)) resolve(null); }, 95000);
+      });
+    },
+    discoverExtensions(runtime, kind, cwds) {
+      return new Promise((resolve) => {
+        const rid = crypto.randomUUID();
+        extensionWaiters.current.set(rid, resolve);
+        if (!send({ type: "extension_inventory", rid, runtime, kind, cwds })) {
+          extensionWaiters.current.delete(rid);
+          resolve(null);
+          return;
+        }
+        setTimeout(() => { if (extensionWaiters.current.delete(rid)) resolve(null); }, 16000);
       });
     },
     extUsage() {

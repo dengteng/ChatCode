@@ -1,0 +1,12 @@
+- [长构建须增量监控](feedback-long-build-monitor.md) — tauri/cargo 构建输出写日志文件再增量 tail,别吞中间进展
+- [SDK 自带二进制,不需 Anthropic 账号](project-sdk-binary-no-anthropic-account.md) — 实测:系统 claude CLI 是伪依赖,国内开源的唯一阻断卡点
+- [claude 二进制专有许可](project-claude-binary-proprietary-license.md) — 不能打进 .app 发 release,首启动 npm 拉取是推荐路径
+- [dsh 事件形状实测](project-dsh-event-shape-probe.md) — 翻译层只需 200-300 行,但缺权限/中断/模型列表;附探针复现配方
+- [小结别写例行动作](feedback-summary-omit-routine-steps.md) — 补自检/测试通过/已打包是每轮必做,不进小结和 commit
+- [每个改动都评估对其他用户的影响](feedback-assess-other-users-impact.md) — 用户可能没装 Claude Code/Obsidian;仓库脚本不进包,动 src/sidecar 才是动产品
+- [构建须放开沙箱](feedback-build-needs-sandbox-off.md) — npx tauri build 必须放开执行沙箱跑,否则 codesign 连不上 Apple 时间戳服务
+- [ChatGPT 订阅不采用](project-openai-subscription-decision.md) — 评估并跑通过,但用户决定不采用;附代理进程规则的坑
+- [两台 Mac 的记忆分裂](project-two-macs-memory-split.md) — 本机记忆为空，别在本机真跑 publish-memory.mjs，会删光库里另一台的记忆
+- [project-vault-publish-artifacts](project-vault-publish-artifacts.md) — 打包/出图产物一律自动上传到 tt-knowledge 的 dengtengly@gmail.com 空间，各项目共用一套 vault 客户端
+# chat-code 项目记忆索引
+- [project-cloud-sync](project-cloud-sync.md) — 云端登录/版本/同步架构 + 部署前提(migrate、填域名、projectId)

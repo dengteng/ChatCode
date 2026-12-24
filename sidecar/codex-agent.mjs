@@ -8,7 +8,7 @@
 // 认证走用户自己 `codex login` 的 ChatGPT 账号,ChatCode 不碰凭证文件。
 // shortcut: 协议标 experimental、迭代很快(0.153 曾删掉审批选项把 happy 整个弄崩)。
 // 照 0.177 写,版本不同只提示不拦;协议真变了,改这一个文件。
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -150,8 +150,8 @@ export const mergeRateLimits = (prev, next) => prev ? { ...prev, ...Object.fromE
 // 一次性 RPC:起一个 app-server,握手后依次发 calls([method, params]),收齐结果就关。
 // 设置页的登录状态、没有会话在跑时的用量条都靠它。返回 { userAgent, results };起不来 / 超时返回 null。
 // stop(i, result) 返回 true 就提前收工(比如没登录就不必再读额度)。
-export function codexRpc(calls, { codexBin, env, timeoutMs = 15000, stop } = {}) {
-  const bin = codexBin || findCodex();
+export function codexRpc(calls, { codexBin, env, timeoutMs = 15000, stop, capabilities = null } = {}) {
+  const bin = codexBin || findCodex(env);
   if (!bin) return Promise.resolve(null);
   return new Promise((resolve) => {
     let done = false, buf = "", userAgent = "";
@@ -183,8 +183,58 @@ export function codexRpc(calls, { codexBin, env, timeoutMs = 15000, stop } = {})
         }
       }
     });
-    send({ id: 1, method: "initialize", params: { clientInfo: { name: "chatcode", title: "ChatCode", version: "0" }, capabilities: null } });
+    send({ id: 1, method: "initialize", params: { clientInfo: { name: "chatcode", title: "ChatCode", version: "0" }, capabilities } });
   });
+}
+
+export async function installCodexPlugin({ name, marketplace }, env) {
+  const snapshot = await codexRpc([["plugin/install", {
+    remoteMarketplaceName: marketplace,
+    pluginName: name,
+  }]], { env, timeoutMs: 90000, capabilities: { experimentalApi: true } });
+  const result = snapshot?.results[0];
+  return Array.isArray(result?.appsNeedingAuth) ? result.appsNeedingAuth.length === 0 : null;
+}
+
+// Use the runtime's discovery so scope, plugin skills and disabled entries match Codex.
+export async function readCodexExtensions(kind, cwds, env) {
+  const bin = findCodex(env);
+  if (!bin) return [];
+  if (kind === "mcp") {
+    return new Promise((resolve) => {
+      execFile(bin, ["mcp", "list", "--json"], { env, timeout: 12000 }, (err, stdout) => {
+        if (err) return resolve(null);
+        try {
+          // CLI output can include transport credentials. Only return display fields.
+          resolve(JSON.parse(stdout).map(({ name, enabled }) => ({ name, desc: "", configuredEnabled: enabled })));
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+  }
+  const skills = kind === "skills";
+  if (!skills && kind !== "plugins") return null;
+  const method = skills ? "skills/list" : "plugin/installed";
+  const snapshot = await codexRpc([[method, { cwds }]], { env, timeoutMs: 12000 });
+  const result = snapshot?.results[0];
+  if (!result) return null;
+  if (skills) {
+    const entries = (result.data ?? []).flatMap(({ skills }) => skills.map((skill) => ({
+      name: skill.name,
+      desc: skill.shortDescription || skill.description || "",
+      configuredEnabled: skill.enabled,
+      sourceId: skill.path,
+    })));
+    return [...new Map(entries.map((entry) => [entry.sourceId || entry.name, entry])).values()];
+  }
+  return (result.marketplaces ?? []).flatMap((market) => market.plugins.filter((plugin) => plugin.installed).map((plugin) => ({
+    name: plugin.name,
+    desc: plugin.interface?.shortDescription || "",
+    configuredEnabled: plugin.enabled,
+    mkt: market.name,
+    sourceId: plugin.id,
+  })));
 }
 
 // 读额度。返回 RateLimitSnapshot;没登录 / 读不到返回 null。

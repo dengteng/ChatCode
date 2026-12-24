@@ -182,6 +182,7 @@ export interface MarketPlugin {
   name: string; marketplace: string; desc: string;
   author: string; category: string; homepage: string;
   installed: boolean; enabled: boolean; installPath?: string;
+  runtimeTargets: Record<string, { marketplace: string; name: string }>;
 }
 
 // 第三方市场种子:一键 `marketplace add`。名字随便,repo 是 github owner/name 或 URL。
@@ -211,7 +212,17 @@ export async function loadMarketplace(): Promise<MarketPlugin[]> {
       if (!p?.name) continue;
       const key = `${p.name}@${mkt}`;
       const inst = installedMap[key]?.[0];
+      // Marketplace authors map a plugin to its native listing in each supported runtime.
+      // Example: chatcode.pluginTargets.codex = { marketplace: "catalog", name: "plugin" }.
+      const runtimeTargets: MarketPlugin["runtimeTargets"] = Object.create(null);
+      for (const [runtime, target] of Object.entries<any>(p.chatcode?.pluginTargets ?? {})) {
+        if (typeof target?.marketplace === "string" && target.marketplace.trim() &&
+            typeof target?.name === "string" && target.name.trim()) {
+          runtimeTargets[runtime] = { marketplace: target.marketplace, name: target.name };
+        }
+      }
       out.push({
+        runtimeTargets,
         name: p.name, marketplace: mkt, desc: p.description || "",
         author: auth(p.author), category: p.category || "", homepage: p.homepage || "",
         installed: !!inst, enabled: enabledMap[key] !== false, installPath: inst?.installPath,

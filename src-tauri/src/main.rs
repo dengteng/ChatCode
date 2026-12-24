@@ -568,30 +568,6 @@ fn run_claude(args: Vec<String>, cwd: Option<String>) -> Result<(i32, String, St
     ))
 }
 
-/// 只把设置页需要的字段送给前端，CLI 输出可能含有凭据。
-#[tauri::command(async)]
-fn list_codex_mcp() -> Result<Vec<(String, bool)>, String> {
-    let mut cmd = Command::new("codex");
-    cmd.args(["mcp", "list", "--json"]);
-    if let Some(path) = login_path() {
-        cmd.env("PATH", path);
-    }
-    let out = match cmd.output() {
-        Ok(out) => out,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.to_string()),
-    };
-    if !out.status.success() {
-        return Err(format!("codex mcp list: {}", out.status));
-    }
-    let rows: Vec<serde_json::Value> =
-        serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
-    Ok(rows
-        .iter()
-        .filter_map(|row| Some((row["name"].as_str()?.to_owned(), row["enabled"].as_bool()?)))
-        .collect())
-}
-
 /// 复制消息时给剪贴板补一份 HTML(public.html),纯文本沿用 WebKit 原生复制写进去的那份。
 /// 起因:WKWebView 原生复制只写纯文本,粘到网页邮箱 / 飞书等富文本框里加粗、编号列表全丢;
 /// 页面里 clipboardData.setData("text/html") 在 WKWebView 也落不到系统剪贴板(实测只剩纯文本)。
@@ -1101,7 +1077,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
-        .invoke_handler(tauri::generate_handler![preview::mount_preview, preview::preview_action, open_url, open_path, reveal_path, resolve_path_cmd, kill_pid, kill_port, spawn_proc, run_claude, list_codex_mcp, choose_directory, set_app_theme, list_dir, walk_project, read_file, read_file_b64, write_file, read_dir_meta, probe_ports, bounce_dock, check_deps, start_sidecar, probe_registry, install_claude, install_skill_git, remove_path, rename_path, sidecar_token, set_quit_guard, copy_html, copy_png, save_share, check_skill_updates])
+        .invoke_handler(tauri::generate_handler![preview::mount_preview, preview::preview_action, open_url, open_path, reveal_path, resolve_path_cmd, kill_pid, kill_port, spawn_proc, run_claude, choose_directory, set_app_theme, list_dir, walk_project, read_file, read_file_b64, write_file, read_dir_meta, probe_ports, bounce_dock, check_deps, start_sidecar, probe_registry, install_claude, install_skill_git, remove_path, rename_path, sidecar_token, set_quit_guard, copy_html, copy_png, save_share, check_skill_updates])
         .manage(Sidecar(Mutex::new(None)))
         .manage(QuitGuard(Mutex::new(None)))
         // 浮窗(大图 / 代码编辑器)关闭:先 hide,隔一小会儿再销毁。
