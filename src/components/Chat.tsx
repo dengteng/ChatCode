@@ -1460,7 +1460,11 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
         <div ref={bottomRef} />
       </div>
 
-      {showJump && <button className="jump-bottom" title={t("回到最新")} {...btnPress(jumpBottom)}><ArrowDown size={18} /></button>}
+      {showJump && (
+        <div className="jump-bottom-anchor">
+          <button className="jump-bottom" title={t("回到最新")} {...btnPress(jumpBottom)}><ArrowDown size={18} /></button>
+        </div>
+      )}
       <SelectionActions containerRef={timelineRef} />
       {picked && <ForwardBar session={session} picked={picked} items={pickables.current} onShare={setShare} onDone={() => setPicked(null)} />}
       {share && <ShareDialog title={session.title} items={share} onClose={() => setShare(null)} />}

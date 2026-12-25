@@ -338,8 +338,9 @@ code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12.5px; }
 .crash-acts { display: flex; gap: 8px; }
 
 .chat { display: flex; flex-direction: column; height: 100%; position: relative; }
-/* 回到底部:往上滚一定距离才出现,悬在输入框上方右侧 */
-.jump-bottom { position: absolute; right: 20px; bottom: 156px; z-index: 6; width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--panel); border: 1px solid var(--border); box-shadow: 0 4px 16px rgba(0,0,0,.3); color: var(--text); cursor: pointer; }
+/* 锚定消息区底边，任务队列或输入区变高时跟着上移。 */
+.jump-bottom-anchor { position: relative; flex: none; height: 0; }
+.jump-bottom { position: absolute; right: 20px; bottom: 12px; z-index: 6; width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--panel); border: 1px solid var(--border); box-shadow: 0 4px 16px rgba(0,0,0,.3); color: var(--text); cursor: pointer; }
 .jump-bottom:hover { border-color: var(--accent); color: var(--accent); }
 /* 选中消息文本后的快捷工具条 */
 .selection-toolbar { position: fixed; transform: translate(-50%, -100%); z-index: 400; display: flex; gap: 2px; padding: 3px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
