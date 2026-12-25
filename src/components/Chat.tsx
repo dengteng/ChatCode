@@ -85,7 +85,7 @@ function webHref(raw: string, hasScheme: boolean): string | null {
 
 // 常见文件扩展名:裸文件名(无斜杠)只有扩展名在这个集合或 WEB_TLD 里,才当路径 ——
 // 否则 user.name / a.b 这种"词.词"会被误判成文件,点击弹出"打开/打开目录"。
-const FILE_EXT = new Set("ts tsx js jsx mjs cjs json json5 md mdx markdown txt text log py pyi rs go rb php java kt kts swift c h cc cpp hpp cxx cs css scss sass less styl html htm xml svg yaml yml toml ini cfg conf env sh bash zsh fish ps1 sql lock csv tsv vue svelte astro lua dart scala ex exs erl clj proto graphql gql prisma tf gradle png jpg jpeg gif webp ico bmp pdf zip tar gz tgz bz2 xz mp3 mp4 mov wav ttf otf woff woff2".split(" "));
+const FILE_EXT = new Set("ts tsx js jsx mjs cjs json json5 md mdx markdown txt text log py pyi rs go rb php java kt kts swift c h cc cpp hpp cxx cs css scss sass less styl html htm xml svg yaml yml toml ini cfg conf env sh bash zsh fish ps1 sql lock csv tsv vue svelte astro lua dart scala ex exs erl clj proto graphql gql prisma tf gradle png jpg jpeg gif webp ico bmp pdf dmg zip tar gz tgz bz2 xz mp3 mp4 mov wav ttf otf woff woff2".split(" "));
 // macOS/unix 文件系统根:裸绝对路径(/开头)首段命中才可能是真实路径。
 // 否则 /api/v1/events、/v1/users 这类服务器 API 路由会被误判成本地目录,弹出"打开/打开目录"。
 const FS_ROOTS = new Set("Users Applications Library System Volumes tmp var etc opt usr private bin sbin dev home root mnt srv proc cores net".split(" "));
