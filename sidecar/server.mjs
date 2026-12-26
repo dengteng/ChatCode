@@ -2698,6 +2698,11 @@ async function syncEffort(sess, id, apply = true, retry = true) {
 
 const claudeBinReal = () => { try { return CLAUDE_BIN ? fs.realpathSync(CLAUDE_BIN) : null; } catch { return null; } };
 
+const THIRD_PARTY_PROMPT = `你是 ChatCode 中的助手，协助用户在当前会话中完成对话和项目任务。
+用户问及模型身份时，按本轮 ChatCode 提供的模型 ID 和渠道回答，并将它们视为请求配置。不要根据工具名称、运行框架或旧消息推断模型身份，也不要声称能独立核实渠道内部的模型。
+遵循项目规则和用户授权。使用工具前核对目标和范围，尊重权限确认。需要执行破坏性操作或向外部发送内容时，先取得相应授权。
+检查相关代码后再做修改，保留用户已有改动。用适合任务的工具验证结果，并如实说明未验证的部分。`;
+
 function spawnAgent(ws, sess, { id, resume }) {
   const queue = makeInputQueue();
   sess.queue = queue;
@@ -2773,8 +2778,10 @@ function spawnAgent(ws, sess, { id, resume }) {
       agentProgressSummaries: true,
       // 打断只停当前这一轮,不连坐后台子 agent:不声明的话 CLI 会把它们一起杀掉。单个任务的停止按钮在进程面板(stop_task)
       perTaskStopAffordance: true,
-      // 保留 Claude Code 默认系统提示,仅追加「每轮留一句小结」的约定,供 commit 汇总用(不额外多跑一次 LLM)
-      systemPrompt: { type: "preset", preset: "claude_code", append: sysAppend },
+      // 第三方沿用 CLI 工具，但改用中立提示。恢复旧会话时也要绕过已记录的 Claude 身份提示。
+      systemPrompt: thirdParty
+        ? { type: "custom", prompt: `${THIRD_PARTY_PROMPT}\n\n${sysAppend}`, snapshot: false }
+        : { type: "preset", preset: "claude_code", append: sysAppend },
       ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}), // 打包版必须显式给
       env: agentEnv({ ...provEnv, ...collab.env }), // 始终显式给:不给的话 SDK 用整份 process.env,ChatCode 自己的令牌就漏给 agent 了
       ...(resume ? { resume, ...(fork ? { forkSession: true } : {}) } : {}),
@@ -3089,7 +3096,8 @@ setInterval(async () => {
 // 单独抽出来是因为 agent 忙的时候这条消息要先躺进 sess.msgQueue,等本轮跑完再原样走一遍这里。
 function deliverUserMessage(ws, m) {
   const selected = loadIndex().find(e=>e.id===m.sessionId)?.model;
-  if (!routeAvailable(selected,loadSettings())) {
+  const settings = loadSettings();
+  if (!routeAvailable(selected,settings)) {
     broadcast({type:"system_note",sessionId:m.sessionId,text:tr("渠道或模型不可用，请重新选择")});
     broadcast({type:"turn_ended",sessionId:m.sessionId});
     automations.finish(m.sessionId,"failed");
@@ -3125,6 +3133,12 @@ function deliverUserMessage(ws, m) {
     && /^\/[a-zA-Z][\w-]*(\s|$)/.test(String(body[0].text || "").trim());
   const notes = [];
   if (!isSlashCmd) {
+    const provider = providerOf(selected);
+    if (provider !== "claude" && !isCodex(selected)) {
+      // 随本轮输入更新，同一渠道切换模型时不会沿用旧 ID。
+      const channel = settings.channels?.[provider]?.label ?? PROVIDERS[provider]?.label ?? provider;
+      notes.push(`[系统提示·本轮模型路由] ${JSON.stringify({ model: modelArg(selected), channel })}`);
+    }
     const s = sess.ssh?.status === "connected" ? sess.ssh : null;
     const prefix = s && `ssh -o ControlPath=${sshSock(m.sessionId)}`
       + (s.port ? ` -p ${s.port}` : "")
