@@ -13,9 +13,9 @@ const M = 1_000_000; // 单价一律按「每 100 万 token」计,和各家价�
 export const emptySpend = () => ({ in: 0, out: 0, cacheRead: 0, cacheWrite: 0, cost: 0, currency: "", unpriced: false });
 
 // 模型 id -> { in, out, cacheRead?, cacheWrite?, currency? }。取合并后的模型表(用户覆盖优先)。
-export function priceTable(settings) {
+export function priceTable(settings, provider) {
   const t = new Map();
-  for (const p of Object.values(PROVIDERS)) {
+  for (const p of provider ? [{id:provider}] : Object.values(PROVIDERS)) {
     if (p.id === "claude") continue; // 订阅制,不走这条路
     for (const m of resolvedProvider(p.id, settings, { keepHidden: true })?.models ?? []) {
       if (m?.price && m?.model) t.set(m.model, m.price);

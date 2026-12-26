@@ -1,3 +1,5 @@
+import { channelName } from "./ModelRoutes";
+import { Channels } from "./Channels";
 import { RuntimeUpdates } from "./RuntimeUpdates";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -10,7 +12,7 @@ import remarkGfm from "remark-gfm";
 import { rawHtml, useMdImages } from "../lib/mdhtml";
 import { useStore, useApi, DOCK_BOUNCE_KEY, dockBounceOn, SOUND_KEY, soundOn, playDing } from "../store";
 import { toast } from "./Toast";
-import { THEMES, EFFORT_LEVELS, modelName, modelProvider, sessionProvider, providerBrand, homeModelRow, isDefaultRow, type EffortLevel, type ResumeMode, type SshHost, type ThemeId, type CustomArt } from "../types";
+import { THEMES, EFFORT_LEVELS, modelName, sessionProvider, homeModelRow, isDefaultRow, type EffortLevel, type ResumeMode, type SshHost, type ThemeId, type CustomArt } from "../types";
 import { loadMarketplace, marketplaceNames, uninstallPlugin, updatePlugin, enablePlugin, disablePlugin, addMarketplace, removeMarketplace, installSkillGit, checkSkillUpdates, skillDir, setSkillOn, removeSkill, setMcpOn, removeMcp, loadExtNotes, usageCounter, saveExtNote, SEED_MARKETPLACES, type Exts, type MarketPlugin } from "../extensions";
 import { claudeExtensions, extensionAdapters, installCompatiblePlugin, type ExtensionEntry } from "../extensionAdapters";
 import { EXT_NOTE_ZH } from "../extNotesZh";
@@ -25,7 +27,7 @@ import { modelLogo } from "./Avatar";
 import { ProfilePane } from "./ProfilePane";
 import { checkVersion, APP_VERSION, SDK_VERSION, ApiError, type VersionCheck } from "../version";
 
-type Tab = "appearance" | "account" | "profile" | "github" | "ssh" | "extensions" | "memory" | "favorites" | "notify" | "about";
+type Tab = "channels" | "appearance" | "account" | "profile" | "github" | "ssh" | "extensions" | "memory" | "favorites" | "notify" | "about";
 
 // 滑杆填充长度。原生 accent-color 的填充只走到 thumb 圆心 —— 拉到底也差半个 thumb,看着像"拉不到头"。
 // 这里算到 thumb 的右边沿:最小值时填充正好被 thumb 盖住(看着空),最大值时铺满整条(看着满)。
@@ -42,27 +44,30 @@ function ProviderLogo({ name, cls, ini }: { name: string; cls: string; ini: stri
 export function Settings({ onClose, initialTab, theme, onPickTheme, customBg, customBlur, customBrightness, onSetCustomBg, onSetCustomBlur, onSetCustomBrightness }: { onClose: () => void; initialTab?: string; theme: ThemeId; onPickTheme: (id: ThemeId) => void; customBg: string; customBlur: number; customBrightness: number; onSetCustomBg: (url: string, artJson?: string) => void; onSetCustomBlur: (v: number) => void; onSetCustomBrightness: (v: number) => void }) {
   const { t } = useTranslation();
   const { state, requestAuthStatus, listSshHosts } = useStore();
+  const guard = useRef<(go:()=>void)=>void>(go=>go());
+  const close = ()=>guard.current(onClose);
   const [tab, setTab] = useState<Tab>((initialTab as Tab) || "account");
   // 打开时拉一次真实状态;窗口回到前台的补拉由常驻的侧栏负责(Sidebar.tsx),这里不再重复挂。
   useEffect(() => { requestAuthStatus(); listSshHosts(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <div className="settings-shade" onMouseDown={onClose}>
-      <div className="settings-panel" onMouseDown={(e) => e.stopPropagation()}>
+    <div className="settings-shade" onMouseDown={close}>
+      <div className={tab==="channels"?"settings-panel with-channels":"settings-panel"} onMouseDown={(e) => e.stopPropagation()}>
         <div className="settings-head">
           <b>{t("设置")}</b>
-          <button className="ghost" {...btnPress(onClose)} aria-label={t("关闭设置")}><X size={16} /></button>
+          <button className="ghost" {...btnPress(close)} aria-label={t("关闭设置")}><X size={16} /></button>
         </div>
         <div className="settings-body">
           <nav className="settings-nav">
             {/* 这个 tab 装的是 个人资料 + 账号/登录/同步(SHOW_ACCOUNT 关掉时就只剩头像昵称,名字随之改回「个人资料」) */}
-            {([["profile", "个人资料"],["account", "大模型"], ["github", "GitHub连接"], ["ssh", "SSH连接"], ["extensions", "Plugin/MCP/Skills"], ["memory", "记忆"], ["favorites", "收藏夹"], ["appearance", "语言与主题"], ["notify", "通知提醒"], ["about", "关于"]] as [Tab, string][]).map(([k, label]) => (
-              <button key={k} type="button" className={tab === k ? "sel" : ""} {...btnPress(() => setTab(k))}>{t(label)}</button>
+            {([["profile", "个人资料"],["account", "大模型"], ["channels", "模型渠道"], ["github", "GitHub连接"], ["ssh", "SSH连接"], ["extensions", "Plugin/MCP/Skills"], ["memory", "记忆"], ["favorites", "收藏夹"], ["appearance", "语言与主题"], ["notify", "通知提醒"], ["about", "关于"]] as [Tab, string][]).map(([k, label]) => (
+              <button key={k} type="button" className={tab === k ? "sel" : ""} {...btnPress(() => { if(k!==tab)guard.current(()=>setTab(k)) })}>{t(label)}</button>
             ))}
           </nav>
           <div className="settings-content">
             {tab === "appearance" && <AppearanceTab theme={theme} onPick={onPickTheme} customBg={customBg} customBlur={customBlur} customBrightness={customBrightness} onSetCustomBg={onSetCustomBg} onSetCustomBlur={onSetCustomBlur} onSetCustomBrightness={onSetCustomBrightness} />}
-            {tab === "account" && <AccountTab />}
+            {tab === "channels" && <Channels guard={guard} account={()=>setTab("account")}/>}
+            {tab === "account" && <AccountTab openChannels={()=>setTab("channels")}/>}
             {tab === "profile" && <ProfilePane />}
             {tab === "github" && <GithubTab />}
             {tab === "ssh" && <SshTab />}
@@ -366,8 +371,8 @@ function DefaultModelRow() {
       </div></div>
       <div className="provider-actions">
         <select className="perm-picker on" value={cur?.value ?? state.homeModel} onChange={(e) => setHomeModel(e.target.value)}>
-          {!cur && <option value={state.homeModel}>{state.homeModel === "default" ? t("默认模型") : state.homeModel}</option>}
-          {models.map((m) => <option key={m.value} value={m.value}>{providerBrand(modelProvider(m))} - {modelName(models, m)}{isDefaultRow(m) ? ` (${t("默认")})` : ""}</option>)}
+          {!cur && <option value={state.homeModel}>{state.homeModel === "default" ? t("默认模型") : state.homeModel.startsWith("ch-") ? t("重新选择渠道") : state.homeModel}</option>}
+          {models.map((m) => <option key={m.value} value={m.value}>{channelName(m)} - {modelName(models, m)}{isDefaultRow(m) ? ` (${t("默认")})` : ""}</option>)}
         </select>
         <select className="perm-picker on" disabled={!levels.length} title={levels.length ? undefined : t("这个模型不支持 effort")}
           value={state.homeEffort ?? ""} onChange={(e) => setHomeEffort((e.target.value || null) as EffortLevel | null)}>
@@ -440,7 +445,7 @@ const PROVIDER_META: { id: string; ini: string; cls: string }[] = [
 ];
 
 // 账号:Claude 登录 + 各第三方 LLM(key + baseUrl/模型可编辑)
-function AccountTab() {
+function AccountTab({openChannels}:{openChannels:()=>void}) {
   const { t } = useTranslation();
   const { state, authAction, setCnEndpoint, refreshModelCatalog, requestHomeModels, setAutoResume, setCollab } = useStore();
   useEffect(() => { requestHomeModels(); }, []); // 默认模型下拉要列表;首页没打开过时 homeModels 是空的
@@ -461,7 +466,8 @@ function AccountTab() {
   if (edit) return <ProviderEditPage id={edit.id} mode={edit.mode} onDone={() => setEdit(null)} />;
   return (
     <section className="settings-section">
-      <h4>{t("大模型账号")}</h4>
+      <div className="settings-section-head"><h4>{t("大模型账号")}</h4>
+        <button onClick={openChannels}>{t("管理渠道")}</button></div>
       <div className="provider-row">
         <div className="provider-id"><ProviderLogo name="Claude" cls="claude" ini="C" /><div><b>Claude</b><div className="muted">Anthropic{c?.version ? ` · CLI v${c.version}` : ""} · SDK v{SDK_VERSION}</div></div></div>
         <div className="provider-status">

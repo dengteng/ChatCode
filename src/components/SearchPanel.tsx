@@ -75,27 +75,34 @@ export function SearchPanel({ onClose }: { onClose: () => void }) {
   </div>;
 }
 
-// 会话内搜索侧栏:Cmd+K 或顶栏右上角的放大镜唤起,只搜当前会话。不加遮罩、点结果不关 ——
-// 左边聊天跟着滚到那条消息,可以挨条点着看。结果同样新消息在前(后端排好)。
-export function SessionSearch({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
+// 切到其他详情标签时保留关键词和筛选，切换会话或关闭详情时重置。
+export function SessionSearch({ sessionId, active }: { sessionId: string; active: boolean }) {
   const { t } = useTranslation();
   const { state, searchMessages } = useStore();
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<"all" | "user" | "agent">("all");
-  useEffect(() => { const t = setTimeout(() => searchMessages(query, sessionId, kind, "side"), 180); return () => clearTimeout(t); }, [query, kind, sessionId]);
-  const results = useMemo(() => query.trim() ? (state.search.side ?? []).filter((r) => r.sessionId === sessionId) : [], [query, state.search.side, sessionId]);
+  const tag = "side-" + kind;
+  useEffect(() => {
+    if (!active || !query.trim()) return;
+    const timer = setTimeout(() => searchMessages(query, sessionId, kind, tag), 180);
+    return () => clearTimeout(timer);
+  }, [active, query, kind, sessionId, tag, searchMessages]);
+  if (!active) return null;
+  const results = query.trim() ? (state.search[tag] ?? []).filter(r => r.sessionId === sessionId) : [];
   const model = state.sessions[sessionId]?.info.model;
-  return <aside className="session-search">
-    <div className="info-head"><b>{t("搜索本会话")}</b><button className="ghost" {...btnPress(onClose)} aria-label={t("关闭")}><X size={16} /></button></div>
+  return <div className="session-search" role="tabpanel" aria-label={t("搜索本会话")}>
     <div className="session-search-bar">
       <label className="session-search-input"><Search size={14} /><input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("搜索提问、回复、工具调用…")} /></label>
-      <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} title={t("限定发送人")}>
-        <option value="all">{t("全部发送人")}</option>
-        <option value="user">{t("用户")}</option>
-        <option value="agent">{t("Agent（含工具）")}</option>
-      </select>
+      <div className="session-search-kinds" role="group" aria-label={t("限定发送人")}>
+        {(["all", "agent", "user"] as const).map(value =>
+          <button key={value} type="button" aria-pressed={kind === value}
+            title={value === "agent" ? t("Agent（含工具）") : undefined}
+            onClick={() => setKind(value)}>
+            {value === "all" ? t("全部") : value === "agent" ? t("Agent") : t("用户")}
+          </button>)}
+      </div>
     </div>
-    <div className="session-search-results">{query.trim() && !results.length && <div className="muted">{t("没有找到匹配记录")}</div>}
+    <div className="session-search-results" key={kind + ":" + query}>{query.trim() && !results.length && <div className="muted">{t("没有找到匹配记录")}</div>}
       {results.map((r, i) => <button key={i} className="session-search-hit" {...btnPress(() => {
         const ts = r.ts ? +new Date(r.ts) : 0;
         if (ts) focusMessage(sessionId, ts);
@@ -104,5 +111,5 @@ export function SessionSearch({ sessionId, onClose }: { sessionId: string; onClo
         <span className="search-text"><Hit text={r.text} q={query} /></span>
       </button>)}
     </div>
-  </aside>;
+  </div>;
 }

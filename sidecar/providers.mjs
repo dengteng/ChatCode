@@ -368,11 +368,34 @@ let PROXY_PORT = 0;
 export function setProxyPort(p) { PROXY_PORT = p; }
 export function getProxyPort() { return PROXY_PORT; }
 
+// 同一个模型在菜单里会出现好几条入口:别名 default、别名 opus[1m]、手工固定 id claude-opus-5,
+// 三条最后跑的是同一个模型、显示名也一模一样("Opus 5"),用户只会问"为什么重复"。按真实模型 id 归一后只留一条。
+// 归一化要扔掉 [1m] 后缀和尾部日期戳:claude-opus-5[1m] 与 claude-opus-5 是同一个模型的两种窗口,
+// claude-haiku-4-5-20251001 与别名 haiku 也只是写法不同。
+// 留哪条:数组顺序天然是 SDK 别名在前、手工表在后,先到先得正好留下别名(永远跟随最新版,不会随版本漂移作废),
+// 其中 default 又排在最前 —— 于是"默认"那个模型只会出现一次、且带 (默认) 标注。
+// 窗口/vision 取组内更宽松的那个:default 那条不带 contextWindow,不合并的话 1M 会掉回 200k。
+export const baseModelId = (m) => String(m?.resolvedModel || m?.model || m?.value || "").replace(/\[.*$/, "").replace(/-\d{8}$/, "");
+export function dedupeModels(list) {
+  const out = [], at = new Map();
+  for (const m of list) {
+    const k = providerOf(m.value) + "/" + (isChannel(m.provider) ? m.model : baseModelId(m));
+    const i = at.get(k);
+    if (i === undefined) { at.set(k, out.length); out.push({ ...m }); continue; }
+    const keep = out[i];
+    keep.contextWindow = Math.max(keep.contextWindow || 0, m.contextWindow || 0) || undefined;
+    keep.vision = keep.vision ?? m.vision;
+  }
+  return out;
+}
+
 // 模型 value 属于哪个 provider
+export const isChannel = id => /^ch-[a-f0-9-]{36}$/.test(id);
+
 export function providerOf(modelValue) {
   if (!modelValue || modelValue === "default") return "claude";
   const pre = String(modelValue).split("/")[0];
-  return pre !== "claude" && PROVIDERS[pre] ? pre : "claude";
+  return isChannel(pre) || (pre !== "claude" && Object.hasOwn(PROVIDERS,pre)) ? pre : "claude";
 }
 
 // 传给 SDK query.model 的真实模型 id(去掉 provider 前缀)
@@ -423,6 +446,13 @@ export function endpointsOf(id, settings) {
 // 代价是"从表里删掉一条"不再等于"不要这个模型",所以补了 hidden —— 见 dropHidden。
 // keepHidden:连 hidden 的也留着。菜单不要它们,但计价要 —— 隐藏的模型老会话照常在跑(见 spend.mjs priceTable)。
 export function resolvedProvider(id, settings, { keepHidden = false } = {}) {
+  if (isChannel(id)) {
+    const c = settings?.channels?.[id];
+    if (!c) return null;
+    return { ...c, vision:false, models:c.models.filter(m=>keepHidden || m.selected).map(m=>({
+      ...m, value:id + "/" + m.model, provider:id, channelLabel:c.label, hidden:false
+    })) };
+  }
   const def = PROVIDERS[id];
   if (!def) return null;
   const cfg = settings?.providerConfig?.[id] || {};
@@ -456,8 +486,22 @@ export function isConfigured(providerId, keys) {
   return providerId === "claude" ? true : !!keys?.[providerId];
 }
 
+// 校验已持久化的路由。渠道删除后仍识别其前缀，避免回退到订阅账号。
+export function routeAvailable(value, settings) {
+  const id = providerOf(value);
+  if (isChannel(id)) {
+    const c = settings.channels?.[id];
+    return !!(c?.active && settings.providerKeys?.[id] && c.models.some(m => m.selected && m.model === modelArg(value)));
+  }
+  const pref = settings.channelPrefs?.[id];
+  if (pref?.active === false || pref?.hidden?.includes(value || "default")) return false;
+  if (id === "claude" && (!value || value === "default") && pref?.hidden?.includes(defaultArg(settings))) return false;
+  return id === "claude" || id === "codex" || !!settings.providerKeys?.[id];
+}
+
 // 该模型要给 CLI 注的环境变量(claude 用系统默认鉴权,返回空)。settings = 本地 settings 全量。
 export function envForModel(modelValue, settings) {
+  if (isChannel(providerOf(modelValue)) && !routeAvailable(modelValue, settings)) throw new Error("渠道或模型不可用，请重新选择");
   const p = providerOf(modelValue);
   if (p === "claude" || isCodex(modelValue)) return {}; // codex 不过 Claude CLI,不注 ANTHROPIC_*
   const def = resolvedProvider(p, settings);
@@ -496,6 +540,9 @@ export function extraModels(settings) {
     if (!isConfigured(p.id, keys)) continue;
     const r = resolvedProvider(p.id, settings);
     if (r?.models) out.push(...r.models);
+  }
+  for (const id of Object.keys(settings?.channels || {})) {
+    if (isChannel(id) && keys[id] && settings.channels[id].active) out.push(...resolvedProvider(id, settings).models);
   }
   return out;
 }

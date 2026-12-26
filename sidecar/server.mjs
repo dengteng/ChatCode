@@ -4,7 +4,8 @@ import { scheduler } from "./automations.mjs";
 import { createWorktree, finishWorktree } from "./workspace.mjs";
 import { WebSocketServer } from "ws";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { PROVIDERS, providerOf, modelArg, envForModel, COLLAB, collabOn, collabOpts, extraModels, resolvedProvider, endpointsOf, variantsOf, setProxyPort, isCnMachine, sanitizeCatalogModels, sanitizeClaudeCatalog, applyClaudeCatalog, visibleCatalog, effectiveDefault, defaultArg, claudeBaseId, capModelFamilies, setCodexAvailable, setCodexModels, isCodex } from "./providers.mjs";
+import { changeChannel, listChannels, probeChannel } from "./channels.mjs";
+import { PROVIDERS, baseModelId, dedupeModels, isChannel, routeAvailable, providerOf, modelArg, envForModel, COLLAB, collabOn, collabOpts, extraModels, resolvedProvider, endpointsOf, variantsOf, setProxyPort, isCnMachine, sanitizeCatalogModels, sanitizeClaudeCatalog, applyClaudeCatalog, visibleCatalog, effectiveDefault, defaultArg, claudeBaseId, capModelFamilies, setCodexAvailable, setCodexModels, isCodex } from "./providers.mjs";
 import { codexQuery, findCodex, readCodexRateLimits, readCodexAccount, readCodexExtensions, installCodexPlugin, ensureCodexTtCenter, toCodexUsage } from "./codex-agent.mjs";
 import { accumulate, emptySpend, priceTable, ledgerAdd, ledgerStats } from "./spend.mjs";
 import { startProxy } from "./openai-proxy.mjs";
@@ -20,7 +21,7 @@ import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
-import { cliUpdateCommand, cliVersion } from "./runtime-update.mjs";
+import { cliUpdateCommand, cliVersion, runInstaller, restartForCli } from "./runtime-update.mjs";
 import { extUsage } from "./extusage.mjs";
 
 // 一个漏接的 reject 不该掀掉整个后台:Node 默认直接退出,前端只能一直「正在重连」,所有会话跟着断。
@@ -112,6 +113,12 @@ const OWN_ENV = /^(CHAT_CODE_|DT_NOTIFY_)/;
 function agentEnv(extra) {
   const out = {};
   for (const [k, v] of Object.entries(process.env)) if (!OWN_ENV.test(k)) out[k] = v;
+  if (extra?.ANTHROPIC_BASE_URL) {
+    // 第三方渠道只能使用为它配置的凭据。
+    delete out.ANTHROPIC_API_KEY;
+    delete out.ANTHROPIC_CUSTOM_HEADERS;
+    delete out.CLAUDE_CODE_OAUTH_TOKEN;
+  }
   return { ...out, ...extra };
 }
 
@@ -303,7 +310,7 @@ async function summarizeCasualTitle(id) {
     if (!lines.some((l) => l.startsWith("用户"))) return; // 一句没聊过:留着「闲聊」
     let title = "";
     const mv = entry.model && entry.model !== "default" ? entry.model : defaultArg(loadSettings());
-    if (!isCodex(mv)) {
+    if (!isCodex(mv) && routeAvailable(mv, loadSettings())) {
       const env = envForModel(mv, loadSettings());
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(), 60000);
@@ -1226,6 +1233,7 @@ const sessionModel = (id) => loadIndex().find((e) => e.id === id)?.model;
 // claude:借用量探针(从不收 prompt,上下文是空的);ChatGPT:起一次性 codex,只读跑一轮;
 // 其余第三方:直接 POST 它的 Anthropic 兼容端点(openai 传输的几家走本地代理,同一个口)。返回 { response }。
 async function askModel(modelValue, prompt) {
+  if (!routeAvailable(modelValue, loadSettings())) throw new Error(tr("渠道或模型不可用，请重新选择"));
   if (isCodex(modelValue)) {
     // shortcut: 超时只是不再等,codex 子进程跑完这一轮自己退;真卡住要杀再给 codexQuery 加 close
     const q = codexQuery({
@@ -1246,7 +1254,7 @@ async function askModel(modelValue, prompt) {
     const env = envForModel(modelValue, loadSettings());
     if (!env.ANTHROPIC_AUTH_TOKEN) throw new Error(tr("生成失败"));
     const r = await fetch(`${env.ANTHROPIC_BASE_URL.replace(/\/+$/, "")}/v1/messages`, {
-      method: "POST",
+      redirect: "error", method: "POST",
       headers: { "content-type": "application/json", "x-api-key": env.ANTHROPIC_AUTH_TOKEN, authorization: `Bearer ${env.ANTHROPIC_AUTH_TOKEN}`, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({ model: env.ANTHROPIC_MODEL, max_tokens: 4096, messages: [{ role: "user", content: prompt }] }), // 推理模型先花 token 想,给够
       signal: AbortSignal.timeout(120000),
@@ -1681,6 +1689,7 @@ async function authStatus() {
       label: p.label, configured: !!keys[p.id], transport: p.transport,
       baseUrl: r.baseUrl, defaultBaseUrl: r.baseUrl, models: r.models,
       defaultModels: r.models, smallFast: r.smallFast,
+      ...(settings.channelPrefs?.[p.id] ? { selectableModels: r.models.filter(m => routeAvailable(m.value, settings)) } : {}),
       // vision: 端点收不收图片(输入框据此拦图);cnAvailable: 有国内候选可切;
       // subscriptionUsage: 订阅制(用量条显示 5h/周额度)还是按量计费(显示余额 + 本会话花费)——
       // 这条随探测结果变,同一家换把 key 就可能翻面。
@@ -1699,35 +1708,45 @@ async function authStatus() {
     debugBrowser: settings.debugBrowser || "", browsers: browserOptions() };
 }
 
-let updatingCli = null;
-async function updateCli(ws, runtime) {
-  const reply = (result) => send(ws, { type: "cli_update_result", runtime, ...result });
-  if (updatingCli) return reply({ error: "busy" });
+let cliJob = null;
+let cliAbort = null;
+const cliState = () => ({ type: "cli_update_state", job: cliJob });
 
+async function updateCli(ws, runtime) {
+  if (cliAbort) return send(ws, cliState());
   const launcher = runtime === "claude" ? CLAUDE_BIN : findCodex();
   const command = cliUpdateCommand(runtime, launcher);
-  if (!command) return reply({ error: "unsupported" });
-
-  updatingCli = runtime;
-  broadcast({ type: "cli_update_state", updating: runtime });
-  let version;
+  const controller = cliAbort = new AbortController();
+  cliJob = { runtime, id: crypto.randomUUID(), started: Date.now(), stage: "check" };
+  broadcast(cliState());
+  const readVersion = async () => {
+    const result = await execOut(launcher, ["--version"], os.homedir());
+    return result.ok ? cliVersion(result.stdout) : "";
+  };
   try {
-    const home = os.homedir();
-    const before = cliVersion((await execOut(launcher, ["--version"], home)).stdout);
-    if (!before) return reply({ error: "version" });
+    if (!command) { cliJob.error = "unsupported"; return; }
+    cliJob.before = await readVersion();
+    if (controller.signal.aborted) { cliJob.error = "cancelled"; return; }
+    if (!cliJob.before) { cliJob.error = "version"; return; }
 
-    const result = await execOut(command.bin, command.args, home, command.env, 5 * 60_000);
-    const installed = await execOut(launcher, ["--version"], home);
-    version = installed.ok ? cliVersion(installed.stdout) : undefined;
-    if (!result.ok) {
-      const code = result.err?.killed ? "timeout" : result.err?.code;
-      return reply({ error: code === "timeout" ? "timeout" : "command", code });
+    cliJob.stage = "install";
+    broadcast(cliState());
+    const result = await runInstaller(command, safeEnv(command.env), controller.signal);
+    // 即使取消或安装失败，磁盘上的版本也可能已经改变。
+    cliJob.stage = "verify";
+    broadcast(cliState());
+    Object.assign(cliJob, result);
+    cliJob.version = await readVersion();
+    if (!cliJob.version) cliJob.error ||= "version";
+    else if (cliJob.version !== cliJob.before) {
+      cliJob.restart = restartForCli(runtime, sessions.values(), claudeBinReal());
     }
-    if (!version) return reply({ error: "version" });
-    reply({ version, changed: version !== before });
+  } catch {
+    cliJob.error = "command";
   } finally {
-    updatingCli = null;
-    broadcast({ type: "cli_update_state", updating: null, runtime, version });
+    cliJob.stage = "done";
+    cliAbort = null;
+    broadcast(cliState());
   }
 }
 
@@ -1747,28 +1766,8 @@ const CLAUDE_MANUAL_MODELS = [
   { value: "claude-haiku-4-5-20251001", model: "claude-haiku-4-5-20251001", displayName: "Haiku 4.5", description: "claude-haiku-4-5 · 手动指定", provider: "claude" },
 ];
 const modelKey = (m) => m?.value || m?.resolvedModel || m?.model;
-// 同一个模型在菜单里会出现好几条入口:别名 default、别名 opus[1m]、手工固定 id claude-opus-5,
-// 三条最后跑的是同一个模型、显示名也一模一样("Opus 5"),用户只会问"为什么重复"。按真实模型 id 归一后只留一条。
-// 归一化要扔掉 [1m] 后缀和尾部日期戳:claude-opus-5[1m] 与 claude-opus-5 是同一个模型的两种窗口,
-// claude-haiku-4-5-20251001 与别名 haiku 也只是写法不同。
-// 留哪条:数组顺序天然是 SDK 别名在前、手工表在后,先到先得正好留下别名(永远跟随最新版,不会随版本漂移作废),
-// 其中 default 又排在最前 —— 于是"默认"那个模型只会出现一次、且带 (默认) 标注。
-// 窗口/vision 取组内更宽松的那个:default 那条不带 contextWindow,不合并的话 1M 会掉回 200k。
-const baseModelId = (m) => String(m?.resolvedModel || m?.model || m?.value || "").replace(/\[.*$/, "").replace(/-\d{8}$/, "");
-function dedupeModels(list) {
-  const out = [], at = new Map();
-  for (const m of list) {
-    const k = baseModelId(m);
-    const i = at.get(k);
-    if (i === undefined) { at.set(k, out.length); out.push({ ...m }); continue; }
-    const keep = out[i];
-    keep.contextWindow = Math.max(keep.contextWindow || 0, m.contextWindow || 0) || undefined;
-    keep.vision = keep.vision ?? m.vision;
-  }
-  return out;
-}
 // /model 菜单 = Claude 动态模型(SDK 上报)+ 已配置 key 的其他 provider 静态模型。
-// DeepSeek 会话的 q.supportedModels() 打的是 DeepSeek endpoint、多半拿不到,失败就退回上次缓存的 Claude 列表。
+// 非 Claude 会话只用订阅账号缓存，避免混入其他渠道的模型。
 // 落盘缓存:首页(还没开任何会话)问模型列表时没有 q 可问,纯内存变量在 sidecar 刚起时是空的,
 // 菜单就只剩手工表那一条 Opus 5。存进 settings,重启后照样能列出上次拿到的 Claude 全家桶。
 // supportedModels 打的是**当前会话的 endpoint**,而 DeepSeek/GLM 这些 anthropic 兼容端点也会认真作答 ——
@@ -1863,9 +1862,11 @@ async function recordAiTools(sess, q, gen, logFile, id, fresh) {
   }
 }
 
-async function reportModels(ws, sessionId, q) {
+async function reportModels(ws, sessionId, q, forSettings = false) {
   await refreshClaudeMenuAuth();
   let claude = [];
+  // 兼容端点也能返回 Claude 名称，不能拿它更新订阅账号的清单。
+  if (q && providerOf(loadIndex().find(e => e.id === sessionId)?.model) !== "claude") q = null;
   // 超时兜底:端点不实现 supportedModels 时别把菜单卡住
   try { claude = (await Promise.race([q?.supportedModels?.(), new Promise((r) => setTimeout(() => r([]), 3000))])) ?? []; } catch {}
   claude = claude.filter(isClaudeModel);
@@ -1928,9 +1929,13 @@ async function reportModels(ws, sessionId, q) {
   } else claudeRows = cat.length ? applyClaudeCatalog([...shown, ...manual], cat, cur) : [...shown, ...manual];
   const settings = loadSettings();
   const claudeAvailable = claudeModelsAvailable(claudeMenuAuth, settings);
-  const rows = capModelFamilies(dedupeModels([...(claudeAvailable ? claudeRows : []), ...extraModels(settings)]), cur ? [cur] : []);
-  if (sessionId === "__home__" && !claudeAvailable && rows.length && !rows.some((m) => m.isDefault))
-    rows[0] = { ...rows[0], isDefault: true };
+  if (forSettings) return listChannels(settings, capModelFamilies(dedupeModels(claudeAvailable ? claudeRows : [])));
+  const rows = capModelFamilies(dedupeModels([...(claudeAvailable ? claudeRows : []), ...extraModels(settings)]), cur ? [cur] : [])
+    // 自建渠道在 extraModels 里已经按启用状态和勾选项过滤。
+    .filter(m => isChannel(m.provider) || routeAvailable(m.value, settings));
+  if (sessionId === "__home__" && (!claudeAvailable || settings.channelPrefs?.claude) &&
+      rows.length && !rows.some(m => m.isDefault || m.value === "default"))
+    rows[0] = { ...rows[0], isDefault: true, explicitDefault: true };
   broadcast({ type: "models", sessionId, models: rows.map((m) => ({
     ...m, description: m.value === "default" && collabOn("default", loadSettings()) ? tr("Sonnet 5.5 主持 · Opus 顾问 · Haiku 子 agent") : localizeModelDesc(m.description),
     // OpenAI 走转译代理,effort 被翻成 reasoning_effort(只有三档);其他第三方不认 effort,不给档位
@@ -2432,12 +2437,12 @@ async function probeEndpoint(providerId) {
 }
 
 // 存/换/清 key 与改 baseUrl 后的统一善后:探端点 → 端点定了再刷用量和余额(它们都按 baseUrl 打)。
-function reprobeProvider(providerId, ws) {
+function reprobeProvider(providerId) {
   probeEndpoint(providerId).finally(() => {
-    authStatus().then((status) => send(ws, { type: "auth_status", status })).catch(() => {});
+    authStatus().then((status) => broadcast({ type: "auth_status", status })).catch(() => {});
     // 探完模型表可能整套换掉(Kimi 订阅端点和平台端点是两套模型 id),/model 菜单得重报一次,
     // 否则菜单里还挂着另一套端点的模型,选中直接 404
-    for (const [sid, sess] of sessions) reportModels(ws, sid, sess.q);
+    publishModelMenus();
     // 无条件刷:探完可能从「有额度窗口」变成「有余额」(反之亦然),两边都得跑一趟把不再适用的那份清掉
     if (providerId === "kimi") refreshKimiUsage();
     refreshBalances();
@@ -2594,7 +2599,7 @@ function startSession(ws, { id, cwd, resume, compactFirst }) {
   // "从摘要恢复":SDK 没有原生的 resume-from-summary,先 resume 全量上下文再立刻 /compact,
   // 让后续每轮只带摘要。代价是压缩这一次要读完整上下文。
   // 这是自动压缩,不是用户交办的活:压完不提醒(声音/dock/手机推送),用户下一次发消息时 pushTurn 清掉
-  if (compactFirst) { pushTurn(sess, userMessage(sess, "/compact")); sess.quietTurn = true; }
+  if (compactFirst && sess.q) { pushTurn(sess, userMessage(sess, "/compact")); sess.quietTurn = true; }
 }
 
 // 设置「重开会话压缩方式」= 从摘要恢复时,每次启动后把没人动的大会话也在后台逐个压掉。
@@ -2651,7 +2656,7 @@ function bumpSpend(id, msg) {
   const e = idx.find((x) => x.id === id);
   if (!e) return;
   const settings = loadSettings();
-  const table = priceTable(settings);
+  const table = priceTable(settings, providerOf(e.model || ""));
   const model = modelArg(e.model || "");
   e.spend = accumulate(e.spend ?? emptySpend(), msg, table, model);
   if (!msg.quiet) e.lastAt = Date.now(); // 回复收尾也刷新列表时间;自动压缩(quiet)不算对话
@@ -2727,6 +2732,14 @@ function spawnAgent(ws, sess, { id, resume }) {
     }
   }
   const savedModel = idxEntry?.model;
+  if (!routeAvailable(savedModel, loadSettings())) {
+    sess.q = null;
+    sess.modelRestart = true;
+    reportModels(ws,id);
+    broadcast({type:"system_note",sessionId:id,text:tr("渠道或模型不可用，请重新选择")});
+    return;
+  }
+  sess.modelRestart = false;
   // 闲聊会话额外追加"别暴露临时工作目录"的约定
   const browser = browserPolicy();
   const sysAppend = [COMMIT_SUMMARY_INSTRUCTION, NEXT_STEPS_INSTRUCTION, RECHECK_INSTRUCTION, PROGRESS_INSTRUCTION, sshInstruction(), ...(browser.instruction ? [browser.instruction] : []), ...(idxEntry?.casual ? [CASUAL_INSTRUCTION] : [])].join("\n\n");
@@ -2797,7 +2810,8 @@ function spawnAgent(ws, sess, { id, resume }) {
     },
   });
   sess.q = q;
-  sess.binReal = claudeBinReal(); // 见 deliverUserMessage:CLI 自更新后据此换进程
+  sess.cliRuntime = isCodex(savedModel) ? "codex" : "claude";
+  sess.binReal = isCodex(savedModel) ? null : claudeBinReal(); // 见 deliverUserMessage:CLI 自更新后据此换进程
   sess.bgTasks = []; // 后台任务清单是 CLI 进程级的:换了进程就清零,等新进程自己再报
   sess.bgServices = []; sess.bgWatch = []; sess.bgServicesSig = "";
   sess.bgTrack?.clear();
@@ -3074,6 +3088,13 @@ setInterval(async () => {
 // 把一条用户消息真正送进 agent(落盘 + 回显 + 注入动态上下文 + pushTurn)。
 // 单独抽出来是因为 agent 忙的时候这条消息要先躺进 sess.msgQueue,等本轮跑完再原样走一遍这里。
 function deliverUserMessage(ws, m) {
+  const selected = loadIndex().find(e=>e.id===m.sessionId)?.model;
+  if (!routeAvailable(selected,loadSettings())) {
+    broadcast({type:"system_note",sessionId:m.sessionId,text:tr("渠道或模型不可用，请重新选择")});
+    broadcast({type:"turn_ended",sessionId:m.sessionId});
+    automations.finish(m.sessionId,"failed");
+    return;
+  }
   let sess = sessions.get(m.sessionId);
   if (!sess) {
     // 会话不在内存里(最常见:sidecar 重启 / 换过进程,前端仍以为会话是活的)—— 别再静默丢消息。
@@ -3429,7 +3450,7 @@ setCodexModels(loadSettings().codexModels);
 startProxy({
   port: PROXY_PORT,
   // 按 providerId 给出真正的上游 OpenAI 兼容 baseUrl(合并用户覆盖)
-  getUpstream: (id) => { const r = resolvedProvider(id, loadSettings()); return r ? { baseUrl: r.baseUrl } : null; },
+  getUpstream: (id) => { const r = resolvedProvider(id, loadSettings()); return r?.transport === "openai" && r.active !== false ? { baseUrl: r.baseUrl } : null; },
 });
 console.log(`[sidecar] openai-proxy http://127.0.0.1:${PROXY_PORT}`);
 
@@ -3507,6 +3528,26 @@ refreshCodexUsage();
 refreshBalances();
 setInterval(refreshBalances, 60_000).unref();
 
+async function channelAction({ action, draft }) {
+  if (action === "refresh") {
+    const [result, status] = await Promise.all([refreshCatalog({ force: true }), authStatus()]);
+    broadcast({ type: "auth_status", status });
+    publishModelMenus();
+    if (!result.ok) throw new Error("刷新失败，已保留原模型列表");
+  }
+  if (action === "list" || action === "refresh") return { channels: await reportModels(null, "__home__", null, true) };
+  const s = loadSettings();
+  if (action === "test" || action === "discover") return probeChannel(s, draft, action === "discover");
+  const id = changeChannel(s, action, draft);
+  const affected = loadIndex().filter(e => providerOf(e.model) === id).map(e => sessions.get(e.id)).filter(Boolean);
+  if (affected.some(sess => sess.running || sess.bgTasks?.length)) throw new Error("该渠道有运行中的任务，请结束后再修改");
+  saveSettings(s);
+  for (const sess of affected) sess.modelRestart = true;
+  publishModelMenus();
+  if (!isChannel(id) && draft.apiKey && action === "save") reprobeProvider(id);
+  return { id };
+}
+
 wss.on("connection", (ws) => {
   console.log(`[ws] 客户端接入(当前 ${wss.clients.size} 个)`);
   // 断连要留证据:以前这里只挂 message,客户端掉线 sidecar 一声不吭,事后查不出是谁先断的。
@@ -3515,7 +3556,7 @@ wss.on("connection", (ws) => {
   ws.on("error", (e) => console.error("[ws] 客户端出错:", e.message));
 
   send(ws, indexPayload());
-  send(ws, { type: "cli_update_state", updating: updatingCli });
+  send(ws, { ...cliState(), snapshot: true });
   if (lastUsage || lastKimiUsage || lastCodexUsage) send(ws, { type: "usage", usage: lastUsage, kimiUsage: lastKimiUsage, codexUsage: lastCodexUsage });
   else { refreshSubscriptionUsage(); refreshKimiUsage(); refreshCodexUsage(); }
   send(ws, { type: "wallet", wallet: walletPayload() }); // 今日/本月来自落盘账本,新窗口开着就有
@@ -3526,6 +3567,13 @@ wss.on("connection", (ws) => {
   ws.on("message", (raw) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
+    if (m.type === "channel_action") {
+      channelAction(m).then(
+        data => send(ws, { reqId: m.reqId, ok: true, ...data }),
+        e => send(ws, { reqId: m.reqId, ok: false, error: e.message }),
+      );
+      return;
+    }
     if (m.type === "automation") {
       try { send(ws,{reqId:m.reqId,ok:true,tasks:automations.action(m)}); }
       catch(e) { send(ws,{reqId:m.reqId,ok:false,error:e.message}); }
@@ -4023,14 +4071,19 @@ wss.on("connection", (ws) => {
         const entry = idx.find((e) => e.id === m.sessionId);
         const prev = entry?.model;
         // Claude 和 codex 的会话 id 互不认:留着旧的,下次 resume 必然失败
-        if (entry) { entry.model = m.model; if (isCodex(prev) !== isCodex(m.model)) entry.sdkSessionId = null; saveIndex(idx); }
+        if (entry) { entry.model = m.model; if (providerOf(prev) !== providerOf(m.model)) entry.sdkSessionId = null; saveIndex(idx); }
         const sess = sessions.get(m.sessionId);
         // 换 provider(如 Claude ↔ DeepSeek)必须带新 env 重启 query —— setModel 只能在同一 provider 内切模型,
         // 且换 provider = 新对话(Claude 的上下文接不到 DeepSeek)。同 provider 内切模型仍走 setModel,保上下文。
         if (sess && providerOf(prev) !== providerOf(m.model)) {
-          const label = PROVIDERS[providerOf(m.model)]?.label ?? providerOf(m.model);
+          const label = resolvedProvider(providerOf(m.model),loadSettings())?.label ?? providerOf(m.model);
           broadcast({ type: "system_note", sessionId: m.sessionId, text: tr("🔀 已切换到 {{label}}(换 provider 会开启全新对话)", { label }) });
+          // 切换期间的消息先进入队列，等新渠道就绪后由 endTurn 发送。
+          sess.running = true;
           restartAgentCwd(ws, sess, m.sessionId, sess.agentCwd);
+        } else if (sess && (isChannel(providerOf(m.model)) || sess.modelRestart)) {
+          // 渠道内换模型时一并更新后台模型和子任务别名。
+          sess.modelRestart = true;
         } else {
           // 换模型后 CLI 可能降档(Haiku 4.5 不支持 effort),等它切完再读回实际档位
           // 被拒不能吞:协作模式挂着 advisor 时,CLI 对它模型目录里没有的 id(如 claude-haiku-5-5)会拒绝 setModel,
@@ -4057,6 +4110,7 @@ wss.on("connection", (ws) => {
         break;
       }
       case "set_provider_key": {
+        if (!Object.hasOwn(PROVIDERS,m.provider)) break;
         // 存本地 settings(明文,仅本机),绝不进仓库/keychain。空 key = 清除。
         const s = loadSettings();
         s.providerKeys = { ...(s.providerKeys || {}) };
@@ -4068,7 +4122,7 @@ wss.on("connection", (ws) => {
         // 新配置的 provider 模型要能立刻在 /model 菜单里选到
         for (const [sid, sess] of sessions) reportModels(ws, sid, sess.q);
         // 探端点(哪个域名认这把 key)→ 探完再刷用量/余额,顺带把定下来的 baseUrl 推给前端
-        reprobeProvider(m.provider, ws);
+        reprobeProvider(m.provider);
         // 已起的会话进程手里还是旧 key(env 只在启动时注入),不重启会一直拿旧 key 报 401。
         // 空闲的:下一条消息前 resume 重启(modelRestart 那条路,上下文不丢);
         // 正卡在 401/403 重试里的:这轮注定失败,立刻 resume 重启;正常在跑的不打扰,跑完下一条再换。
@@ -4085,6 +4139,7 @@ wss.on("connection", (ws) => {
         break;
       }
       case "set_provider_config": {
+        if (!Object.hasOwn(PROVIDERS,m.provider)) break;
         // 覆盖某 provider 的 baseUrl / 模型表(存本地 settings.providerConfig)。空 patch = 清除覆盖回默认。
         const s = loadSettings();
         s.providerConfig = { ...(s.providerConfig || {}) };
@@ -4099,7 +4154,7 @@ wss.on("connection", (ws) => {
         authStatus().then((status) => send(ws, { type: "auth_status", status }));
         for (const [sid, sess] of sessions) reportModels(ws, sid, sess.q);
         // 手填了 baseUrl 就只剩一个候选(probeEndpoint 直接跳过);清空覆盖则候选恢复成两个,重探
-        reprobeProvider(m.provider, ws);
+        reprobeProvider(m.provider);
         break;
       }
       case "set_resume_mode": {
@@ -4139,7 +4194,7 @@ wss.on("connection", (ws) => {
         for (const id of affected) delete s.providerEndpoint[id];
         saveSettings(s);
         authStatus().then((status) => send(ws, { type: "auth_status", status }));
-        for (const id of affected) reprobeProvider(id, ws);
+        for (const id of affected) reprobeProvider(id);
         break;
       }
       case "set_lang": {
@@ -4295,7 +4350,15 @@ wss.on("connection", (ws) => {
       }
       case "cli_update": {
         if (m.runtime !== "claude" && m.runtime !== "codex") break;
-        updateCli(ws, m.runtime).catch(() => send(ws, { type: "cli_update_result", runtime: m.runtime, error: "command" }));
+        // 沿用本机专用消息，relay 不转发更新和取消。
+        if (m.action === "cancel") {
+          if (cliAbort && cliJob.id === m.id && cliJob.runtime === m.runtime &&
+              ["check", "install"].includes(cliJob.stage)) {
+            cliJob.stage = "cancelling";
+            broadcast(cliState());
+            cliAbort.abort();
+          }
+        } else if (!m.action) void updateCli(ws, m.runtime);
         break;
       }
       case "auth_status": {

@@ -1265,7 +1265,7 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
         {/* onMouseDown 而非 onClick:WKWebView 里窗口/抽屉失焦后首次 click 会被吞(同 footer-row),mousedown 不会 */}
         {/* 默认开在「分支」:抽屉里最常看的是工作区改动/分支同步状态,不是项目信息 */}
         {/* 闲聊和项目会话都有:只搜本会话,结果在右侧栏 */}
-        <button className="ghost topbar-search" title={`${t("搜索本会话")} ⌘K`} aria-label={t("搜索本会话")} onMouseDown={(e) => { if (e.button === 0) onSearch(); }}><Search size={15} /></button>
+        <button className="ghost topbar-search" title={`${t("搜索本会话")} ⌘K`} aria-label={t("搜索本会话")} {...btnPress(onSearch)}><Search size={15} /></button>
         {!session.casual && <button className="ghost details-trigger" onMouseDown={(e) => { if (e.button === 0) onToggleInfo("branches"); }}>{t("项目详情")} <ChevronRight size={13} /></button>}
         </div>
       </div>
@@ -1394,7 +1394,7 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
                       每次上下文一变就把整排卡片顶掉重渲。 */}
                   {isActive
                     ? <ActiveAgentBubble items={g.agent} running showFull={false} cwd={session.termCwd || session.cwd} liveInput={session.contextTokens} anchorTs={anchor} turnStart={anchor || undefined} retry={session.apiRetry} onShowTurn={onShowTurn} onPermission={onPerm} agentLabel={t("{{name}} 的回复", { name: nameOf(turnModel) })} />
-                    : <AgentTurnCard items={g.agent} running={false} showFull sid={session.id} cwd={session.termCwd || session.cwd} anchorTs={anchor} waiting={lastIdle && waitingBg} authCredAt={claudeCredAt} keyProvider={keyProviderOf(turnModel)} onOpenKeys={() => onOpenSettings("account")} onResend={lastIdle ? onResendLast : undefined} onShowTurn={onShowTurn} onPermission={onPerm} agentLabel={t("{{name}} 的回复", { name: nameOf(turnModel) })} />}
+                    : <AgentTurnCard items={g.agent} running={false} showFull sid={session.id} cwd={session.termCwd || session.cwd} anchorTs={anchor} waiting={lastIdle && waitingBg} authCredAt={claudeCredAt} keyProvider={session.models.find(m=>m.value===turnModel)?.channelLabel || keyProviderOf(turnModel)} onOpenKeys={() => onOpenSettings(turnModel?.startsWith("ch-") ? "channels" : "account")} onResend={lastIdle ? onResendLast : undefined} onShowTurn={onShowTurn} onPermission={onPerm} agentLabel={t("{{name}} 的回复", { name: nameOf(turnModel) })} />}
                   {/* 建议 chips(左)和复制/贴回按钮(右)同占一行 —— 分两行时按钮被 chips 顶得离气泡老远 */}
                   {!isActive && (
                     <div className="turn-foot">
@@ -1482,7 +1482,7 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
         return <>
           {session.resumePrompt && <ResumeCard prompt={session.resumePrompt} onChoose={(c) => chooseResume(session.id, c)} />}
           {liveTasks.length > 0 && <div className="bg-dock"><BgTasksBar tasks={liveTasks} /></div>}
-          <Composer session={session} />
+          <Composer session={session} onChannels={()=>onOpenSettings("channels")} />
         </>;
       })()}
       {showSshConfig && <SshConfig current={session.ssh} onClose={() => setShowSshConfig(false)} onSave={(config) => { configureSsh(session.id, config); setShowSshConfig(false); }} />}

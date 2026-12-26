@@ -9,6 +9,7 @@ import { PermissionCard, SkillMcpTags } from "./Chat";
 import { usedSkillsMcp } from "../lib/timeline";
 import { CommitDialog } from "./CommitDialog";
 import { BranchesTab } from "./BranchesTab";
+import { SessionSearch } from "./SearchPanel";
 import { MemoryTab } from "./MemoryTab";
 import { isEditable } from "./FileEditor";
 import { openEditorWindow } from "../popout";
@@ -19,6 +20,7 @@ import { useTranslation } from "react-i18next";
 import { btnPress } from "../lib/utils";
 
 type Tab = "project" | "branches" | "files" | "memory";
+export type InfoTab = Tab | "search";
 
 // 从会话时间线里挑出两类端口,用于把"脱离工作目录、cwd 过滤抓不到"的进程(如 ssh -L 隧道)找回来:
 //  - startedPorts:本会话亲手起的 —— agent 跑的命令里 `ssh -L <本地口>:host:port` 的本地转发口(最可靠)
@@ -51,17 +53,17 @@ function extractSessionPorts(timeline: TimelineItem[]): { startedPorts: Set<numb
   return { startedPorts: started, mentionedPorts: mentioned };
 }
 
-export function InfoPanel({ session, initialTab, memoryTarget, onClose }: { session: Session; initialTab: Tab; memoryTarget?: string; onClose: () => void }) {
+export function InfoPanel({ session, tab, setTab, memoryTarget, onClose }: { session: Session; tab: InfoTab; setTab: (tab: InfoTab) => void; memoryTarget?: string; onClose: () => void }) {
   const { t } = useTranslation();
   const { state, requestGitInfo, runTerminal, stopTask } = useStore();
-  const [tab, setTab] = useState<Tab>(initialTab);
   const git = state.git[session.id];
-  useEffect(() => { setTab(initialTab); }, [initialTab, session.id]);
-  useEffect(() => { requestGitInfo(session.id); }, [session.id, session.termCwd]);
+  const labels = { branches: t("分支"), files: t("文件"), memory: t("记忆"), project: t("活动"), search: t("搜索") };
+  const searching = tab === "search";
+  useEffect(() => { if (!searching) requestGitInfo(session.id); }, [session.id, session.termCwd, searching]);
 
   const gitAction = (command: string) => { runTerminal(session.id, command); }; // 输出在消息列表的终端条目里看
   // 会话相关端口(cwd 过滤抓不到的:ssh -L 隧道等):从时间线抽启动口/提及口,再交后端反查是否在 LISTEN
-  const { startedPorts, mentionedPorts } = useMemo(() => extractSessionPorts(session.timeline), [session.timeline]);
+  const { startedPorts, mentionedPorts } = useMemo(() => extractSessionPorts(tab === "project" ? session.timeline : []), [tab, session.timeline]);
   const [probed, setProbed] = useState<{ port: number; pid: string; process: string }[]>([]);
   const [tick, setTick] = useState(0);
   // 结束/启动进程后延迟重扫运行时(kill/spawn 到生效有滞后,立刻扫还是旧状态)
@@ -145,18 +147,20 @@ export function InfoPanel({ session, initialTab, memoryTarget, onClose }: { sess
     {/* 抽屉式:盖在聊天上,不再挤压 timeline(挤压会让消息列表重排、滚动位置乱跳、宽表格出横向滚动条) */}
     {/* 遮罩用 onMouseDown 而非 onClick:抽屉内输入框/面板持有焦点时,落在遮罩上的第一次点击
         只用来切焦点、不派发 click —— 表现就是"要点两次才关得掉"(面板 tab、菜单项同此处理) */}
-    <div className="info-drawer-backdrop" onMouseDown={onClose} />
+    <div className={`info-drawer-backdrop${searching ? " info-drawer-backdrop-clear" : ""}`} onMouseDown={onClose} />
     <aside className="info-panel edge-glow" onMouseMove={onEdgeGlow}>
     <div className="info-head info-tabhead">
       <button className="ghost info-close" {...btnPress(onClose)} aria-label={t("关闭详情面板")}><X size={16} /></button>
       <div className="info-tabs" role="tablist">
         {/* onMouseDown 而非 onClick:首次点击常先 blur 聚焦的输入框、触发重排,click(mouseup)落在移动后的位置丢失 → 要点两次(Settings 的 tab 同此处理) */}
-        <button className={tab === "branches" ? "selected" : ""} {...btnPress(() => setTab("branches"))}>{t("分支")}</button>
-        <button className={tab === "files" ? "selected" : ""} {...btnPress(() => setTab("files"))}>{t("文件")}</button>
-        {!session.casual && <button className={tab === "memory" ? "selected" : ""} {...btnPress(() => setTab("memory"))}>{t("记忆")}</button>}
-        <button className={tab === "project" ? "selected" : ""} {...btnPress(() => setTab("project"))}>{t("活动")}</button>
+        {(["branches", "files", "memory", "project", "search"] as const).map(id => {
+          if (session.casual && id === "memory") return null;
+          return <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "selected" : ""}
+            {...btnPress(() => setTab(id))}>{labels[id]}</button>;
+        })}
       </div>
     </div>
+    <SessionSearch sessionId={session.id} active={searching} />
     {tab === "project" && <div className="info-scroll">
       {/* 工作目录一栏去掉:聊天页顶栏常驻显示同一个路径,抽屉里再列一遍是重复。首页面板那份留着 —— 那里没有顶栏。 */}
       <InfoSection title={t("会话进程（{{num}}）", { num: procs.length })}

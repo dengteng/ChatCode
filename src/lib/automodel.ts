@@ -11,6 +11,6 @@ export function pickAutoModel(prev: AuthStatus | null, next: AuthStatus | null, 
   if (!prev || !next || next.claude?.loggedIn || homeModel !== "default") return null;
   const prevProvs = prev.providers ?? {};
   const fresh = Object.entries<ProviderState>(next.providers ?? {})
-    .find(([id, p]) => p?.configured && !prevProvs[id]?.configured && p.models?.[0]?.value);
-  return fresh?.[1].models?.[0] ?? null;
+    .find(([id, p]) => p?.configured && !prevProvs[id]?.configured && (p.selectableModels ?? p.models)?.[0]?.value);
+  return fresh ? (fresh[1].selectableModels ?? fresh[1].models)?.[0] ?? null : null;
 }

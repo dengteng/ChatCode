@@ -215,6 +215,7 @@ export function startProxy({ port, getUpstream }) {
       const target = up.baseUrl.replace(/\/$/, "") + "/chat/completions";
       try {
         const upstream = await fetch(target, {
+          redirect: "error",
           method: "POST",
           headers: { "content-type": "application/json", authorization: auth },
           body: JSON.stringify(oaBody),

@@ -1,0 +1,83 @@
+.settings-panel.with-channels {width:min(1030px,100%);height:min(708px,calc(100vh - 32px))}
+.with-channels .settings-content {padding:0;min-width:0}
+.settings-panel .settings-nav {overflow:auto}
+.channels {display:flex;min-height:100%;height:100%;font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:var(--text)}
+.channels button,.route-head button {display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:13px;min-height:32px;white-space:nowrap;padding:5px 10px;border-radius:8px}
+.channels button:disabled {opacity:.5;cursor:default}
+.channels svg,.route-item svg,.channels .model-logo {flex:none}
+.channels aside {width:192px;flex:none;padding:18px 10px;background:var(--bg);border-right:1px solid var(--border);overflow:auto}
+.channels h4,.channels small,.route-item small {font-size:12px;color:var(--muted);font-weight:400}
+.channels h4 {margin:20px 6px 6px}
+.channels aside button {width:100%;min-height:38px;margin-bottom:4px;gap:9px}
+.channels aside section button,.ch-tools button,.ch-line button[title],.route-head button {background:none;border-color:transparent}
+.channels aside section button {justify-content:flex-start}
+.channels aside section small,.ch-tools small,.ch-foot small,.ch-line b,.route-name {margin-right:auto}
+.channels aside button.chosen,.channels button[aria-pressed=true],.channels aside section button:hover,.route-item:hover {background:color-mix(in srgb,var(--accent) 14%,var(--panel));color:var(--text)}
+.channels aside button span,.ch-grid label span,.route-current,.route-label,.route-name {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+.channels aside .model-logo {width:20px;height:20px}
+.ch-detail {min-inline-size:0;border:none;flex:1;padding:20px 22px 12px;display:flex;flex-direction:column;gap:10px;overflow:auto}
+.ch-line,.ch-state,.ch-grid label,.route-head,.ch-search,.channels form label {display:flex;align-items:center;gap:8px;min-width:0}
+.ch-line {overflow-wrap:anywhere}
+.ch-state {margin-left:auto;white-space:nowrap;color:var(--muted);cursor:pointer}
+.channels input[type=checkbox] {accent-color:var(--accent);width:15px;height:15px;cursor:pointer;margin:0}
+.ch-state input[role=switch] {appearance:none;width:32px;height:18px;background:var(--muted);border-radius:9px;border:none;padding:3px}
+.ch-state input[role=switch]::after {content:"";display:block;border-radius:50%;width:12px;height:12px;background:white}
+.ch-state input[role=switch]:checked {background:var(--accent)}
+.ch-state input[role=switch]:checked::after {transform:translateX(14px)}
+.channels input:not([type=checkbox]),.channels select,.ch-search {border:1px solid var(--border);background:var(--panel);color:var(--text);font:inherit;border-radius:8px;padding:6px 9px;height:35px;min-width:0}
+.channels input:not([type=checkbox]),.ch-search {flex:1;width:0}
+.channels input::placeholder,.route-head input::placeholder {color:var(--muted)}
+.channels .ch-title input,.ch-title b {font-size:16px;font-weight:600}
+.channels .ch-title input {border-color:transparent;padding-left:4px}
+.channels .ch-title input:is(:focus,:hover) {border-color:var(--border)}
+.ch-tools {margin-top:3px;border-top:1px solid var(--border);padding-top:12px}
+.ch-tools b {margin-right:0}
+.ch-line button[title]:hover,.route-head button:hover {background:var(--agent)}
+.ch-search {color:var(--muted);background:var(--bg)}
+.ch-search input[type=search],.channels .ch-search input[type=search] {width:0;flex:1;min-width:0;color:var(--text);background:none;border:none;outline:none;padding:0;height:auto;font:inherit}
+.ch-search:focus-within {outline:1px solid var(--accent)}
+.ch-table {flex:1;min-height:158px;border:1px solid var(--border);border-radius:10px;overflow:auto}
+.ch-grid {display:grid;grid-template-columns:16px minmax(0,1fr) 66px 96px 24px;align-items:center;gap:8px;padding:0 9px;min-height:42px;text-align:right;font-variant-numeric:tabular-nums}
+.ch-grid+.ch-grid {border-top:1px solid var(--border)}
+.ch-grid label,.ch-grid span:nth-child(2) {text-align:left;cursor:pointer}
+.ch-grid label {height:100%}
+.ch-grid:hover,.ch-head {background:var(--bg)}
+.ch-head {position:sticky;top:0;z-index:1;min-height:34px;font-size:12px;background:color-mix(in srgb,var(--panel) 91%,var(--muted));color:var(--muted)}
+.ch-grid button {padding:0;border:none;background:transparent;color:var(--muted)}
+.ch-unit {align-self:flex-end}
+.ch-foot {border-top:1px solid var(--border);padding-top:12px;justify-content:flex-end}
+.channels .ch-error {color:#e45555}
+.channels dialog {width:min(420px,94vw);padding:18px 20px;max-height:90vh;margin:auto;border-radius:12px;background:var(--panel);color:var(--text);border:1px solid var(--border)}
+.channels dialog::backdrop {background:#0f192a66}
+.channels dialog form,.channels dialog .ch-foot {display:flex;gap:12px;margin-top:16px}
+.channels dialog form {flex-direction:column}
+.ch-options {display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ch-options button {min-height:42px;justify-content:flex-start}
+.ch-empty {padding:26px 12px;text-align:center;color:var(--muted);margin:auto}
+.route-head {padding:8px 10px;font-size:13px;border-bottom:1px solid var(--border)}
+.empty-model .empty-model-menu {width:min(480px,85vw)}
+.palette .route-item {width:100%;border:0;border-radius:0;min-height:36px;background:none;text-align:left;font-weight:400;color:var(--text)}
+.palette .route-item.sel,.palette .route-item:hover {background:color-mix(in srgb,var(--accent) 15%,var(--panel))}
+.route-label {margin-left:auto;max-width:42%}
+.route-item.child {padding-left:42px;gap:12px;font-size:12px}
+.route-item.child small {min-width:56px;text-align:right}
+.route-item.child small:last-of-type {min-width:94px}
+.route-item>svg {color:var(--accent)}
+.route-check {width:14px;flex:none}
+.route-current {color:var(--muted);max-width:128px}
+.palette:has(.route-head) {max-height:min(70vh,620px)}
+@media(max-width:890px){
+  .channels aside {width:154px}
+  .ch-detail {padding-inline:12px}
+  .ch-grid {grid-template-columns:16px minmax(0,1fr) 50px 74px 18px;gap:5px;font-size:12px}
+  .with-channels .settings-nav {width:124px}
+  .with-channels .settings-nav button {overflow:hidden;text-overflow:ellipsis}
+}
+@media(max-width:740px){
+  .channels {flex-direction:column}
+  .channels aside,.channels aside section {display:flex;width:auto;gap:6px;align-items:center}
+  .channels aside {padding:6px;border-bottom:1px solid var(--border)}
+  .channels aside button {width:auto;flex:none;margin:0}
+  .channels aside h4 {display:none}
+  .ch-tools,.ch-foot {flex-wrap:wrap}
+}

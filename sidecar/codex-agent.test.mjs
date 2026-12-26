@@ -22,7 +22,10 @@ if (process.argv[2] === "--fake") {
       if (m.id != null && !m.method) { waits.get(m.id)?.(m.result); continue; }
       if (m.method === "initialize") out({ id: m.id, result: { userAgent: "chatcode/0.177.4 (test)" } });
       else if (m.method === "account/read") out({ id: m.id, result: { account: { type: "chatgpt", email: "a@b.c", planType: "plus" }, requiresOpenaiAuth: true } });
-      else if (m.method === "thread/start") out({ id: m.id, result: { thread: { id: T, model: "gpt-x" }, model: "gpt-x" } });
+      else if (m.method === "thread/start") {
+        assert.equal(m.params.config?.model_context_window, 872000);
+        out({ id: m.id, result: { thread: { id: T, model: "gpt-x" }, model: "gpt-x" } });
+      }
       else if (m.method === "model/list") out({ id: m.id, result: { data: [{ id: "gpt-a", displayName: "GPT-A", hidden: false, supportedReasoningEfforts: [{ reasoningEffort: "low" }] }, { id: "gpt-h", hidden: true }] } });
       else if (m.method === "account/rateLimits/read") out({ id: m.id, result: { rateLimits: SNAP } });
       else if (m.method === "turn/interrupt") { out({ id: m.id, result: {} }); out({ method: "turn/completed", params: { threadId: T, turn: { id: U, status: "interrupted" } } }); }
@@ -74,13 +77,18 @@ if (process.argv[2] === "--fake") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-fake-"));
   const bin = path.join(dir, "codex");
   fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${fileURLToPath(import.meta.url)}" --fake\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, "models_cache.json"), JSON.stringify({ models: [
+    { slug: "gpt-x", max_context_window: 872000 },
+    { slug: "gpt-y", max_context_window: 872000 },
+    { slug: "gpt-z", max_context_window: 400000 },
+  ] }));
 
   const inputs = [];
   let push;
   const prompt = { async *[Symbol.asyncIterator]() { while (true) { if (inputs.length) { const v = inputs.shift(); if (v === null) return; yield v; } else await new Promise((r) => (push = r)); } } };
   const send = (v) => { inputs.push(v); push?.(); };
   const asks = [], limits = [];
-  const q = codexQuery({ prompt, options: { codexBin: bin, cwd: dir, model: "gpt-x", onRateLimits: (r) => limits.push(r), canUseTool: async (name, input) => { asks.push([name, input]); return { behavior: "allow", updatedInput: input }; } } });
+  const q = codexQuery({ prompt, options: { codexBin: bin, cwd: dir, model: "gpt-x", env: { ...process.env, CODEX_HOME: dir }, onRateLimits: (r) => limits.push(r), canUseTool: async (name, input) => { asks.push([name, input]); return { behavior: "allow", updatedInput: input }; } } });
 
   const got = [];
   const it = q[Symbol.asyncIterator]();
@@ -107,6 +115,7 @@ if (process.argv[2] === "--fake") {
   assert.deepEqual(ctx.categories.map(c => [c.id, c.tokens]), [["cached_input", 40], ["uncached_input", 60], ["free_space", 271900]]);
   await q.setModel("gpt-y");
   assert.equal(await q.getContextUsage(), null);
+  await assert.rejects(q.setModel("gpt-z"), /需要恢复会话/);
   await new Promise((r) => setTimeout(r, 100)); // 收尾后那次 rateLimits/read 是异步的
   assert.ok(limits.length >= 3, `启动读一次 + 滚动推送 + 收尾读一次,实际 ${limits.length}`);
   assert.equal(limits.find((l) => l.primary?.usedPercent === 50)?.secondary?.usedPercent, 7, "滚动更新合并进上一份快照");

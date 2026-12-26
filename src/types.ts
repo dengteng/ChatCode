@@ -75,7 +75,7 @@ export interface SessionInfo {
 // "default" 解析成 claude-opus-4-8[1m](1M),而 "claude-fable-5[1m]" 反过来解析成不带 [1m] 的 claude-fable-5。
 // provider/model:非 Claude provider(DeepSeek 等)的模型才带,value 形如 "deepseek/deepseek-chat"。
 // vision: 该模型收不收图片。不写则按 provider 的声明来(见 canSendImage);设置里的模型表可手填覆盖。
-export interface ModelInfo { value: string; resolvedModel?: string; displayName: string; description?: string; provider?: string; model?: string; contextWindow?: number; vision?: boolean; supportedEffortLevels?: EffortLevel[]; isDefault?: boolean }
+export interface ModelInfo { value: string; explicitDefault?: boolean; channelLabel?: string; price?: {in:number;out:number;currency?:string}; resolvedModel?: string; displayName: string; description?: string; provider?: string; model?: string; contextWindow?: number; vision?: boolean; supportedEffortLevels?: EffortLevel[]; isDefault?: boolean }
 // isDefault:后台配了 claude 清单时,菜单里没有独立的 default 行,「默认」只是清单里某一条身上的标记(sidecar 定:用户设的,没设/被摘了就是清单第一条)。
 export const isDefaultRow = (m: ModelInfo) => m.value === "default" || !!m.isDefault;
 
@@ -208,14 +208,15 @@ export interface ApiRetry { attempt: number; max: number; status: number | null 
 export function modelInList(models: ModelInfo[], modelValue: string): ModelInfo | undefined {
   // 老会话存的 "default":后台配了清单后菜单里没有独立的 default 行,它指的就是标了默认的那条 ——
   // 不映射的话模型条 / 上下文窗口 / vision 全查空,底栏直接显示裸字 "default"。
-  const hit = models.find((m) => m.value === modelValue || m.resolvedModel === modelValue || m.model === modelValue)
+  const hit = models.find((m) => m.value === modelValue)
+    ?? models.find((m) => !m.channelLabel && (m.resolvedModel === modelValue || m.model === modelValue))
     ?? (modelValue === "default" ? models.find(isDefaultRow) : undefined);
   if (hit || !modelValue) return hit;
   // 精确匹配落空的常见原因:菜单已把同一个模型的多条入口去重(见 sidecar 的 dedupeModels),
   // 只剩别名那条,而老会话存的是被去掉的固定 id(claude-opus-5 / claude-haiku-4-5-20251001)。
   // 按同一套归一化(扔掉 [1m] 与尾部日期戳)再找一遍,否则会话头显示成裸 id、上下文窗口也掉回默认值。
   const base = (s?: string) => String(s ?? "").replace(/\[.*$/, "").replace(/-\d{8}$/, "");
-  const byBase = models.find((m) => base(m.resolvedModel ?? m.model ?? m.value) === base(modelValue));
+  const byBase = models.find((m) => !m.channelLabel && base(m.resolvedModel ?? m.model ?? m.value) === base(modelValue));
   if (byBase) return byBase;
   // 最后一手:别名(opus / sonnet / haiku / opus[1m])既不是菜单 value 也不是模型 id,归一化后还是对不上
   // ——"opus" 和 "claude-opus-5" 不相等。别名永远指向该家族最新版,按家族名找 claude-<家族> 开头的第一条。
@@ -229,6 +230,7 @@ export function modelInList(models: ModelInfo[], modelValue: string): ModelInfo 
 // 用户就是照着菜单选的,菜单叫「Opus 5」、模型条却写 "opus[1m]" 或「默认」,看着像两个东西。
 export function modelLabel(session: Session): string {
   const byId = session.info.model ? modelInList(session.models, session.info.model) : undefined;
+  if (!byId && session.info.model?.startsWith("ch-")) return i18n.t("重新选择渠道");
   if (session.info.model) return byId ? modelRow(session.models, byId).name : session.info.model;
   const def = session.models.find(isDefaultRow) ?? session.models[0];
   return def ? modelRow(session.models, def).name : "";
@@ -240,6 +242,7 @@ export function modelLabel(session: Session): string {
 // displayName 补上版本号。版本插在家族名之后、括号补充之前:"Opus (1M context)" → "Opus 5 (1M context)"。
 // 判重只看括号前那截:"(1M context)" 里的 1 是上下文窗口不是版本号,整串判数字会误判成"已带版本"。
 function withVer(m: ModelInfo): string {
+  if (!m.displayName || m.channelLabel) return m.displayName || m.model || m.value;
   const i = m.displayName.search(/\s*[(（]/);
   const head = (i < 0 ? m.displayName : m.displayName.slice(0, i)).trim();
   if (/\d/.test(head)) return m.displayName; // SDK 哪天自己带上版本了,别加两遍
@@ -259,7 +262,7 @@ export function modelName(models: ModelInfo[], m: ModelInfo): string {
   if (m.value !== "default") return withVer(m);
   const real = m.resolvedModel;
   // 排除 default 自己:它的 resolvedModel 就是 real,不排会匹配到自身、绕回 "Default (recommended)"
-  const hit = real ? models.find((x) => x.value !== "default" && (x.value === real || x.resolvedModel === real || x.model === real)) : undefined;
+  const hit = real ? models.find((x) => x.value !== "default" && !x.channelLabel && (x.value === real || x.resolvedModel === real || x.model === real)) : undefined;
   // 查不到 hit 是常态,不是意外:sidecar 的 dedupeModels 把同一个模型的别名行合成一条,
   // 留下的往往就是 default 自己。此时用它自己的 displayName —— sidecar 已经拿手工表的规范名
   // (Opus 5)盖过 SDK 的 "Default (recommended)";还是那句英文原名就说明没盖上,退回裸 id。
@@ -330,6 +333,7 @@ export function contextWindowOf(session: Session): number {
   // 会话实时上报的 modelUsage。不取两者最大值 —— session.contextWindow 未拿到实时值前是 200k
   // 占位,取最大会把 GLM Air 这类 128k 的模型错显成 200k,还会被 stickyWindow 钉死。
   const listed = cur?.contextWindow ?? (/\[1m\]/i.test(id) ? 1_000_000 : 0);
+  if (cur?.channelLabel && listed) return listed;
   const w = listed || session.contextWindow;
   return stickyWindow(session.info.model || cur?.model || cur?.value || "", w);
 }
@@ -366,6 +370,7 @@ export interface ProviderState {
   baseUrl?: string;               // 当前生效(默认或用户覆盖)
   defaultBaseUrl?: string;        // 出厂默认(占位/重置用)
   models?: ModelInfo[];           // 当前生效模型表
+  selectableModels?: ModelInfo[];
   defaultModels?: ModelInfo[];
   smallFast?: string;
   vision?: boolean;               // 端点收不收图片(false 才拦,不写 = 放行)

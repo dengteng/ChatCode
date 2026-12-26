@@ -84,7 +84,11 @@ interface State {
   gitDiff: Record<string, GitDiffData>; // 分支 Tab:最近一次两 ref 对比结果(按会话)
   gitCommitDetail: Record<string, GitCommitDetail>; // 拓扑图点开的那个提交的详情(按会话)
   gitFileDiff: Record<string, { from: string; to: string; file: string; patch: string; clipped?: boolean; error?: string }>; // 对比视图点开的单文件 patch(clipped=文件太大,只给了改动附近的上下文)
-  cliUpdating: CliRuntime | null;
+  cliJob: {
+    id: string; runtime: CliRuntime; started: number;
+    stage: "check" | "install" | "verify" | "cancelling" | "done";
+    before?: string; version?: string; error?: string; code?: number; restart?: boolean;
+  } | null;
   auth: AuthStatus | null;                          // 设置:账号登录状态
   sshHosts: SshHost[];                              // 设置:全局 SSH 主机预设
   sshTests: Record<string, { ok: boolean; detail: string }>; // 预设连通性测试结果(按 host id)
@@ -107,7 +111,7 @@ const initial: State = {
   connected: false, index: [], groups: [], closed: [], sessions: {}, activeId: null,
   usage: emptyUsage, usageKimi: emptyUsage, usageCodex: emptyUsage,
   search: {}, git: {}, gitLog: {}, gitDiff: {}, gitCommitDetail: {}, gitFileDiff: {},
-  auth: null, cliUpdating: null, sshHosts: [], sshTests: {}, autoAllow: {}, permMode: {}, spend: {}, wallet: {}, justCreatedId: null,
+  auth: null, cliJob: null, sshHosts: [], sshTests: {}, autoAllow: {}, permMode: {}, spend: {}, wallet: {}, justCreatedId: null,
   homeModels: [], homeModel: (() => { try { return localStorage.getItem(HOME_MODEL_KEY) || "default"; } catch { return "default"; } })(),
   homeEffort: (() => { try { return (localStorage.getItem(HOME_EFFORT_KEY) || null) as EffortLevel | null; } catch { return null; } })(),
 };
@@ -139,7 +143,7 @@ type Action =
   | { type: "set_usage"; usage: AccountUsage | null; kimiUsage?: AccountUsage | null; codexUsage?: AccountUsage | null }
   | { type: "search_results"; tag: string; results: SearchResult[] }
   | { type: "auth_status"; status: AuthStatus }
-  | { type: "cli_update_state"; updating: CliRuntime | null; runtime?: CliRuntime; version?: string }
+  | { type: "cli_update_state"; job: State["cliJob"]; snapshot?: boolean }
   | { type: "ssh_hosts"; hosts: SshHost[] }
   | { type: "ssh_test"; id: string; ok: boolean; detail: string }
   | { type: "set_auto_allow"; id: string; on: boolean }
@@ -234,11 +238,14 @@ function reducer(s: State, a: Action): State {
     case "search_results": return { ...s, search: { ...s.search, [a.tag]: a.results } };
     case "auth_status": return { ...s, auth: a.status };
     case "cli_update_state": {
-      const account = a.runtime && s.auth?.[a.runtime];
-      const auth = account && a.runtime && a.version
-        ? { ...s.auth!, [a.runtime]: { ...account, version: a.version } }
+      const job = a.job;
+      // 重连时补回错过的结果，不重复弹出已关闭的任务。
+      if (a.snapshot && job?.stage === "done" && job.id !== s.cliJob?.id) return { ...s, cliJob: null };
+      const account = job && s.auth?.[job.runtime];
+      const auth = account && job?.version
+        ? { ...s.auth!, [job.runtime]: { ...account, version: job.version } }
         : s.auth;
-      return { ...s, auth, cliUpdating: a.updating };
+      return { ...s, auth, cliJob: job };
     }
     case "home_models": return { ...s, homeModels: a.models };
     case "set_home_effort": { try { a.effort ? localStorage.setItem(HOME_EFFORT_KEY, a.effort) : localStorage.removeItem(HOME_EFFORT_KEY); } catch { /* 隐私模式 */ } return { ...s, homeEffort: a.effort }; }
@@ -826,6 +833,8 @@ interface Api {
   searchMessages: (query: string, sessionId?: string, kind?: "all" | "user" | "agent", tag?: string) => void;
   requestAuthStatus: () => void;
   updateCli: (runtime: CliRuntime) => void;
+  cancelCliUpdate: () => void;
+  dismissCliUpdate: () => void;
   syncUiLang: (lang: string) => void; // 语言切换后同步给 sidecar
   refreshUsage: () => void; // 限额窗口重置时即时拉一次新用量
   refreshModelCatalog: () => void; // 设置里手动拉远程模型清单(绕过一天的 TTL)
@@ -928,7 +937,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const { homeModel, homeModels } = stateRef.current;
     if (homeModel !== "default" && (!homeModels.length || modelInList(homeModels, homeModel))) return homeModel;
     const fallback = homeModelRow(homeModels, homeModel);
-    return fallback && modelProvider(fallback) !== "claude" ? fallback.value : undefined;
+    return fallback && (fallback.explicitDefault || modelProvider(fallback) !== "claude") ? fallback.value : undefined;
   };
   stateRef.current = state;
   // commit 自动总结的待响应 promise(按 sessionId 存,一个会话同时最多一个弹窗)
@@ -976,7 +985,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ws.onclose = (ev) => {
         console.warn(`[ws] 断开 code=${ev.code} reason=${ev.reason || "(空)"} wasClean=${ev.wasClean}`);
         dispatch({ type: "connected", v: false });
-        dispatch({ type: "cli_update_state", updating: null });
         interruptAcks.clear(); // 回执随连接一起丢了,别把队列永远按住
         prefetched.current = false;
         olderInflight.clear(); // 要更早历史的请求跟着断线丢了,不清的话往上翻永远停在"加载中"
@@ -1037,24 +1045,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           case "msg_queue": dispatch({ type: "set_peer_queue", id: m.sessionId, items: (m.items || []).map((x: any) => ({ ...x, srv: true })) }); break; // srv:sidecar 真队列,能取消
           case "peer_pending": dispatch({ type: "set_peer_queue", id: m.sessionId, items: m.items || [] }); break;
           case "cli_update_state":
-            dispatch({ type: "cli_update_state", updating: m.updating, runtime: m.runtime, version: m.version });
+            dispatch({ type: "cli_update_state", job: m.job ?? null, snapshot: m.snapshot });
             break;
-          case "cli_update_result": {
-            const name = m.runtime === "claude" ? "Claude Code CLI" : "Codex CLI";
-            if (m.error) {
-              const reason = m.error === "busy" ? i18n.t("已有 CLI 正在更新")
-                : m.error === "unsupported" ? i18n.t("请按更新指南手动更新")
-                : m.error === "version" ? i18n.t("无法读取已安装版本")
-                : m.error === "timeout" ? i18n.t("更新命令超时")
-                : m.code ? i18n.t("更新命令退出（{{code}}）", { code: m.code })
-                : i18n.t("更新命令执行失败");
-              toast(i18n.t("{{name}} 更新失败：{{reason}}", { name, reason }), "error");
-            } else {
-              toast(i18n.t(m.changed ? "{{name}} 已更新至 {{version}}" : "{{name}} 当前渠道暂无更新（{{version}}）",
-                { name, version: m.version }), m.changed ? "success" : "info");
-            }
-            break;
-          }
           case "auth_status": {
             // 旧版开关存在 localStorage(只这台电脑的前端能用);搬进 sidecar 后让它一次性迁过去
             if (localStorage.getItem("ChatCode-auto-resume-quota") !== null) {
@@ -1519,7 +1511,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setModel(id, model, labelHint) {
       const sess = stateRef.current.sessions[id];
       const hit = sess?.models?.find((m) => m.value === model);
-      const label = labelHint ?? (hit && sess ? modelName(sess.models, hit) : model);
+      const name = labelHint ?? (hit && sess ? modelName(sess.models, hit) : model);
+      const label = hit?.channelLabel ? name + " · " + hit.channelLabel : name;
       dispatch({ type: "append", id, item: { kind: "system", text: i18n.t("⚙ 模型已切换为 {{label}}", { label }), ts: Date.now() } });
       if (sess) dispatch({ type: "patch", id, patch: { info: { ...sess.info, model } } });
       send({ type: "set_model", sessionId: id, model });
@@ -1565,9 +1558,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     searchMessages(query, sessionId, kind, tag = "panel") { send({ type: "search_messages", query, sessionId, kind, tag }); },
     requestAuthStatus() { send({ type: "auth_status" }); },
     updateCli(runtime) {
-      if (stateRef.current.cliUpdating) return;
-      if (!send({ type: "cli_update", runtime })) return;
-      dispatch({ type: "cli_update_state", updating: runtime });
+      if (!stateRef.current.cliJob) send({ type: "cli_update", runtime });
+    },
+    cancelCliUpdate() {
+      const job = stateRef.current.cliJob;
+      if (job) send({ type: "cli_update", runtime: job.runtime, action: "cancel", id: job.id });
+    },
+    dismissCliUpdate() {
+      dispatch({ type: "cli_update_state", job: null });
     },
     syncUiLang(lang) { send({ type: "set_lang", lang }); }, // 语言切换后让 sidecar 同步出消息
     refreshUsage() { send({ type: "usage_refresh" }); },

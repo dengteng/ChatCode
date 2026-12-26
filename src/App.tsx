@@ -8,10 +8,11 @@ import { Sidebar } from "./components/Sidebar";
 import { Chat } from "./components/Chat";
 import { EmptyComposer } from "./components/EmptyComposer";
 import { BrandIntro } from "./components/BrandIntro";
-import { InfoPanel, TurnDrawer } from "./components/InfoPanel";
-import { SearchPanel, SessionSearch } from "./components/SearchPanel";
+import { InfoPanel, TurnDrawer, type InfoTab } from "./components/InfoPanel";
+import { SearchPanel } from "./components/SearchPanel";
 import { Settings } from "./components/Settings";
 import { checkVersion, shouldPromptUpdate, markUpdatePrompted, type VersionCheck } from "./version";
+import { CliUpdateDialog } from "./components/RuntimeUpdates";
 import { UpdateDialog } from "./components/UpdateDialog";
 import { ToastHost } from "./components/Toast";
 import { THEMES, type ThemeId, type CustomArt } from "./types";
@@ -119,12 +120,10 @@ export default function App() {
     window.addEventListener("cc-preview",show);
     return () => window.removeEventListener("cc-preview",show);
   },[state.activeId]);
-  const [showInfo, setShowInfo] = useState(false);
-  const [infoTab, setInfoTab] = useState<"project" | "branches" | "files" | "memory">("branches");
+  const [infoTab, setInfoTab] = useState<InfoTab | null>(null);
   const [memoryTarget, setMemoryTarget] = useState<string | undefined>(); // 从气泡"记忆引用/更新"跳转时要高亮的记忆文件名
   const [turnAnchor, setTurnAnchor] = useState<number | null>(null); // 非 null = 抽屉开着,值为该轮起始用户消息 ts(0 = 会话开头那轮)
   const [showSearch, setShowSearch] = useState(false);
-  const [showSessionSearch, setShowSessionSearch] = useState(false); // 会话内搜索侧栏(顶栏放大镜)
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<string | undefined>(undefined); // 侧栏"插件·MCP·Skills"点开时定位到扩展页
   const [update, setUpdate] = useState<VersionCheck | null>(null); // 有新版:侧栏底部常驻"新版本"入口
@@ -232,10 +231,10 @@ export default function App() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         if (!activeId) return;
-        setShowSearch(false); setShowInfo(false); setTurnAnchor(null); setShowSessionSearch(true);
+        setShowSearch(false); setTurnAnchor(null); setInfoTab("search");
         document.querySelector<HTMLInputElement>(".session-search-input input")?.select(); // 已开着:光标回到输入框
       }
-      if (e.key === "Escape") { setShowSearch(false); setShowSessionSearch(false); setTurnAnchor(null); setShowInfo(false); }
+      if (e.key === "Escape") { setShowSearch(false); setTurnAnchor(null); setInfoTab(null); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -244,7 +243,7 @@ export default function App() {
   useEffect(() => {
     const onOpenMem = (e: Event) => {
       const file = (e as CustomEvent).detail?.file as string | undefined;
-      setInfoTab("memory"); setShowInfo(true);
+      setInfoTab("memory");
       setMemoryTarget(undefined); // 先清再设,连点同一条也能重新触发高亮
       if (file) requestAnimationFrame(() => setMemoryTarget(file));
     };
@@ -265,21 +264,21 @@ export default function App() {
       <div className="main">
         {active ? (
           <Chat session={active} onToggleInfo={(tab = "branches") => { // 同一个 tab 再点一次 = 关抽屉
-            setShowInfo((open) => !(open && tab === infoTab)); setInfoTab(tab); setShowSessionSearch(false);
-          }} onSearch={() => { setShowInfo(false); setShowSessionSearch((v) => !v); }} onShowTurn={setTurnAnchor} onOpenSettings={(tab) => { if (tab) setSettingsTab(tab); setShowSettings(true); }} />
+            setInfoTab(current => current === tab ? null : tab);
+          }} onSearch={() => setInfoTab("search")} onShowTurn={setTurnAnchor} onOpenSettings={(tab) => { if (tab) setSettingsTab(tab); setShowSettings(true); }} />
         ) : (
           <div className="empty-wrap">
             <div className="empty">
               <BrandIntro />
               {!state.connected && <p className="connecting">{t("正在连接 sidecar...")}</p>}
             </div>
-            <EmptyComposer />
+            <EmptyComposer onChannels={()=>{setSettingsTab("channels");setShowSettings(true)}} />
           </div>
         )}
       </div>
       {previewUrl && active && <LocalPreview sid={active.id} url={previewUrl} close={()=>setPreviewUrl("")}/>}
-      {showInfo && active && <InfoPanel key={active.id} session={active} initialTab={infoTab} memoryTarget={infoTab === "memory" ? memoryTarget : undefined} onClose={() => setShowInfo(false)} />}
-      {showSessionSearch && active && <SessionSearch key={active.id} sessionId={active.id} onClose={() => setShowSessionSearch(false)} />}
+      {infoTab && active && <InfoPanel key={active.id} session={active} tab={infoTab}
+        setTab={setInfoTab} memoryTarget={infoTab === "memory" ? memoryTarget : undefined} onClose={() => setInfoTab(null)} />}
       {turnAnchor !== null && active && <TurnDrawer session={active} anchor={turnAnchor} onClose={() => setTurnAnchor(null)} />}
       {showSearch && <SearchPanel onClose={() => setShowSearch(false)} />}
       {showSettings && <Settings initialTab={settingsTab} theme={theme} onPickTheme={applyTheme}
@@ -287,6 +286,7 @@ export default function App() {
         onSetCustomBg={applyCustomBg} onSetCustomBlur={applyCustomBlur} onSetCustomBrightness={applyCustomBrightness}
         onClose={() => setShowSettings(false)} />}
       {showUpdate && update && <UpdateDialog info={update} onClose={() => { markUpdatePrompted(); setShowUpdate(false); }} />}
+      <CliUpdateDialog />
       <ToastHost />
     </div>
   );

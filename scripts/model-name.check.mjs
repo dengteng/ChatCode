@@ -142,29 +142,13 @@ assert.equal(modelProvider({ value: "deepseek/deepseek-flash" }), "deepseek");
 assert.equal(modelProvider({ value: "kimi/k3", provider: "kimi" }), "kimi");
 
 // ---------- 菜单去重:sidecar 的 dedupeModels ----------
-// 规则本体在 sidecar/server.mjs,同样没法直接 import(整个文件一 import 就起服务),照抄一份再断言源码没漂移。
+import { baseModelId, dedupeModels } from "../sidecar/providers.mjs";
 const SIDECAR = readFileSync("sidecar/server.mjs", "utf8");
-assert.ok(SIDECAR.includes("function dedupeModels"), "server.mjs 的 dedupeModels 已漂移");
-// 只认「广播 models 的那一行里调了 dedupeModels(」,不盯变量名:ee27584 把 merged 拆成 claudeRows + extraModels 后,
-// 死盯 "dedupeModels([...merged" 的老断言一直误报
-assert.ok(SIDECAR.split("\n").some((l) => l.includes('broadcast({ type: "models"') && l.includes("dedupeModels(")),
-  "去重必须发生在广播前,否则菜单还是重复的");
+assert.match(SIDECAR, /const rows = capModelFamilies\(dedupeModels\([\s\S]*?broadcast\(\{ type: "models", sessionId, models: rows\.map/,
+  "广播应使用按渠道去重的模型列表");
 // 别名行的精确 key 对不上手工表,必须按 baseModelId 再查一次,否则 default 行退回英文原名 → 去重后成裸 id
 assert.ok(SIDECAR.includes("manualBy.get(baseModelId(b))"),
   "server.mjs 丢了 baseModelId 兜底:菜单第一行会显示成 claude-opus-5[1m]");
-
-const baseModelId = (m) => String(m?.resolvedModel || m?.model || m?.value || "").replace(/\[.*$/, "").replace(/-\d{8}$/, "");
-const dedupeModels = (list) => {
-  const out = [], at = new Map();
-  for (const m of list) {
-    const k = baseModelId(m), i = at.get(k);
-    if (i === undefined) { at.set(k, out.length); out.push({ ...m }); continue; }
-    const keep = out[i];
-    keep.contextWindow = Math.max(keep.contextWindow || 0, m.contextWindow || 0) || undefined;
-    keep.vision = keep.vision ?? m.vision;
-  }
-  return out;
-};
 
 // [1m] 后缀、尾部日期戳都不算不同的模型
 assert.equal(baseModelId({ resolvedModel: "claude-opus-5[1m]" }), "claude-opus-5");
@@ -210,14 +194,12 @@ assert.ok(!isClaudeModel({ value: "deepseek-flash", displayName: "deepseek-flash
 assert.ok(!isClaudeModel({ value: "deepseek-v4-pro" }));
 assert.ok(!isClaudeModel({ value: "glm-4.6" }));
 assert.ok(!isClaudeModel({ value: "kimi-k2.7-code" }));
-// 过滤必须发生在去重之前:两条的 baseModelId 都是 "deepseek-flash",脏行排在前面就被留下,
-// catalog 那条的 value/displayName/provider 一起陪葬(vision 会被合并捡回,但没人能查到这条了)。
+// 渠道隔离后，同名的裸 ID 也不能挤掉正式的第三方模型。
 const POLLUTED = [{ value: "deepseek-flash", displayName: "deepseek-flash" }, DUP[5]];
-const KEPT = dedupeModels(POLLUTED)[0];
-assert.equal(KEPT.displayName, "deepseek-flash", "脏行排前面确实会顶掉正式名 —— 所以必须在入表前就滤掉");
-// 真正卡死图片的一环:会话存的是 "deepseek/deepseek-flash",在只剩裸 id 的列表里查不到 →
-// vision 无从得知 → 退回 provider 的 vision:false → 明明能看图的 V4.1 Flash 被输入框拦下
-assert.equal(modelInList([KEPT], "deepseek/deepseek-flash"), undefined);
+assert.deepEqual(dedupeModels(POLLUTED).map(m => m.value), ["deepseek-flash", "deepseek/deepseek-flash"]);
+const relay = "ch-00000000-0000-4000-8000-000000000001";
+const sameModel = { ...DUP[5], value: relay + "/deepseek-flash", provider: relay, contextWindow: 128000 };
+assert.deepEqual(dedupeModels([DUP[5], sameModel, sameModel]).map(m => m.value), [DUP[5].value, sameModel.value]);
 // 过滤只作用在 SDK 那半边(catalog 的第三方行本来就该留着,它们不走 supportedModels)
 const CLEAN = dedupeModels([...POLLUTED.slice(0, 1).filter(isClaudeModel), DUP[5]]);
 assert.equal(CLEAN[0].displayName, "DeepSeek V4.1 Flash", "滤干净后留下的是 catalog 那条");
@@ -226,12 +208,10 @@ assert.equal(modelInList(CLEAN, "deepseek/deepseek-flash")?.vision, true, "查�
 // ---------- 模型菜单:每个模型只出现一次,打开时光标落在当前模型 ----------
 // fb56bbb 起不再把当前模型复制一份钉最前(「默认」「当前」改成挂在行上的标记),老断言还查副本写法,一直误报
 const COMPOSER = readFileSync("src/components/Composer.tsx", "utf8");
-assert.ok(COMPOSER.includes("const menuModels = session.models;"),
-  "菜单行就是原列表:不复制、不挪动、不删减,每个模型只出现一次");
-assert.ok(COMPOSER.includes("menuModels.findIndex((m) => m === sessionModel(session))"),
-  "打开菜单时光标要落在当前模型上,否则长列表里第一眼找不到自己在用谁");
-assert.ok(COMPOSER.includes("{menuModels.map("), "菜单要渲染 menuModels,不是 session.models");
-assert.ok(COMPOSER.includes("modelMenu && menuModels.length > 0") && COMPOSER.includes("menuModels[palIdx % n].value"),
-  "↑↓/⏎ 必须走同一份 menuModels,否则键盘选中项和眼睛看到的差一行");
+const ROUTES = readFileSync("src/components/ModelRoutes.tsx", "utf8").replace(/\s+/g, "");
+assert.match(COMPOSER, /<ModelRoutes\s+ref=\{routes\}\s+models=\{session.models\}\s+current=\{sessionModel\(session\)\}/);
+assert.ok(/rows\.findIndex\(\(?r\)?=>!r\.children&&r\.model===current\)/.test(ROUTES), "打开时选中当前渠道");
+assert.ok(ROUTES.includes("rows.map(") && ROUTES.includes("activate(rows[idx],idx)") && COMPOSER.includes("routes.current?.handle(e.key)"),
+  "键盘和鼠标使用同一份展开后的模型列表");
 
 console.log("✅ model-name: default 解析 / 非 default 原样 / 自匹配排除 / 无解析兜底 / 菜单单行 / 模型条同名 / 别名家族兜底 / 重复入口去重 / 只收 Claude 行 / 菜单不重复且光标落在当前模型 全部通过");

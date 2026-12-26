@@ -2,8 +2,8 @@ import { RuntimeUpdates } from "./RuntimeUpdates";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, ArrowUp, X, ChevronDown, Info, Folder, File, CornerLeftUp, Sparkles, History } from "lucide-react";
-import { BUILTIN_COMMANDS, modelName, modelRow, modelProvider, providerBrand, homeModelRow } from "../types";
-import { ModelLogo } from "./Avatar";
+import { BUILTIN_COMMANDS, modelName, homeModelRow } from "../types";
+import { ModelRoutes, type RouteKeys } from "./ModelRoutes";
 import { useStore } from "../store";
 import { openImageWindow } from "../popout";
 import { onEdgeGlow } from "../lib/edgeGlow";
@@ -51,7 +51,7 @@ const draft: { cwd: string; html: string; imgs: Map<string, Img>; idc: number } 
 // 空态(未打开任何会话)时,主区底部的快捷输入框:发消息即建会话。
 // 输入区是 contentEditable —— 粘贴的图片以内联 chip 插在光标处、和文本混排,发送时拆成 image/text 块(与会话输入框一致)。
 // 也支持 /(内置命令补全)、@(选项目文件)、#(skill:没有会话上报,直接读磁盘上已启用的)。
-export function EmptyComposer() {
+export function EmptyComposer({onChannels}:{onChannels:()=>void}) {
   const { t } = useTranslation();
   const { state, startSessionWithMessage, requestHomeModels, setHomeModel, restoreSession } = useStore();
   const [cwd, setCwd] = useState(draft.cwd);
@@ -74,6 +74,7 @@ export function EmptyComposer() {
   const [sIdx, setSIdx] = useState(0);
   const [sDesc, setSDesc] = useState<Record<string, string>>({});
   const [sDisk, setSDisk] = useState<string[]>([]);
+  const routes = useRef<RouteKeys>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
   const histRef = useRef<HTMLSpanElement>(null);
   const edRef = useRef<HTMLDivElement>(null);
@@ -105,7 +106,7 @@ export function EmptyComposer() {
   }, [modelMenu, histOpen]);
   const curModel = homeModelRow(state.homeModels, state.homeModel);
   const modelText = curModel ? modelName(state.homeModels, curModel)
-    : (state.homeModel === "default" ? t("默认模型") : state.homeModel);
+    : (state.homeModel === "default" ? t("默认模型") : state.homeModel.startsWith("ch-") ? t("重新选择渠道") : state.homeModel);
 
   const pick = async () => { try { const p = await invoke<string | null>("choose_directory"); if (p) setCwd(p); } catch { /* 取消选择 */ } };
 
@@ -310,6 +311,7 @@ export function EmptyComposer() {
   function onKeyDown(e: React.KeyboardEvent) {
     const ne = e.nativeEvent as any;
     if (ne.isComposing || ne.keyCode === 229) return;
+    if (modelMenu && routes.current?.handle(e.key)) { e.preventDefault(); return; }
     // @ 文件菜单打开时优先吃掉导航键
     if (mention) {
       if (e.key === "Escape") { e.preventDefault(); mDismiss.current = true; setMention(null); return; }
@@ -389,28 +391,13 @@ export function EmptyComposer() {
         )}
         <div className="empty-model" ref={modelMenuRef}>
           <button className="model-switch" title={t("选择模型")} onMouseDown={(e) => { e.preventDefault(); if (!modelMenu) requestHomeModels(); setModelMenu((v) => !v); }}>
-            <strong>{modelText}</strong><ChevronDown size={12} />
+            <strong>{modelText}</strong>{curModel?.channelLabel&&<span className="route-current">· {curModel.channelLabel}</span>}<ChevronDown size={12} />
           </button>
           {modelMenu && (
             <div className="palette empty-model-menu">
               <RuntimeUpdates auth={state.auth} />
-              <div className="palette-scroll">
-                {state.homeModels.map((m) => {
-                  const row = modelRow(state.homeModels, m), prov = modelProvider(m);
-                  return (
-                    <div key={m.value} className={`palette-item model-item ${m === curModel ? "sel" : ""}`}
-                      title={m.description}
-                      onMouseDown={(e) => { e.preventDefault(); setHomeModel(m.value); setModelMenu(false); }}>
-                      <ModelLogo provider={prov} />
-                      <span className="muted">{providerBrand(prov)} -</span>
-                      <b className="model-name">{row.name}</b>
-                      {row.note && <span className="muted">({row.note})</span>}
-                      {m === curModel && <span className="muted">{t(" · 当前")}</span>}
-                    </div>
-                  );
-                })}
-                {state.homeModels.length === 0 && <div className="palette-item muted">{t("模型列表加载中…")}</div>}
-              </div>
+              <ModelRoutes ref={routes} models={state.homeModels} current={curModel} choose={v=>{setHomeModel(v);setModelMenu(false)}}
+                close={()=>setModelMenu(false)} manage={()=>{setModelMenu(false);onChannels()}}/>
             </div>
           )}
         </div>

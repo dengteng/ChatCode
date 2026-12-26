@@ -32,4 +32,6 @@ eq(pick(ds, st({ deepseek: { label: "DeepSeek", configured: true, models: DS },
 eq(pick(st({ x: { label: "X", configured: false, models: [] } }), st({ x: { label: "X", configured: true, models: [] } })),
    null, "模型表为空 → 不选");
 
+eq(pick(none, st({ deepseek: { configured: true, models: DS, selectableModels: [] } })), null, "不自动选择停用渠道");
+eq(pick(none, st({ deepseek: { configured: true, models: DS, selectableModels: DS.slice(1) } })), DS[1].value, "跳过未勾选的模型");
 console.log("automodel 全部通过");

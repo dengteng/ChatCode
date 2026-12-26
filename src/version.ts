@@ -17,7 +17,6 @@ export const APP_VERSION = TAURI_VERSION;
 if (import.meta.env.DEV && pkg.version !== TAURI_VERSION)
   console.warn(`[version] package.json ${pkg.version} ≠ tauri.conf.json ${TAURI_VERSION},发版时忘了同步`);
 // 取**真正装上的**那份 SDK 的 version(node_modules 里的 package.json),不是我们 package.json 里的依赖范围。
-// 范围是 ^0.3.x:换台机器 npm i 一次就可能装到更新的小版本,界面照着范围显示就会长期报个旧号。
 // 具名 import,构建期常量(Vite 把这一个字符串内联),运行时不读文件。
 export { SDK_VERSION };
 export const PROJECT_ID = "chat-code"; // 项目 identifier(?project=)

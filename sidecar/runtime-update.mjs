@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -54,4 +55,42 @@ export function cliUpdateCommand(runtime, launcher) {
 
 export function cliVersion(output) {
   return output.match(/^\s*(?:codex-cli\s+)?v?(\d+\.\d+\.\d+(?:-[\w.-]+)?)(?=\s|$)/)?.[1] || "";
+}
+
+// 只终止本次安装的独立进程组。安装器输出可能含私有源凭据，不向 UI 转发。
+export function runInstaller(command, env, signal, timeout = 300_000) {
+  if (signal.aborted) return Promise.resolve({ error: "cancelled" });
+  return new Promise((resolve) => {
+    const child = spawn(command.bin, command.args, {
+      cwd: os.homedir(), env, detached: true, stdio: "ignore",
+    });
+    let reason, force;
+    const kill = (sig) => {
+      if (!child.pid) return;
+      try { process.kill(-child.pid, sig); } catch { /* 已退出 */ }
+    };
+    const stop = (error) => {
+      if (reason) return;
+      reason = error;
+      kill("SIGTERM");
+      force = setTimeout(() => kill("SIGKILL"), 2000);
+    };
+    const cancel = () => stop("cancelled");
+    const timer = setTimeout(() => stop("timeout"), timeout);
+    signal.addEventListener("abort", cancel, { once: true });
+    child.once("error", () => { reason ||= "command"; });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      clearTimeout(force);
+      signal.removeEventListener("abort", cancel);
+      if (force) kill("SIGKILL"); // 父进程已退出，清理仍留在组里的子进程
+      resolve(reason ? { error: reason } : code === 0 ? {} : { error: "command", code });
+    });
+  });
+}
+
+// 原生 Claude 启动链接变更时，下一轮会自动重建进程。其余常驻进程沿用旧版。
+export function restartForCli(runtime, sessions, currentClaudePath) {
+  return Array.from(sessions).some(s => s.q && s.cliRuntime === runtime &&
+    !(runtime === "claude" && s.binReal && currentClaudePath && s.binReal !== currentClaudePath));
 }

@@ -10,6 +10,7 @@
 // 照 0.177 写,版本不同只提示不拦;协议真变了,改这一个文件。
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 
@@ -288,6 +289,40 @@ export const toCodexModels = (data) => (data || []).filter((m) => !m.hidden).map
   supportedEffortLevels: (m.supportedReasoningEfforts || []).map((e) => e.reasoningEffort),
 }));
 
+const bundledContextLimits = new Map();
+
+async function codexContextLimit(bin, env, model) {
+  if (!model) return undefined;
+  const cachePath = path.join(env.CODEX_HOME || path.join(os.homedir(), ".codex"), "models_cache.json");
+  try {
+    const { models } = JSON.parse(await fs.promises.readFile(cachePath, "utf8"));
+    const row = models.find((entry) => entry.slug === model);
+    if (row) return contextLimit(row);
+  } catch { /* 没有账号清单时用当前 CLI 自带的清单。 */ }
+
+  const executable = await fs.promises.realpath(bin).catch(() => bin);
+  if (!bundledContextLimits.has(executable)) {
+    const loading = new Promise((resolve) => {
+      execFile(bin, ["debug", "models", "--bundled"], { env, timeout: 3000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
+        if (!error) {
+          try {
+            const { models } = JSON.parse(stdout);
+            return resolve(new Map(models.map((entry) => [entry.slug, contextLimit(entry)])));
+          } catch { /* 旧版本或清单格式不同。 */ }
+        }
+        resolve(new Map());
+      });
+    });
+    bundledContextLimits.set(executable, loading);
+  }
+  return (await bundledContextLimits.get(executable)).get(model);
+}
+
+function contextLimit(model) {
+  const max = model.max_context_window;
+  return Number.isSafeInteger(max) && max > 0 ? max : undefined;
+}
+
 export function codexQuery({ prompt, options = {} }) {
   const bin = options.codexBin || findCodex(); // 用 sidecar 自己的 env:options.env 剔掉了 CHAT_CODE_* 覆盖项
   // ---- 出口:SDK 形状的消息队列 ----
@@ -526,7 +561,7 @@ export function codexQuery({ prompt, options = {} }) {
     await done;
   }
 
-  let ttCenterStatus;
+  let ttCenterStatus, threadContextLimit;
   async function main() {
     const env = options.env || process.env;
     const ttCenterName = options.autoTtCenter ? await ensureCodexTtCenter(bin, env) : null;
@@ -558,7 +593,11 @@ export function codexQuery({ prompt, options = {} }) {
     }, () => {});
 
     const m = modeOf(mode);
+    const requestedModel = model;
+    threadContextLimit = await codexContextLimit(bin, env, requestedModel);
+    // 配置只作用于 ChatCode 的线程，不改用户的 Codex 配置文件。
     const common = { cwd: options.cwd, ...(model ? { model } : {}), approvalPolicy: m.approvalPolicy, sandbox: m.sandbox,
+      ...(threadContextLimit ? { config: { model_context_window: threadContextLimit } } : {}),
       ...(options.systemPrompt?.append ? { developerInstructions: options.systemPrompt.append } : {}) };
     let t;
     if (options.resume) {
@@ -617,7 +656,13 @@ export function codexQuery({ prompt, options = {} }) {
     },
     interrupt: async () => { if (threadId && turnId) await request("turn/interrupt", { threadId, turnId }); },
     setModel: async (m) => {
-      if (model !== (m || null)) { lastInput = null; contextWindow = null; }
+      if (model !== (m || null)) {
+        lastInput = null;
+        contextWindow = null;
+        if (threadId && await codexContextLimit(bin, options.env || process.env, m) !== threadContextLimit) {
+          throw new Error("模型的上下文窗口配置不同，需要恢复会话");
+        }
+      }
       model = m || null;
     },
     // app-server 只提供最近一次请求的缓存拆分。total 是跨请求累计值，不能用来计算窗口。

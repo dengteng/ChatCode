@@ -4,8 +4,8 @@ import { Folder, File, CornerLeftUp, RotateCw, ChevronDown, X, Sparkles, Clock, 
 import { quoteBlock, splitQuote, type Quote } from "../lib/quote";
 import { invoke } from "@tauri-apps/api/core";
 import type { Session } from "../types";
-import { BUILTIN_COMMANDS, EFFORT_LEVELS, type EffortLevel, modelLabel, modelRow, modelProvider, providerBrand, contextWindowOf, canSendImage, sessionProvider, sessionModel, shortModelName } from "../types";
-import { ModelLogo } from "./Avatar";
+import { BUILTIN_COMMANDS, EFFORT_LEVELS, type EffortLevel, modelLabel, contextWindowOf, canSendImage, sessionProvider, sessionModel, shortModelName } from "../types";
+import { ModelRoutes, type RouteKeys } from "./ModelRoutes";
 import { useStore, fetchBlob, clientDiag, sessionBusy, bgResuming, PENDING_MAX, usageFor } from "../store";
 import { UsageBar, rollReset, fmtReset } from "./UsageBar";
 import { openImageWindow } from "../popout";
@@ -257,7 +257,7 @@ function scoreEntry(e: FileEntry, q: string): number {
 //           · ↑翻输入历史 · ⏎发送 · Shift+⏎换行
 // 输入框空时若有待确认权限: ⏎=允许 esc=拒绝
 // a: 输入区是 contentEditable —— 图片以内联标签插在光标处,和文本混排,方向键可在其间移动
-export function Composer({ session }: { session: Session }) {
+export function Composer({ session,onChannels }: { session: Session; onChannels:()=>void }) {
   const { t } = useTranslation();
   const { state, sendMessage, respondPermission, interrupt, runTerminal, reopenSession, setModel, clearContext, requestModels, setPermissionPreset, dispatch, enqueuePending, cancelPending, sendPendingNow, cancelQueued, setEffort } = useStore();
   const edRef = useRef<HTMLDivElement>(null);
@@ -699,8 +699,7 @@ export function Composer({ session }: { session: Session }) {
   const usage = usageFor(state, sessionProvider(session));
   const limitResetAt = rollReset(usage.session.resetAt, "5h");
 
-  // 模型菜单的行 = 原列表,每个模型只出现一次(「默认」「当前」都只是挂在某一行上的标记,不再另复制一行)。
-  const menuModels = session.models;
+  const routes=useRef<RouteKeys>(null);
 
   // effort 档位。levels 空 = 当前模型不支持 effort(第三方/haiku),档位行和标签都不出。
   // 标签显示 CLI 实际发的档位:自动档显示「自动 high」(plan 模式下会是 xhigh);
@@ -728,7 +727,6 @@ export function Composer({ session }: { session: Session }) {
     // 每次打开都刷新:运行中会话的列表是启动快照,用户后来改 settings 新增/改窗口的模型不在其中
     // (症状:切到新模型后名字显示原始 id、上下文窗口回退 200k)。重拉即更新 session.models。
     requestModels(session.id);
-    setPalIdx(Math.max(0, menuModels.findIndex((m) => m === sessionModel(session)))); // 光标落在当前模型上
     setModelMenu(true);
   }
 
@@ -960,7 +958,10 @@ export function Composer({ session }: { session: Session }) {
         // 手输 model id 必须在模型表里(按 value/resolvedModel/model 匹配),否则静默透传给 SDK 会
         // 被 providerOf 当未知前缀回退到 claude,拿错 id 打 Anthropic 报"模型不存在"。命中后统一用 value 切换,
         // 顺带把裸 id(如 k3)归一成 kimi/k3。
-        const hit = session.models.find((m) => m.value === mm[1] || m.resolvedModel === mm[1] || m.model === mm[1]);
+        const matches = session.models.filter(m => m.value === mm[1] || m.resolvedModel === mm[1] || m.model === mm[1]);
+        // 同一裸 ID 有多条计费渠道时，由用户明确选择。
+        if (matches.length > 1) { done(openModelMenu); return; }
+        const hit = matches[0];
         if (!hit) { done(() => dispatch({ type: "append", id: session.id, item: { kind: "system", text: t("未知模型「{{name}}」。用 /model 打开菜单选择;第三方模型 id 形如 provider/model(如 kimi/k3),别用连字符。", { name: mm[1] }), ts: Date.now() } })); return; }
         done(() => setModel(session.id, hit.value)); return;
       }
@@ -1080,11 +1081,8 @@ export function Composer({ session }: { session: Session }) {
     }
 
     // 模型菜单打开时:↑↓ 选择、⏎ 确认、esc 关闭(优先级高于输入历史)
-    if (modelMenu && menuModels.length > 0) {
-      const n = menuModels.length;
-      if (e.key === "ArrowDown") { e.preventDefault(); setPalIdx((i) => (i + 1) % n); return; }
-      if (e.key === "ArrowUp") { e.preventDefault(); setPalIdx((i) => (i - 1 + n) % n); return; }
-      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); setModel(session.id, menuModels[palIdx % n].value); setModelMenu(false); return; }
+    if (modelMenu) {
+      if(routes.current?.handle(e.key)){e.preventDefault();return;}
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); stepEffort(e.key === "ArrowLeft" ? -1 : 1); return; }
     }
 
@@ -1489,27 +1487,9 @@ export function Composer({ session }: { session: Session }) {
               ))}
             </div>
           )}
-          <div className="palette-scroll">
-            {/* 一条一行:logo + 厂商 + 模型名(含版本号)+ 括号补充。完整 description 留在 title 里。 */}
-            {menuModels.map((m, i) => {
-              const row = modelRow(session.models, m), prov = modelProvider(m);
-              return (
-                <div key={`${i}:${m.value}`} ref={i === palIdx ? selItemRef : undefined}
-                  className={`palette-item model-item ${i === palIdx ? "sel" : ""}`}
-                  onMouseEnter={() => setPalIdx(i)} title={m.description}
-                  // mousedown 而非 click:WKWebView 里编辑器聚焦时首个 click 只挪光标/激活焦点被吞,要点两次
-                  onMouseDown={(e) => { e.preventDefault(); setModel(session.id, m.value); setModelMenu(false); }}>
-                  <ModelLogo provider={prov} />
-                  <span className="muted">{providerBrand(prov)} -</span>
-                  <b className="model-name">{row.name}</b>
-                  {row.note && <span className="muted">({row.note})</span>}
-                  {/* 按对象身份比,不比 value:info.model 存的可能是别名(opus[1m])或被去重掉的固定 id,比字符串会漏标 */}
-                  {m === sessionModel(session) && <span className="muted">{t(" · 当前")}</span>}
-                </div>
-              );
-            })}
-            {menuModels.length === 0 && <div className="palette-item muted">{t("模型列表加载中…")}</div>}
-          </div>
+          <ModelRoutes ref={routes} models={session.models} current={sessionModel(session)}
+            choose={v=>{setModel(session.id,v);setModelMenu(false)}} close={()=>setModelMenu(false)}
+            manage={()=>{setModelMenu(false);onChannels()}}/>
           <div className="palette-hint">{effortOpts.length ? t("点击选择 · ←→ 切 effort · esc 取消") : t("点击选择 · esc 取消")}</div>
         </div>
       )}
@@ -1680,6 +1660,7 @@ export function Composer({ session }: { session: Session }) {
         <button className="model-switch" ref={modelBtnRef} title={t("切换模型（同 /model）")}
           onMouseDown={(e) => { e.preventDefault(); openModelMenu(); }}>
           <strong>{modelLabel(session) || t("模型连接中…")}</strong>
+          {sessionModel(session)?.channelLabel&&<span className="route-current">· {sessionModel(session)?.channelLabel}</span>}
           {latched && fallbackTo && (
             <span className="model-fallback-tag" title={t("{{from}} 拒答过本会话的请求,服务端改由 {{to}} 作答,之后整个会话沿用它。点这里可切回。", { from: shortModelName(fallbackTo.from), to: shortModelName(fallbackTo.to) })}>{t("已回退")}</span>
           )}
