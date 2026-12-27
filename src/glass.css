@@ -1,0 +1,271 @@
+/* 让弹出菜单和主窗口共享明暗色板。玻璃只用于有整窗底图的表面。 */
+[data-palette="glacier"] {
+  --bg:#f3f7ff; --panel:#fff; --sidebar:#e0ecff; --text:#132440; --muted:#485976;
+  --accent:#184fc9; --agent:#f6f9ff; --code-bg:#eef3fb; --border:#203e681f;
+  --pane:248 251 255; --rail:238 247 255; --rim:#ffffffdc; --shade:#1426541f;
+  --hot:#2361f3; --button-ink:white; --bubble-fill:linear-gradient(120deg,#1463da,#4149d9);
+}
+[data-palette="violet"] {
+  --bg:#141427; --panel:#24233b; --sidebar:#201936; --text:#f4f2ff; --muted:#c1bddb;
+  --agent:#2b2944; --code-bg:#161529; --border:#ece8ff24; --accent:#bdaaff;
+  --pane:17 19 38; --rail:27 23 49; --rim:#eeeaff38; --shade:#06031947;
+  --hot:#d3bcff; --button-ink:#211839; --bubble-fill:linear-gradient(120deg,#6647cb,#703dae);
+}
+.app:is([data-palette="glacier"],[data-palette="violet"]) {
+  isolation:isolate;
+  --pane-gap:6px;
+  --glass-side:rgb(var(--rail) / calc(.91 - var(--glass-clear) * .56));
+  --glass-body:rgb(var(--pane) / calc(.99 - var(--glass-clear) * .39));
+  --glass-line:inset 0 0 0 1px var(--rim), inset 0 1px 1px var(--rim),0 6px 18px var(--shade);
+  --glass-card:color-mix(in srgb,var(--panel) 84%,transparent);
+}
+.glass-background {position:fixed;pointer-events:none;z-index:-1;background:center/cover no-repeat}
+.app[data-glass] .titlebar-drag {background:transparent}
+.app[data-glass] > .sidebar {
+  background:var(--glass-side);border:none;border-radius:17px;box-shadow:var(--glass-line);
+  margin:-23px 0 6px var(--pane-gap);padding-top:23px;
+}
+.app[data-glass] > .main {
+  background:var(--glass-body);margin:-23px var(--pane-gap) 6px;padding-top:23px;
+  border-radius:17px;box-shadow:var(--glass-line);min-width:0;
+}
+.app[data-glass] .chat-topbar {background:transparent;border-bottom:1px solid var(--border)}
+.app[data-glass] .info-panel {
+  background:rgb(var(--rail) / .91);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);
+  border-radius:18px;top:6px;right:6px;bottom:6px;box-shadow:var(--glass-line),-8px 0 35px var(--shade);
+}
+.app[data-glass] .session-item.active {
+  background:var(--glass-card);border-radius:12px;box-shadow:var(--glass-line);
+}
+.app[data-glass] .agent-turn-card {
+  background:var(--glass-card);border-color:var(--border);border-radius:15px;
+}
+.app[data-glass] .line-user.bubble:not(.term-cmd-bubble) {
+  background:var(--bubble-fill);border-color:transparent;border-radius:17px 17px 6px 17px;
+  box-shadow:inset 0 1px 1px #ffffff54,0 4px 12px var(--shade);color:white;
+}
+.app[data-glass] .line-user.bubble:not(.term-cmd-bubble) :is(.user-text,.bubble-meta) {color:white}
+.app[data-glass] .input-box:not(.shell-mode) {
+  background:var(--glass-card);border-radius:17px;border-color:color-mix(in srgb,var(--accent) 32%,transparent);
+  box-shadow:0 3px 16px var(--shade),inset 0 1px 1px var(--rim);
+}
+.app[data-glass] .star-border {border-radius:18px}
+/* 玻璃主界面。只在聊天区调整消息，抽屉与终端保留原样。 */
+.app[data-glass] .chat {
+  --gutter:clamp(14px,2vw,30px);
+  --frost:color-mix(in srgb,var(--panel) 54%,transparent);
+  --hairline:inset 0 1px 0 var(--rim),0 2px 6px var(--shade);
+}
+.app[data-glass] .sidebar-head {gap:10px;padding-inline:14px}
+.app[data-glass] .app-brand {font-size:18px;letter-spacing:-.45px;gap:10px}
+.app[data-glass] .app-brand-mark {width:34px;height:34px;box-shadow:0 3px 9px var(--shade)}
+.app[data-glass] .search-row :is(.sidebar-search,.new-session) {
+  background:color-mix(in srgb,var(--panel) 55%,transparent);
+  border:1px solid var(--rim);border-radius:11px;box-shadow:0 2px 6px var(--shade);color:var(--text);
+}
+.app[data-glass] .search-row button:hover {background:var(--glass-card);color:var(--accent)}
+.app[data-glass] .session-item {border-radius:12px;margin-inline:4px}
+.app[data-glass] .session-item.active::before {top:28%;bottom:28%;left:0;border-radius:4px}
+.app[data-glass]:not([data-sb-narrow]) .session-item:hover .session-when {opacity:0}
+.app[data-glass][data-sb-narrow] .sidebar-head {padding-inline:5px}
+.app[data-glass][data-sb-narrow] .session-item {margin-inline:0}
+.app[data-glass][data-sb-narrow] .session-when {display:none}
+.app[data-glass][data-sb-narrow] .session-title-text {text-overflow:ellipsis}
+.app[data-glass] .session-item.active .session-actions {background:linear-gradient(90deg,transparent,var(--panel) 48%)}
+.app[data-glass] .chat-topbar {padding:6px var(--gutter) 10px;box-shadow:0 1px 0 var(--rim)}
+.app[data-glass] .chat-topbar .dir-local-path {font-family:inherit;font-size:13px;font-weight:600;color:var(--text)}
+.app[data-glass] .timeline {padding:20px calc(var(--gutter) - 8px) 12px var(--gutter)}
+.app[data-glass] .timeline .msg-row {gap:10px;margin-block:3px 9px}
+.app[data-glass] .timeline .avatar {border-radius:10px;box-shadow:var(--hairline)}
+.app[data-glass] .timeline .avatar-user {background:var(--bubble-fill);border:0}
+.app[data-glass] .timeline .msg-name {font-size:13px;line-height:20px;margin:4px 0 2px;color:var(--text)}
+.app[data-glass] .timeline .msg-row-agent > .msg-col {
+  flex:1 1 auto;max-width:880px;
+}
+.app[data-glass] .timeline .msg-row-user > .msg-col {max-width:min(80%,720px)}
+.app[data-glass] .timeline .line-user.bubble:not(.term-cmd-bubble) {
+  padding:10px 15px;margin:0;font-size:14px;
+}
+.app[data-glass] .timeline .line-user:not(.term-cmd-bubble) :is(.bubble-time,.path-token-label,.user-text a) {color:inherit}
+.app[data-glass] .timeline .line-user.bubble:not(.term-cmd-bubble) .bubble-meta {color:#ffffffe6;margin-top:5px}
+.app[data-glass] .timeline .bubble-meta,
+.app[data-glass] .timeline .bubble-time,
+.app[data-glass] .timeline .session-stats {
+  font-family:inherit;font-variant-numeric:tabular-nums;line-height:1.5;font-size:11.5px;
+}
+.app[data-glass] .timeline .agent-turn-card.bubble {padding:13px 44px 13px 16px;border-radius:16px}
+.app[data-glass] .timeline .agent-turn-card:not(.running,.bg-wait):has(> [data-reply-label]) {
+  background:transparent;border-color:transparent;padding:0 0 32px;
+}
+.app[data-glass] .timeline .agent-turn-card > [data-reply-label] {display:none}
+.app[data-glass] .timeline .agent-turn-card.running {border-color:color-mix(in srgb,var(--accent) 36%,transparent)}
+.app[data-glass] .timeline .agent-turn-full {padding:0;font-size:14px;line-height:1.75}
+.app[data-glass] .timeline .agent-turn-full p {margin:7px 0}
+.app[data-glass] .timeline .agent-turn-full > :first-child {margin-top:0}
+.app[data-glass] .timeline .agent-turn-card .bubble-meta:not(.aborted) {color:var(--muted)}
+.app[data-glass] .timeline .agent-turn-card .bubble-meta {margin-top:10px;min-height:26px;align-items:center}
+.app[data-glass] .timeline .bubble-arrow {background:var(--frost);bottom:2px;right:2px}
+.app[data-glass] .timeline .bubble-arrow:hover {background:var(--panel)}
+.app[data-glass] .timeline .agent-actions {margin-left:0;gap:6px;flex-wrap:wrap}
+.app[data-glass] .timeline .turn-foot {flex-wrap:wrap}
+/* 操作行与详情箭头并排，右侧留出独立的点击区域。 */
+.app[data-glass] .timeline .agent-turn:has(> .agent-turn-card:not(.bg-wait) > [data-reply-label]) > .turn-foot {
+  position:relative;margin-top:-33px;width:calc(100% - 38px);min-height:26px;
+}
+.app[data-glass] .timeline:not(.picking) .msg-row:not(:hover) .agent-actions:not(:focus-within) {opacity:.82}
+.app[data-glass] .timeline .agent-actions button {padding:5px;border-radius:7px}
+.app[data-glass] .timeline .code-block-wrap {
+  margin:12px 0;border:1px solid var(--border);border-radius:13px;background:var(--glass-card);box-shadow:var(--hairline);
+}
+.app[data-glass] .timeline .code-block-wrap[data-language]::before {
+  content:attr(data-language);display:block;padding:6px 14px;
+  font:600 11px/18px "SF Mono",Menlo,monospace;color:var(--muted);border-bottom:1px solid var(--border);
+}
+.app[data-glass] .timeline pre.code-block {padding:12px 14px;background:transparent;border:0;line-height:1.65}
+.app[data-glass] .timeline .code-block-wrap[data-language] .code-copy {
+  position:absolute;top:4px;right:10px;margin:0;opacity:1;background:transparent;border-color:transparent;
+}
+.app[data-glass] .timeline .code-block-wrap[data-language] pre {position:static;overflow-x:auto}
+.app[data-glass] .timeline .code-block-wrap .code-copy:hover {background:var(--panel);color:var(--accent)}
+.app[data-glass] .chat .composer {padding-inline:var(--gutter);padding-bottom:12px}
+.app[data-glass] .chat .star-border {padding-inline:0}
+.app[data-glass] .chat .input-box:not(.shell-mode) {
+  background:linear-gradient(116deg,var(--glass-card),var(--frost) 64%,var(--glass-card));
+  box-shadow:var(--glass-line);border:1px solid var(--border);
+}
+.app[data-glass] .chat .input-box:not(.shell-mode):focus-within {
+  border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent),var(--glass-line);
+}
+.app[data-glass] .chat .input-btn {border-radius:10px}
+.app[data-glass] .chat .input-btn.send {background:var(--hot);color:var(--button-ink);box-shadow:var(--hairline)}
+.app[data-glass] .chat .model-line {padding-top:9px}
+.app[data-glass] .chat .model-switch {background:var(--frost);margin:0;padding:6px 8px;border-radius:9px}
+.app[data-glass] .chat .model-switch:hover {background:var(--panel)}
+.app[data-glass] .chat .usage-bar:has(> .meter:only-child) {max-width:320px;margin-right:auto}
+.app[data-glass] .chat .meter-track {height:6px;border-radius:6px}
+@media (min-height:700px) {
+  .app[data-glass] .chat .input-box:not(.shell-mode) .editor {min-height:4.6em}
+}
+@media (max-width:980px), (max-height:650px) {
+  .app[data-glass] .chat {--gutter:12px}
+  .app[data-glass] .chat-topbar {padding-block:2px 6px}
+  .app[data-glass] .chat .composer {padding-bottom:6px}
+  .app[data-glass] .chat .model-switch {padding:4px;margin:0}
+  .app[data-glass] .timeline .msg-row {gap:7px}
+}
+.app[data-glass] .settings-shade {
+  background:#10173130;backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px);
+}
+.app[data-glass] .settings-panel {
+  background:transparent;box-shadow:var(--glass-line),0 32px 88px #08133250;border-color:var(--rim);
+}
+.app[data-glass] .settings-head {background:linear-gradient(to right,var(--glass-side) var(--nav-width),var(--glass-body) var(--nav-width))}
+.app[data-glass] .settings-nav {background:var(--glass-side)}
+.app[data-glass] .settings-content {background:var(--glass-body)}
+.app[data-palette="violet"] .settings-panel button.primary {color:var(--button-ink)}
+/* 各栏目继续使用已有的表单、模型渠道编辑器和离开确认。 */
+.settings-shade .settings-panel {
+  --nav-width:clamp(190px,23vw,234px);
+  width:min(972px,100%);height:min(722px,calc(100vh - 32px));border-radius:25px;
+}
+.settings-shade .settings-panel.with-channels {width:min(1100px,100%)}
+.settings-panel .settings-head {
+  display:grid;grid-template-columns:var(--nav-width) 1fr auto;padding:0;
+  min-height:69px;border:none;font-size:21px;letter-spacing:-.45px;
+  background:linear-gradient(to right,var(--bg) var(--nav-width),var(--panel) var(--nav-width));
+}
+.settings-head b {padding-left:26px;border-right:1px solid var(--border);display:flex;align-items:center;height:100%}
+.settings-head strong {padding-left:32px;font-weight:650}
+.settings-head .ghost {display:grid;place-items:center;width:32px;height:32px;margin-right:28px;border-radius:50%;background:var(--agent);border:1px solid var(--border)}
+.settings-panel .settings-nav {width:var(--nav-width);background:var(--bg);padding:10px 14px 20px;gap:3px}
+.settings-panel .settings-nav button {
+  display:flex;align-items:center;gap:10px;min-height:44px;flex:none;
+  font-size:14px;color:var(--text);border-radius:12px;white-space:normal;
+}
+.settings-panel .settings-nav button:is(:nth-child(2),:nth-child(7),:nth-child(9)) {position:relative;margin-top:24px}
+.settings-panel .settings-nav button:is(:nth-child(2),:nth-child(7),:nth-child(9))::before {
+  content:"";position:absolute;inset:-14px 10px auto;height:1px;background:var(--border);
+}
+.settings-panel .settings-nav button.sel {
+  background:var(--panel);color:var(--text);font-weight:600;box-shadow:0 2px 8px #09143f14,inset 0 1px 0 var(--border);
+}
+.settings-tile {
+  display:grid;place-items:center;width:26px;height:26px;flex:none;border-radius:8px;
+  color:white;background:linear-gradient(145deg,color-mix(in srgb,var(--tile) 68%,white),var(--tile) 72%);
+  box-shadow:inset 0 1px 1px #fff6,inset 0 -1px 1px #0001,0 2px 4px #17275316;
+}
+.settings-panel:not(.with-channels) .settings-content {min-width:0;padding:6px 32px 24px}
+.settings-content .settings-section h4 {font-size:14px}
+.appearance-language,.glass-heading,.glass-actions,.glass-wall,.glass-caption {display:flex;align-items:center;gap:10px}
+.appearance-language,.glass-heading {justify-content:space-between}
+.appearance-language {padding-bottom:15px;margin-bottom:13px;border-bottom:1px solid var(--border)}
+.appearance-language .lang-row {padding:3px;background:color-mix(in srgb,var(--text) 6%,transparent);border:1px solid var(--border);border-radius:11px;gap:2px;margin:0}
+.appearance-language .lang-btn {background:transparent;border:none;min-height:28px}
+.appearance-language .lang-btn.sel {background:var(--panel);color:var(--text);box-shadow:0 1px 4px #0d194125}
+.settings-section :is(.appearance-language,.glass-heading) h4 {margin:0}
+.glass-heading {min-height:28px;margin-bottom:10px}
+.glass-heading .ghost {color:var(--accent);font-size:13px}
+.glass-cards {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:2px 2px 18px}
+.glass-cards button {
+  overflow:hidden;text-align:left;background:var(--glass-card,var(--panel));border:1px solid var(--border);
+  border-radius:15px;padding:0;color:var(--text);
+}
+.glass-cards button[aria-pressed=true] {box-shadow:0 0 0 2px var(--accent),0 4px 14px var(--shade)}
+.glass-cards button:hover {border-color:var(--accent)}
+.glass-mini {display:block;height:112px;overflow:hidden;background:center/cover;padding-top:14px}
+.glass-mini img {display:block;width:76%;margin:auto;border-radius:8px;box-shadow:0 5px 22px #09092759,0 0 0 1px #ffffff80}
+.glass-caption {height:40px;padding:0 14px;font-weight:550;font-size:14px}
+.glass-caption svg:nth-of-type(2) {margin-left:auto;color:var(--accent)}
+.glass-wall {
+  min-height:103px;align-items:flex-end;isolation:isolate;position:relative;border-radius:15px;
+  overflow:hidden;padding:13px 17px;color:white;background:center 46%/cover;
+}
+.glass-wall::before {content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(0deg,#07092899,transparent 78%)}
+.glass-wall strong {margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;padding-bottom:4px}
+.glass-wall button,.glass-actions button,.glass-return {
+  display:inline-flex;flex:none;align-items:center;justify-content:center;gap:7px;
+  padding:8px 13px;border-radius:10px;font-size:13px;
+}
+.glass-wall button {color:white;border:1px solid #ffffff57;background:#10173380}
+.glass-wall button:hover {background:#101733af}
+.glass-slider.custom-slider-row {height:31px;margin-top:9px;gap:10px;font-size:14px}
+.glass-slider span {width:116px}
+.glass-slider input {min-width:40px}
+.glass-slider output {
+  width:58px;padding:3px 0;background:color-mix(in srgb,var(--text) 6%,transparent);
+  border-radius:7px;text-align:center;font-size:13px;line-height:1.5;font-variant-numeric:tabular-nums;
+}
+.glass-actions {border-top:1px solid var(--border);margin-top:16px;padding-top:16px}
+.glass-actions .ghost {margin-right:auto;padding-left:0;color:var(--muted)}
+.glass-actions .primary {min-width:80px;background:linear-gradient(125deg,var(--hot),var(--accent));color:var(--button-ink);border:none}
+.settings-preview {position:fixed;inset:0;z-index:210;display:flex;justify-content:center;align-items:flex-start;padding-top:48px}
+.settings-preview .settings-panel {display:none}
+.glass-return {background:var(--panel);box-shadow:0 6px 20px #11163136}
+@media(max-width:900px) {
+  .settings-panel:not(.with-channels) .settings-content {padding-inline:16px}
+  .settings-panel .settings-nav {padding-inline:7px}
+  .settings-head strong {padding-left:16px}
+  .appearance-language,.glass-actions,.glass-wall {flex-wrap:wrap}
+  .glass-mini {height:78px}
+  .glass-slider span {width:94px}
+}
+
+.glass-slider.custom-slider-row input[type="range"] {padding:0;border:none;box-shadow:none}
+.glass-slider.custom-slider-row input[type="range"]::-webkit-slider-runnable-track {height:5px}
+.glass-slider.custom-slider-row input[type="range"]::-webkit-slider-thumb {width:16px;height:16px;margin-top:-5.5px}
+@media(max-height:730px) {
+  .settings-panel .settings-head {min-height:51px;font-size:18px}
+  .settings-panel .settings-nav {padding-block:4px;gap:1px}
+  .settings-panel .settings-nav button {min-height:36px;padding-block:5px}
+  .settings-panel .settings-nav button:is(:nth-child(2),:nth-child(7),:nth-child(9)) {margin-top:12px}
+  .settings-panel .settings-nav button:is(:nth-child(2),:nth-child(7),:nth-child(9))::before {top:-7px}
+  .settings-panel:not(.with-channels) .settings-content {padding-block:3px 10px}
+  .appearance-language {margin-bottom:6px;padding-bottom:6px}
+  .glass-heading {margin-bottom:5px}
+  .glass-cards {margin-bottom:10px}
+  .glass-mini {height:78px;padding-top:8px}
+  .glass-caption {height:32px}
+  .glass-wall {min-height:70px;padding:7px 12px}
+  .glass-slider.custom-slider-row {height:27px;margin-top:5px}
+  .glass-actions {margin-top:8px;padding-top:8px}
+}

@@ -455,12 +455,19 @@ export const BUILTIN_COMMANDS = [
 
 // 主题配色方案。base = 明暗基座(管原生标题栏 + 浅色附属样式),用户主要在浅色下换配色(侧栏底色 + 主色调)。
 // swatch = [侧栏底色, 主色] —— 设置面板里画预览小色块用。CSS 见 styles.css 的 [data-palette=*] 块。
-export type ThemeId = "dark" | "light" | "sand" | "lavender" | "forest" | "custom";
+export type ThemeId = "glacier" | "violet" | "dark" | "light" | "sand" | "lavender" | "forest" | "custom";
 // 自定义背景图的叠加模式:dark=深色蒙版 light=浅色蒙版 none=原图直出(元素改用不透明底与背景隔离)
 // 自定义主题:上传时对图做的 64px 分析结果。lum=平均亮度,lumL/lumR=左/右三分之一局部亮度(0..1),
 // complexity=边缘复杂度(0..1,越花越高),accent=色相直方图主色。App 据此定壳(明暗)与各表面透明度。
 export interface CustomArt { accent?: string; lum: number; lumL: number; lumR: number; complexity: number }
+export function savedTheme() {
+  const id = localStorage.getItem("ChatCode-theme");
+  return THEMES.find(theme => theme.id === id) ?? THEMES[0];
+}
+
 export const THEMES: { id: ThemeId; label: string; base: "dark" | "light"; swatch: [string, string] }[] = [
+  { id: "glacier", label: "冰川玻璃", base: "light", swatch: ["#e3f2ff", "#235bdc"] },
+  { id: "violet", label: "夜紫微光", base: "dark", swatch: ["#201936", "#bca5ff"] },
   { id: "dark", label: "暗色", base: "dark", swatch: ["#0a1120", "#3b82f6"] },
   { id: "light", label: "浅色 · 经典蓝", base: "light", swatch: ["#e9edf4", "#2563eb"] },
   { id: "sand", label: "暖砂 · 赤陶", base: "light", swatch: ["#efe4d0", "#8f4419"] },

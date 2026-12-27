@@ -1,3 +1,4 @@
+import { savedTheme } from "./types";
 import { LivePreview } from "./components/LivePreview";
 import { useEffect, useState } from "react";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -85,7 +86,7 @@ export function popoutRoute(): { kind: "editor" | "image" | "preview"; params: U
 
 export function Popout({ kind, params }: { kind: "editor" | "image" | "preview"; params: URLSearchParams }) {
   // 主题跟主窗口走(同源共享 localStorage);独立窗口有原生标题栏,不留 overlay 的顶部内边距
-  const theme = localStorage.getItem("ChatCode-theme") === "light" ? "light" : "dark";
+  const theme = savedTheme().base;
   // 关窗前把焦点还给主窗口:否则 macOS 下主窗口失焦,回去点图片标签的第一下只会激活窗口、被吞掉(看着像没反应)。
   // close() 只发起关闭;「先 hide 再销毁」那套绕开 WebKit DisplayLink 竞态的动作在 Rust 侧
   // (src-tauri/src/main.rs 的 on_window_event),这里不再拦。

@@ -1,3 +1,4 @@
+import { savedTheme } from "../types";
 import { PageNotes, pickerScript } from "./PageNotes";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -124,7 +125,7 @@ const detectDark = () => {
   const attr = document.querySelector(".app")?.getAttribute("data-theme")
     ?? document.documentElement.getAttribute("data-theme");
   if (attr) return attr === "dark";
-  return localStorage.getItem("ChatCode-theme") !== "light";
+  return savedTheme().base === "dark";
 };
 
 /** 分栏比例夹到合法区间。size = 分栏轴上的可用像素(横向取宽、纵向取高)。

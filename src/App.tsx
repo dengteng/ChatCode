@@ -14,8 +14,9 @@ import { Settings } from "./components/Settings";
 import { checkVersion, shouldPromptUpdate, markUpdatePrompted, type VersionCheck } from "./version";
 import { CliUpdateDialog } from "./components/RuntimeUpdates";
 import { UpdateDialog } from "./components/UpdateDialog";
-import { ToastHost } from "./components/Toast";
-import { THEMES, type ThemeId, type CustomArt } from "./types";
+import { toast, ToastHost } from "./components/Toast";
+import { glassKey, glassThemes, isGlass, readGlass } from "./glass";
+import { savedTheme, THEMES, type ThemeId, type CustomArt } from "./types";
 
 // 图片主色 → 当前明暗基座下的 accent(Dream Skin 思路):
 // 色相取图的,饱和度夹到 [0.38, 0.72],亮度按基座钉死(浅 0.42 / 深 0.66)——对比度永远受控,换任何图都协调。
@@ -128,11 +129,33 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState<string | undefined>(undefined); // 侧栏"插件·MCP·Skills"点开时定位到扩展页
   const [update, setUpdate] = useState<VersionCheck | null>(null); // 有新版:侧栏底部常驻"新版本"入口
   const [showUpdate, setShowUpdate] = useState(false);             // 更新弹窗是否展开
-  const [theme, setTheme] = useState<ThemeId>(() => {
-    const saved = localStorage.getItem("ChatCode-theme");
-    return THEMES.some((t) => t.id === saved) ? (saved as ThemeId) : "dark";
-  });
-  const applyTheme = (id: ThemeId) => { localStorage.setItem("ChatCode-theme", id); setTheme(id); };
+  const [theme, setTheme] = useState<ThemeId>(() => savedTheme().id);
+  const [glass, setGlass] = useState(readGlass);
+  const committed = useRef({ theme, glass });
+  const closeSettings = () => {
+    setTheme(committed.current.theme);
+    setGlass(committed.current.glass);
+    setShowSettings(false);
+  };
+  function applyTheme(id: ThemeId) {
+    if (!isGlass(id)) {
+      localStorage.setItem("ChatCode-theme", id);
+      setGlass(committed.current.glass);
+      committed.current.theme = id;
+    }
+    setTheme(id);
+  }
+  function saveGlass() {
+    try {
+      localStorage.setItem(glassKey, JSON.stringify(glass));
+      localStorage.setItem("ChatCode-theme", theme);
+    } catch {
+      toast(t("主题保存失败，请释放存储空间或选择较小的图片"), "error");
+      return;
+    }
+    committed.current = { theme, glass };
+    setShowSettings(false);
+  }
   // 自定义主题:背景图(dataURL)+ 毛玻璃开关,各存 localStorage。
   // ponytail: dataURL 直存 localStorage,单图几 MB 够用;超大图会顶到 ~5MB 配额,真需要再加压缩。
   const [customBg, setCustomBg] = useState<string>(() => localStorage.getItem("ChatCode-custom-bg") || "");
@@ -252,11 +275,16 @@ export default function App() {
   }, []);
 
   return (
-    <div className="app" data-theme={base} data-palette={theme}
+    <div className="app" data-glass={isGlass(theme) ? "" : undefined} data-theme={base} data-palette={theme}
       {...(sbw < SB_NARROW ? { "data-sb-narrow": "" } : {})}
       {...(theme === "custom" ? { "data-custom-shell": lay.shell, "data-custom-sidebar": lay.sbShell } : {})}
-      style={{ "--sbw": `${sbw}px`,
+      style={{ "--sbw": `${sbw}px`, "--glass-clear": glass.transparency / 100,
         ...(theme === "custom" && customBg ? { "--custom-bg": `url("${customBg}")` } : {}) } as React.CSSProperties}>
+      {isGlass(theme) && <div className="glass-background" aria-hidden="true" style={{
+        backgroundImage: `url("${glass.image || glassThemes[theme].wallpaper}")`,
+        filter: `brightness(${glass.brightness}%) blur(${glass.blur}px)`,
+        inset: -glass.blur * 2,
+      }} />}
       <div className="titlebar-drag" data-tauri-drag-region />
       <Sidebar onSearch={() => setShowSearch(true)} onOpenSettings={(tab) => { setSettingsTab(tab); setShowSettings(true); }}
         update={update} onShowUpdate={() => setShowUpdate(true)} />
@@ -284,7 +312,7 @@ export default function App() {
       {showSettings && <Settings initialTab={settingsTab} theme={theme} onPickTheme={applyTheme}
         customBg={customBg} customBlur={customBlur} customBrightness={customBrightness}
         onSetCustomBg={applyCustomBg} onSetCustomBlur={applyCustomBlur} onSetCustomBrightness={applyCustomBrightness}
-        onClose={() => setShowSettings(false)} />}
+        glass={{ options: glass, update: setGlass, done: saveGlass }} onClose={closeSettings} />}
       {showUpdate && update && <UpdateDialog info={update} onClose={() => { markUpdatePrompted(); setShowUpdate(false); }} />}
       <CliUpdateDialog />
       <ToastHost />

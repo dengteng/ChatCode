@@ -1381,6 +1381,7 @@ export function Composer({ session,onChannels }: { session: Session; onChannels:
       try {
         const { getCurrentWebview } = await import("@tauri-apps/api/webview");
         const un = await getCurrentWebview().onDragDropEvent((e: any) => {
+          if (document.querySelector(".settings-panel")) return;
           if (e.payload?.type !== "drop" || !Array.isArray(e.payload.paths) || !e.payload.paths.length) return;
           const ed = edRef.current; if (!ed) return;
           ed.focus();

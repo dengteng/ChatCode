@@ -1,5 +1,6 @@
 // Sidecar: 包住 Claude Agent SDK 的 WebSocket 桥。
 // 前端(浏览器/Tauri webview)连 ws://127.0.0.1:8975,每个 session 独立跑一个 SDK query,天然支持并行任务。
+import { runCompactBacklog } from "./compact-backlog.mjs";
 import { scheduler } from "./automations.mjs";
 import { createWorktree, finishWorktree } from "./workspace.mjs";
 import { WebSocketServer } from "ws";
@@ -2509,12 +2510,15 @@ setInterval(() => {
     if (s.running || s.compacting || s.bgCompact || s.keepAlive || s.activePermission || s.pendingPerms.size
       || s.bgTasks?.length || s.msgQueue.length || s.ssh?.status === "connected") continue;
     if (Date.now() - (s.lastActive ?? 0) < IDLE_REAP_MS) continue;
-    sessions.delete(id); // 先摘掉:queue.end 到进程退出之间来的消息走 resume,不会塞进已关的队列
-    s.generation++;      // 旧循环当作被取代:不广播 session_closed,也不去删同 id 的新会话
-    reaped.set(id, s.termCwd);
-    s.queue.end();
+    reapSession(id, s);
   }
 }, 60_000).unref();
+function reapSession(id, s) {
+  sessions.delete(id); // 先摘掉:queue.end 到进程退出之间来的消息走 resume,不会塞进已关的队列
+  s.generation++;    // 旧循环当作被取代:不广播 session_closed,也不去删同 id 的新会话
+  reaped.set(id, s.termCwd);
+  s.queue.end();
+}
 const extensionReaders = new Map([["codex", readCodexExtensions]]);
 
 const REVIVE_TYPES = new Set(["terminal_command", "context_usage", "clear_context", "ssh_reconnect", "ssh_configure", "ssh_close"]);
@@ -2608,32 +2612,22 @@ function startSession(ws, { id, cwd, resume, compactFirst }) {
   if (compactFirst && sess.q) { pushTurn(sess, userMessage(sess, "/compact")); sess.quietTurn = true; }
 }
 
-// 设置「重开会话压缩方式」= 从摘要恢复时,每次启动后把没人动的大会话也在后台逐个压掉。
-// 用户点开的那个不用排队:reopen_session 当场起它并压缩,同时清掉 bgCompact 标记,这里就不再收它。
-// ponytail: 串行一个一个压(额度/CLI 进程数有上限);压完用 queue.end 收掉,不留一堆空闲进程。
-async function compactBacklog() {
-  if (loadSettings().resumeMode !== "summary") return;
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  for (const { id } of loadIndex()) {
-    const entry = loadIndex().find((e) => e.id === id);
-    if (!entry?.sdkSessionId || sessions.has(id)) continue;
-    let tokens = 0;
-    try { tokens = contextSize(readLog(id).filter((msg) => !isCaptionEcho(msg))); } catch { continue; }
-    if (tokens < RESUME_ASK_TOKENS) continue;
-    startSession(null, { id, cwd: entry.cwd, resume: entry.sdkSessionId, compactFirst: true });
-    const sess = sessions.get(id);
-    if (!sess) continue;
-    sess.bgCompact = true;
-    // /compact 先回一条空 result(running 随之归 false),压缩随后才真开始 —— 只看 running 会在压到一半时
-    // queue.end,进程压完就退,用户此时点开的会话变成「已断开」。compacting 由 status 消息维护,先置上盖住这段空档。
-    sess.compacting = true;
-    const t0 = Date.now();
-    while (sessions.get(id) === sess && (sess.running || sess.compacting) && Date.now() - t0 < 15 * 60_000) await sleep(2000);
-    if (sessions.get(id) === sess && sess.bgCompact && !sess.running) sess.queue.end();
-    await sleep(500);
-  }
-}
-setTimeout(() => compactBacklog().catch((e) => console.error("[sidecar] 后台压缩", e)), 8000);
+// 先给前台 reopen_session 留启动时间。前台始终直接启动，接管后台任务时释放后台名额。
+setTimeout(() => runCompactBacklog({
+  enabled: () => loadSettings().resumeMode === "summary",
+  loadIndex, sessions,
+  eligible: (entry) => routeAvailable(entry.model, loadSettings())
+    && contextSize(readLog(entry.id).filter((msg) => !isCaptionEcho(msg))) >= RESUME_ASK_TOKENS,
+  start: (entry) => startSession(null, {
+    id: entry.id, cwd: entry.cwd, resume: entry.sdkSessionId, compactFirst: true,
+  }),
+  release: (id, s) => {
+    if (s.keepAlive || s.activePermission || s.pendingPerms.size || s.bgTasks?.length
+      || s.msgQueue.length || s.ssh?.status === "connected") return;
+    reapSession(id, s);
+    broadcastIndex();
+  },
+}).catch((e) => console.error("[sidecar] 后台压缩", e)), 1500);
 
 const userMessage = (sess, text) => ({
   type: "user",
@@ -2724,6 +2718,7 @@ const CHATCODE_AGENT_PROMPT = `你是 ChatCode 中的助手，协助用户完成
 function spawnAgent(ws, sess, { id, resume }) {
   const queue = makeInputQueue();
   sess.queue = queue;
+  sess.compacting = false;
   // 换了 query = 上下文重来(切模型/切目录/清空/重连都走这),之前发过的 note 在新上下文里不存在,
   // 去重记录必须清掉重发全文。seed "off":重启时若没连 SSH,首轮不该冒出一句"连接已断开"。
   sess.notes = new Map([["ssh", "off"]]);
@@ -2888,8 +2883,13 @@ function spawnAgent(ws, sess, { id, resume }) {
         // agent 起的后台活(bash &、subagent…)由 SDK 报,整份替换(level 语义,不是增量事件)。
         // 这是「本会话跑起来的进程」的**权威**来源:它们正是本 sidecar 的子孙,
         // 按进程树剔自己人时会被一起剔光 —— 光靠 cwd/进程树只能猜,猜不出归属。
-        if (msg.type === "system" && (msg.subtype === "status" || msg.subtype === "compact_boundary"))
-          sess.compacting = msg.subtype === "status" && msg.status === "compacting"; // 给 compactBacklog 判断压完没有
+        // 普通 status 及压缩成功预告都可能早于真正的 compact_boundary。
+        if (msg.type === "system" && msg.subtype === "status" && msg.status === "compacting") {
+          sess.compacting = true;
+        } else if ((msg.type === "system" && (msg.subtype === "compact_boundary" || msg.compact_result === "failed"))
+          || (msg.type === "result" && (msg.is_error || msg.aborted || sess.userInterrupted || sess.cliRuntime === "codex"))) {
+          sess.compacting = false;
+        }
         const levelChanged = msg.type === "system" && msg.subtype === "background_tasks_changed";
         if (levelChanged) sess.bgTasks = msg.tasks ?? [];
         // 手机的「后台任务」入口:电平变了、或还在跑的任务补到了详情(命令/输出路径/进度),整份重发。
@@ -3003,6 +3003,7 @@ function endTurn(id, sess) {
   automations.finish(id,"interrupted");
   clearTimeout(sess.interruptWatch); // 轮次收尾了,撤掉打断看门狗
   sess.running = false;
+  sess.compacting = false;
   sess.lastActive = Date.now();
   sess.userInterrupted = false;
   broadcastIndex();

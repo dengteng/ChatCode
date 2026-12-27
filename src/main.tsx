@@ -11,6 +11,7 @@ import "@fontsource-variable/inter"; // Inter 可变字体,离线打包(shadcn �
 import "./i18n"; // 先初始化多语言,再挂 React 组件
 import "./tailwind.css"; // Tailwind 层在前,styles.css 在后,手写样式冲突时仍占上风
 import "./styles.css";
+import "./glass.css";
 import { installActivationDragFix } from "./lib/activationDrag";
 import { openUrl } from "./native";
 

@@ -584,7 +584,11 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   };
   return (
     // 外层 wrap 只管悬停显形。按钮在 <pre> 里会跟着横向滚走,换来的是不挡字;放外层 float 会让整个代码块窄一截
-    <div className="code-block-wrap">
+    <div className="code-block-wrap" data-language={
+      isValidElement<{ className?: string }>(children)
+        ? children.props.className?.match(/\blanguage-([\w.+#-]{1,24})\b/)?.[1]
+        : undefined
+    }>
       {/* mousedown(而非 click):窗口未聚焦时首次 click 不派发,要点两次;stopPropagation 防止点复制把详情抽屉一起点开 */}
       {/* 按钮放进 <pre> 里当第一个子元素、float 到右上角:代码首行绕开它,不再盖住字挡拖选(首行比整块还宽时照样从按钮底下穿过,按钮靠 z-index 压在字上) */}
       <pre ref={ref} className="code-block">
@@ -1769,7 +1773,7 @@ const AgentTurnCard = memo(function AgentTurnCard({ items, running, showFull, si
   // 否则会闪一下完成态再跳回运行中。
   return (
     <div className={`agent-turn-card bubble ${running ? "running" : ""} ${waiting ? "bg-wait" : ""}`}>
-      <div className="agent-turn-body">
+      <div className="agent-turn-body" data-reply-label={!running && hasBody ? "" : undefined}>
         {running
           ? <WorkBody items={items} elapsed={elapsed} liveInput={liveInput} />
           : <><b>{agentLabel || t("回复")}</b>{hasBody ? null : <small>{workSummary(items, t)}</small>}</>}

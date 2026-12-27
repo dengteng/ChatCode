@@ -1,3 +1,6 @@
+import { Blocks, Bookmark, Brain, Bell, Cpu, GitFork, Info, Network, Palette, SquareTerminal, UserRound } from "lucide-react";
+import { isGlass } from "../glass";
+import { GlassCards, GlassAppearance, type GlassControls } from "./GlassAppearance";
 import { channelName } from "./ModelRoutes";
 import { Channels } from "./Channels";
 import { RuntimeUpdates } from "./RuntimeUpdates";
@@ -29,6 +32,20 @@ import { checkVersion, APP_VERSION, SDK_VERSION, ApiError, type VersionCheck } f
 
 type Tab = "channels" | "appearance" | "account" | "profile" | "github" | "ssh" | "extensions" | "memory" | "favorites" | "notify" | "about";
 
+const settingsTabs = [
+  ["profile", "个人资料", UserRound, "#377eee"],
+  ["account", "大模型", Cpu, "#6a54d7"],
+  ["channels", "模型渠道", Network, "#0a99ad"],
+  ["github", "GitHub连接", GitFork, "#343c50"],
+  ["ssh", "SSH连接", SquareTerminal, "#43556f"],
+  ["extensions", "Plugin/MCP/Skills", Blocks, "#e07928"],
+  ["memory", "记忆", Brain, "#ba55ad"],
+  ["favorites", "收藏夹", Bookmark, "#de8a13"],
+  ["appearance", "语言与主题", Palette, "#4164ef"],
+  ["notify", "通知提醒", Bell, "#e05661"],
+  ["about", "关于", Info, "#647b97"],
+] as const;
+
 // 滑杆填充长度。原生 accent-color 的填充只走到 thumb 圆心 —— 拉到底也差半个 thumb,看着像"拉不到头"。
 // 这里算到 thumb 的右边沿:最小值时填充正好被 thumb 盖住(看着空),最大值时铺满整条(看着满)。
 const sliderFill = (v: number, min: number, max: number) =>
@@ -41,31 +58,48 @@ function ProviderLogo({ name, cls, ini }: { name: string; cls: string; ini: stri
 }
 
 // 设置面板:外观主题、登录 Claude(未来支持其他 provider)、登录 GitHub、管理 SSH 预设、扩展、设置头像/昵称。
-export function Settings({ onClose, initialTab, theme, onPickTheme, customBg, customBlur, customBrightness, onSetCustomBg, onSetCustomBlur, onSetCustomBrightness }: { onClose: () => void; initialTab?: string; theme: ThemeId; onPickTheme: (id: ThemeId) => void; customBg: string; customBlur: number; customBrightness: number; onSetCustomBg: (url: string, artJson?: string) => void; onSetCustomBlur: (v: number) => void; onSetCustomBrightness: (v: number) => void }) {
+export function Settings({ glass, onClose, initialTab, theme, onPickTheme, customBg, customBlur, customBrightness, onSetCustomBg, onSetCustomBlur, onSetCustomBrightness }: { glass: Omit<GlassControls, "preview">; onClose: () => void; initialTab?: string; theme: ThemeId; onPickTheme: (id: ThemeId) => void; customBg: string; customBlur: number; customBrightness: number; onSetCustomBg: (url: string, artJson?: string) => void; onSetCustomBlur: (v: number) => void; onSetCustomBrightness: (v: number) => void }) {
   const { t } = useTranslation();
   const { state, requestAuthStatus, listSshHosts } = useStore();
+  const [preview, setPreview] = useState(false);
+  useEffect(() => {
+    if (!preview) return;
+    const back = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setPreview(false);
+    };
+    window.addEventListener("keydown", back, true);
+    return () => window.removeEventListener("keydown", back, true);
+  }, [preview]);
   const guard = useRef<(go:()=>void)=>void>(go=>go());
   const close = ()=>guard.current(onClose);
-  const [tab, setTab] = useState<Tab>((initialTab as Tab) || "account");
+  const [tab, setTab] = useState<Tab>(settingsTabs.find(([key]) => key === initialTab)?.[0] ?? "account");
   // 打开时拉一次真实状态;窗口回到前台的补拉由常驻的侧栏负责(Sidebar.tsx),这里不再重复挂。
   useEffect(() => { requestAuthStatus(); listSshHosts(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <div className="settings-shade" onMouseDown={close}>
+    <div className={preview ? "settings-preview" : "settings-shade"} onMouseDown={preview ? undefined : close}>
+      {preview && <button autoFocus className="glass-return" onClick={() => setPreview(false)}>{t("返回设置")}</button>}
       <div className={tab==="channels"?"settings-panel with-channels":"settings-panel"} onMouseDown={(e) => e.stopPropagation()}>
         <div className="settings-head">
           <b>{t("设置")}</b>
+          <strong>{t(settingsTabs.find(([key]) => key === tab)![1])}</strong>
           <button className="ghost" {...btnPress(close)} aria-label={t("关闭设置")}><X size={16} /></button>
         </div>
         <div className="settings-body">
           <nav className="settings-nav">
             {/* 这个 tab 装的是 个人资料 + 账号/登录/同步(SHOW_ACCOUNT 关掉时就只剩头像昵称,名字随之改回「个人资料」) */}
-            {([["profile", "个人资料"],["account", "大模型"], ["channels", "模型渠道"], ["github", "GitHub连接"], ["ssh", "SSH连接"], ["extensions", "Plugin/MCP/Skills"], ["memory", "记忆"], ["favorites", "收藏夹"], ["appearance", "语言与主题"], ["notify", "通知提醒"], ["about", "关于"]] as [Tab, string][]).map(([k, label]) => (
-              <button key={k} type="button" className={tab === k ? "sel" : ""} {...btnPress(() => { if(k!==tab)guard.current(()=>setTab(k)) })}>{t(label)}</button>
+            {settingsTabs.map(([key, label, Icon, color]) => (
+              <button key={key} type="button" className={tab === key ? "sel" : ""} aria-pressed={tab === key}
+                {...btnPress(() => { if (key !== tab) guard.current(() => setTab(key)); })}>
+                <span className="settings-tile" style={{ "--tile": color } as React.CSSProperties}><Icon size={16}/></span>
+                {t(label)}
+              </button>
             ))}
           </nav>
-          <div className="settings-content">
-            {tab === "appearance" && <AppearanceTab theme={theme} onPick={onPickTheme} customBg={customBg} customBlur={customBlur} customBrightness={customBrightness} onSetCustomBg={onSetCustomBg} onSetCustomBlur={onSetCustomBlur} onSetCustomBrightness={onSetCustomBrightness} />}
+          <div className="settings-content" key={tab}>
+            {tab === "appearance" && <AppearanceTab glass={{ ...glass, preview: () => setPreview(true) }} theme={theme} onPick={onPickTheme} customBg={customBg} customBlur={customBlur} customBrightness={customBrightness} onSetCustomBg={onSetCustomBg} onSetCustomBlur={onSetCustomBlur} onSetCustomBrightness={onSetCustomBrightness} />}
             {tab === "channels" && <Channels guard={guard} account={()=>setTab("account")}/>}
             {tab === "account" && <AccountTab openChannels={()=>setTab("channels")}/>}
             {tab === "profile" && <ProfilePane />}
@@ -142,7 +176,7 @@ function BackBtn({ label, onBack }: { label: string; onBack: () => void }) {
 }
 
 // 选中"自定义"时,直接进背景图设置子页。
-function AppearanceTab({ theme, onPick, customBg, customBlur, customBrightness, onSetCustomBg, onSetCustomBlur, onSetCustomBrightness }: { theme: ThemeId; onPick: (id: ThemeId) => void; customBg: string; customBlur: number; customBrightness: number; onSetCustomBg: (url: string, artJson?: string) => void; onSetCustomBlur: (v: number) => void; onSetCustomBrightness: (v: number) => void }) {
+function AppearanceTab({ glass, theme, onPick, customBg, customBlur, customBrightness, onSetCustomBg, onSetCustomBlur, onSetCustomBrightness }: { glass: GlassControls; theme: ThemeId; onPick: (id: ThemeId) => void; customBg: string; customBlur: number; customBrightness: number; onSetCustomBg: (url: string, artJson?: string) => void; onSetCustomBlur: (v: number) => void; onSetCustomBrightness: (v: number) => void }) {
   const { t } = useTranslation();
   const { syncUiLang } = useApi();
   const langSel = selectedLang();
@@ -151,6 +185,7 @@ function AppearanceTab({ theme, onPick, customBg, customBlur, customBrightness, 
     syncUiLang(getLang()); // 让后端聊天消息也切语言
   };
   const fileRef = useRef<HTMLInputElement>(null);
+  const [classic, setClassic] = useState(false);
   const [bgPage, setBgPage] = useState(false); // 自定义背景设置:面板内切页
   // 原图(手机照片常 3~8MB)base64 后会撑爆 localStorage ~5MB 配额,存前用 canvas 缩到 ≤1920px 的 JPEG。
   const pickFile = (f?: File) => {
@@ -208,7 +243,7 @@ function AppearanceTab({ theme, onPick, customBg, customBlur, customBrightness, 
   }
   return (
     <section className="settings-section">
-      <h4>{t("界面语言")}</h4>
+      <div className="appearance-language"><h4>{t("界面语言")}</h4>
       <div className="lang-row">
         {(["zh", "en", "auto"] as const).map((l) => (
           <button key={l} type="button" className={`lang-btn${langSel === l ? " sel" : ""}`} {...btnPress(() => changeLang(l))}>
@@ -216,10 +251,17 @@ function AppearanceTab({ theme, onPick, customBg, customBlur, customBrightness, 
           </button>
         ))}
       </div>
-      <h4>{t("主题配色")}</h4>
+      </div>
+      <div className="glass-heading">
+        <h4>{t("主题配色")}</h4>
+        {isGlass(theme) && <button className="ghost" onClick={() => setClassic(!classic)}>{t("其他主题")}</button>}
+      </div>
+      <GlassCards theme={theme} pick={id => { setClassic(false); onPick(id); }}/>
+      {isGlass(theme) && !classic && <GlassAppearance theme={theme} controls={glass}/>}
+      {(!isGlass(theme) || classic) &&
       <div className="theme-grid">
         {/* 形参别叫 t:会盖掉外层翻译函数,label 就永远是中文原文 */}
-        {THEMES.map((th) => (
+        {THEMES.filter(th => !isGlass(th.id)).map((th) => (
           // 「自定义 · 背景图」点了直接进背景设置子页(顺带选中 custom 主题);其余主题只是切配色
           <button key={th.id} type="button" className={`theme-card ${theme === th.id ? "sel" : ""}`}
             onPointerDown={(e) => { e.stopPropagation(); onPick(th.id); if (th.id === "custom") setBgPage(true); }}>
@@ -227,7 +269,7 @@ function AppearanceTab({ theme, onPick, customBg, customBlur, customBrightness, 
             <span className="theme-card-label">{t(th.label)}{theme === th.id && <Check size={14} />}</span>
           </button>
         ))}
-      </div>
+      </div>}
     </section>
   );
 }
