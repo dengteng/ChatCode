@@ -34,8 +34,11 @@
   background:rgb(var(--rail) / .91);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);
   border-radius:18px;top:6px;right:6px;bottom:6px;box-shadow:var(--glass-line),-8px 0 35px var(--shade);
 }
-.app[data-glass] .session-item.active {
-  background:var(--glass-card);border-radius:12px;box-shadow:var(--glass-line);
+/* 玻璃上不能用纯色遮住提交连线。仅裁掉末段经过标题的部分，保留底部箭头。 */
+.app[data-glass] .brz-spine-h .sec-label { background:transparent }
+.app[data-glass] .branches-tab > .brz-collapse.open > .brz-collapse-in {
+  clip-path:polygon(0 0,100% 0,100% 100%,0 100%,0 calc(100% - 6px),
+    96px calc(100% - 6px),96px calc(100% - 26px),0 calc(100% - 26px));
 }
 .app[data-glass] .agent-turn-card {
   background:var(--glass-card);border-color:var(--border);border-radius:15px;
@@ -64,11 +67,18 @@
   border:1px solid var(--rim);border-radius:11px;box-shadow:0 2px 6px var(--shade);color:var(--text);
 }
 .app[data-glass] .search-row button:hover {background:var(--glass-card);color:var(--accent)}
-.app[data-glass] .session-item {border-radius:12px;margin-inline:4px}
+/* 横向间距只由滚动容器提供。选中行和悬停操作共用同一条圆角轮廓。 */
+.app[data-glass] .session-list {padding:8px;overflow-x:hidden;scrollbar-gutter:auto}
+.app[data-glass] .session-item {border-radius:10px}
+.app[data-glass] .session-item.active {
+  background:var(--glass-card);
+  box-shadow:0 2px 5px var(--shade);
+}
+.app[data-glass] .session-item .session-actions {border-radius:0 10px 10px 0}
 .app[data-glass] .session-item.active::before {top:28%;bottom:28%;left:0;border-radius:4px}
 .app[data-glass]:not([data-sb-narrow]) .session-item:hover .session-when {opacity:0}
 .app[data-glass][data-sb-narrow] .sidebar-head {padding-inline:5px}
-.app[data-glass][data-sb-narrow] .session-item {margin-inline:0}
+.app[data-glass][data-sb-narrow] .session-list {padding-inline:6px}
 .app[data-glass][data-sb-narrow] .session-when {display:none}
 .app[data-glass][data-sb-narrow] .session-title-text {text-overflow:ellipsis}
 .app[data-glass] .session-item.active .session-actions {background:linear-gradient(90deg,transparent,var(--panel) 48%)}
