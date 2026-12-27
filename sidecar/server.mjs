@@ -367,6 +367,12 @@ const NEXT_STEPS_INSTRUCTION =
   "正文没提过的新发现,先在正文里用一句话写明现象,再放进建议;" +
   "示例：用户只要求评审，正文指出导出金额的小数位不符合要求，回复末尾写「本轮建议：修复导出金额格式」。" +
   "本轮能直接完成的已授权工作继续做完。没有具体待办时省略建议行，不凑数。";
+const DEPLOYMENT_SCOPE_INSTRUCTION =
+  "【部署范围】用户说「上传并部署」「提交并部署」或「部署」且未限定改动范围时，默认部署当前项目到目标环境的全部待发布改动。" +
+  "部署前核对目标环境当前版本与待发布版本之间的累计改动、与发布相关的本地改动及待执行迁移。" +
+  "用户明确指定只发布某项改动、提交或版本时，按指定范围执行。保留项目发布规则和目标环境限制。" +
+  "建议用户部署时，正文说明会包含累计待发布改动，快捷指令用「部署当前项目全部待发布改动」。" +
+  "仅在用户已明确要求单项发布时，才生成对应的单项部署快捷指令。";
 // 长等待不占会话:agent 用 sleep/后台轮询硬等几小时,会话一直锁着,用户的新消息只能排队干等。
 // 改成结束本轮 + 留一行「定时回查」,前端(src/lib/timeline.ts recheckOf)排一条到点自动发的定时消息。
 const RECHECK_INSTRUCTION =
@@ -2759,7 +2765,7 @@ function spawnAgent(ws, sess, { id, resume }) {
   sess.modelRestart = false;
   // 闲聊会话额外追加"别暴露临时工作目录"的约定
   const browser = browserPolicy();
-  const sysAppend = [COMMIT_SUMMARY_INSTRUCTION, NEXT_STEPS_INSTRUCTION, RECHECK_INSTRUCTION, PROGRESS_INSTRUCTION, sshInstruction(), ...(browser.instruction ? [browser.instruction] : []), ...(idxEntry?.casual ? [CASUAL_INSTRUCTION] : [])].join("\n\n");
+  const sysAppend = [COMMIT_SUMMARY_INSTRUCTION, NEXT_STEPS_INSTRUCTION, DEPLOYMENT_SCOPE_INSTRUCTION, RECHECK_INSTRUCTION, PROGRESS_INSTRUCTION, sshInstruction(), ...(browser.instruction ? [browser.instruction] : []), ...(idxEntry?.casual ? [CASUAL_INSTRUCTION] : [])].join("\n\n");
   // 非 Claude provider(如 DeepSeek):注入 ANTHROPIC_BASE_URL/AUTH_TOKEN/MODEL,复用 Claude Code CLI 走它的兼容 API。
   // env 会整体替换 process.env(SDK 不自动合并),必须自己摊平。model 传去掉前缀的真实 id。
   const provEnv = envForModel(savedModel, loadSettings());

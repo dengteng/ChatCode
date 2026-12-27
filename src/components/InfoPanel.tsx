@@ -9,6 +9,7 @@ import { PermissionCard, SkillMcpTags } from "./Chat";
 import { usedSkillsMcp } from "../lib/timeline";
 import { CommitDialog } from "./CommitDialog";
 import { BranchesTab } from "./BranchesTab";
+import { FavoritesTab } from "./FavoritesTab";
 import { SessionSearch } from "./SearchPanel";
 import { MemoryTab } from "./MemoryTab";
 import { isEditable } from "./FileEditor";
@@ -20,7 +21,7 @@ import { useTranslation } from "react-i18next";
 import { btnPress } from "../lib/utils";
 
 type Tab = "project" | "branches" | "files" | "memory";
-export type InfoTab = Tab | "search";
+export type InfoTab = Tab | "search" | "favorites";
 
 // 从会话时间线里挑出两类端口,用于把"脱离工作目录、cwd 过滤抓不到"的进程(如 ssh -L 隧道)找回来:
 //  - startedPorts:本会话亲手起的 —— agent 跑的命令里 `ssh -L <本地口>:host:port` 的本地转发口(最可靠)
@@ -57,7 +58,7 @@ export function InfoPanel({ session, tab, setTab, memoryTarget, onClose }: { ses
   const { t } = useTranslation();
   const { state, requestGitInfo, runTerminal, stopTask } = useStore();
   const git = state.git[session.id];
-  const labels = { branches: t("分支"), files: t("文件"), memory: t("记忆"), project: t("活动"), search: t("搜索") };
+  const labels = { branches: t("分支"), files: t("文件"), memory: t("记忆"), project: t("活动"), search: t("搜索"), favorites: t("收藏") };
   const searching = tab === "search";
   useEffect(() => { if (!searching) requestGitInfo(session.id); }, [session.id, session.termCwd, searching]);
 
@@ -153,7 +154,7 @@ export function InfoPanel({ session, tab, setTab, memoryTarget, onClose }: { ses
       <button className="ghost info-close" {...btnPress(onClose)} aria-label={t("关闭详情面板")}><X size={16} /></button>
       <div className="info-tabs" role="tablist">
         {/* onMouseDown 而非 onClick:首次点击常先 blur 聚焦的输入框、触发重排,click(mouseup)落在移动后的位置丢失 → 要点两次(Settings 的 tab 同此处理) */}
-        {(["branches", "files", "memory", "project", "search"] as const).map(id => {
+        {(["branches", "files", "memory", "project", "search", "favorites"] as const).map(id => {
           if (session.casual && id === "memory") return null;
           return <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "selected" : ""}
             {...btnPress(() => setTab(id))}>{labels[id]}</button>;
@@ -161,6 +162,7 @@ export function InfoPanel({ session, tab, setTab, memoryTarget, onClose }: { ses
       </div>
     </div>
     <SessionSearch sessionId={session.id} active={searching} />
+    {tab === "favorites" && <FavoritesTab key={session.id} project={session} onClose={onClose} />}
     {tab === "project" && <div className="info-scroll">
       {/* 工作目录一栏去掉:聊天页顶栏常驻显示同一个路径,抽屉里再列一遍是重复。首页面板那份留着 —— 那里没有顶栏。 */}
       <InfoSection title={t("会话进程（{{num}}）", { num: procs.length })}
