@@ -172,7 +172,6 @@
 .app[data-glass] .settings-head {background:linear-gradient(to right,var(--glass-side) var(--nav-width),var(--glass-body) var(--nav-width))}
 .app[data-glass] .settings-nav {background:var(--glass-side)}
 .app[data-glass] .settings-content {background:var(--glass-body)}
-.app[data-palette="violet"] .settings-panel button.primary {color:var(--button-ink)}
 /* 各栏目继续使用已有的表单、模型渠道编辑器和离开确认。 */
 .settings-shade .settings-panel {
   --nav-width:clamp(190px,23vw,234px);
@@ -186,7 +185,8 @@
 }
 .settings-head b {padding-left:26px;border-right:1px solid var(--border);display:flex;align-items:center;height:100%}
 .settings-head strong {padding-left:32px;font-weight:650}
-.settings-head .ghost {display:grid;place-items:center;width:32px;height:32px;margin-right:28px;border-radius:50%;background:var(--agent);border:1px solid var(--border)}
+.settings-head .ghost {display:grid;place-items:center;width:32px;height:32px;padding:0;margin-right:28px;border-radius:50%;background:var(--agent);border:1px solid var(--border)}
+.settings-head .ghost:hover {color:var(--text);border-color:var(--accent)}
 .settings-panel .settings-nav {width:var(--nav-width);background:var(--bg);padding:10px 14px 20px;gap:3px}
 .settings-panel .settings-nav button {
   display:flex;align-items:center;gap:10px;min-height:44px;flex:none;

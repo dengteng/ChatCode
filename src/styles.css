@@ -1880,8 +1880,8 @@ code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12.5px; }
 .settings-section-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }.settings-section-head h4 { margin: 0; }
 .settings-note { color: var(--muted); font-size: 11px; margin-top: 14px; line-height: 1.5; }
 .settings-detail { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 11px; color: var(--muted); white-space: pre-wrap; margin-top: 10px; }
-.settings button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-.settings-panel button.primary:disabled { opacity: .45; cursor: default; }
+.settings-panel .primary { background: var(--accent); border-color: var(--accent); color: var(--button-ink, #fff); }
+.settings-panel button.primary:disabled { background: var(--agent); border-color: var(--border); color: var(--muted); opacity: 1; cursor: not-allowed; }
 
 .provider-row { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 10px; }
 .provider-row.disabled { opacity: .5; }
