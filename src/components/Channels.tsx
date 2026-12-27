@@ -22,7 +22,7 @@ import { modelName, type ModelInfo } from "../types";
 import { capacityLabel, priceLabel } from "./ModelRoutes";
 import "./channels.css";
 
-type Row = Partial<ModelInfo> & { model: string; selected: boolean };
+type Row = Partial<ModelInfo> & { model: string; selected: boolean; visionOverride?: false };
 type Channel = {
   id?: string;
   label: string;
@@ -495,6 +495,7 @@ function ModelForm({
 }) {
   const { t } = useTranslation();
   const [id, setId] = useState(row.model);
+  const [visionEdited, setVisionEdited] = useState(false);
   const [input, setInput] = useState(String(row.price?.in ?? ""));
   const [output, setOutput] = useState(String(row.price?.out ?? ""));
   const valid = /^[a-zA-Z0-9][a-zA-Z0-9._:/@+-]{0,199}$/.test(id.trim());
@@ -515,6 +516,7 @@ function ModelForm({
             displayName: name || id.trim(),
             selected: row.selected,
             vision: f.has("vision"),
+            visionOverride: visionEdited ? (f.has("vision") ? undefined : false) : row.visionOverride,
             contextWindow: Number(f.get("window")) || undefined,
             price,
           });
@@ -535,7 +537,7 @@ function ModelForm({
           <input name="window" type="number" min={1} defaultValue={row.contextWindow} placeholder="tokens" />
         </label>
         <label>
-          <input type="checkbox" name="vision" defaultChecked={row.vision} />
+          <input type="checkbox" name="vision" defaultChecked={row.vision} onChange={() => setVisionEdited(true)} />
           {t("支持图片")}
         </label>
         <small>{t("单价按每百万 tokens 计算")}</small>

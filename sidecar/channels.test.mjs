@@ -190,3 +190,25 @@ test("未选模型时测试连接只读模型列表，不自动选中或发起�
     assert.equal(result.models[0].selected, false);
   }
 });
+
+test("渠道继承原模型图片能力，保留显式关闭", async () => {
+  const models = [
+    { model: "deepseek-v4.1-flash-1214", selected: true, vision: false },
+    { model: "qwen4-max", selected: true },
+    { model: "glm-5.4", selected: true, vision: false, visionOverride: false },
+    { model: "claude-opus-4-8", selected: true },
+    { model: "gemini-2.5-flash", selected: true },
+    { model: "gpt-6.3-astra", selected: true },
+    { model: "catalog-vision", selected: true },
+    { model: "deepseek-v4-pro", selected: true },
+    { model: "unknown-model", selected: true },
+  ];
+  const s = { modelCatalog: { qwen: [{ model: "catalog-vision", vision: true }] } };
+  const draft = { ...sample, models };
+  const id = changeChannel(s, "save", draft);
+  assert.deepEqual(resolvedProvider(id, s).models.map(m => m.vision),
+    [true, true, false, true, true, true, true, false, false]);
+  const discovered = await probeChannel(s, draft, true, async () =>
+    Response.json({ data: ["qwen4-max", "deepseek-v4.1-flash-1017", "unknown-model"] }));
+  assert.deepEqual(discovered.models.map(m => m.vision), [true, true, false]);
+});

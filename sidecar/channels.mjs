@@ -1,6 +1,6 @@
 // 渠道只在本机创建。远程模型清单不能提供端点、路由前缀或认证信息。
 import { randomUUID } from "node:crypto";
-import { PROVIDERS, isChannel, resolvedProvider, mergeModels, capModelFamilies } from "./providers.mjs";
+import { PROVIDERS, isChannel, resolvedProvider, mergeModels, capModelFamilies, channelModelVision } from "./providers.mjs";
 
 const types = ["qianfan", "bailian", "custom"];
 const validModel = (id) => typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._:/@+-]{0,199}$/.test(id);
@@ -51,6 +51,7 @@ function cleanModel(m) {
         .trim()
         .slice(0, 120) || m.model,
     vision: m.vision === true,
+    ...(m.visionOverride === false && m.vision === false ? { visionOverride: false } : {}),
   };
   if (m.contextWindow != null) {
     if (!Number.isSafeInteger(m.contextWindow) || m.contextWindow < 1) throw new Error("上下文窗口无效");
@@ -90,7 +91,7 @@ export function listChannels(s, claude = []) {
     if (!isChannel(id)) continue;
     const p = s.channels[id];
     const { kind, label, active, transport, baseUrl, models } = p;
-    list.push({ id, kind, label, active, transport, baseUrl, models, configured: !!s.providerKeys?.[id] });
+    list.push({ id, kind, label, active, transport, baseUrl, models: models.map((m) => ({ ...m, vision: channelModelVision(m, s) })), configured: !!s.providerKeys?.[id] });
   }
   return list;
 }
@@ -211,7 +212,7 @@ export async function probeChannel(s, draft, discover, request = fetch) {
       model: id,
       displayName: id,
       selected: false,
-      vision: false,
+      vision: channelModelVision({ model: id }, s),
       ...(Number.isSafeInteger(size) && size > 0 ? { contextWindow: size } : {}),
     });
   }

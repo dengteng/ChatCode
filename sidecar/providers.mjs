@@ -440,6 +440,32 @@ export function endpointsOf(id, settings) {
 // 用户手填的 baseUrl / smallFast 压过一切。
 //
 // models 是**逐个模型**叠三层:内置 → 远程清单 → 用户手填,同名的按这个顺序覆盖字段。
+// 渠道保留原始请求 ID，只在判断图片能力时归一已知别名。
+const deepSeekFlashIds = new Set([
+  "deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1214",
+]);
+const visionModelId = (model) => {
+  const id = baseModelId(model).toLowerCase();
+  return deepSeekFlashIds.has(id) ? "deepseek-flash" : id;
+};
+
+export function channelModelVision(model, settings) {
+  if (model.visionOverride === false) return false;
+  if (model.vision === true) return true;
+
+  const id = visionModelId(model);
+  const claude = sanitizeClaudeCatalog(settings?.claudeCatalog).find(m => visionModelId(m) === id);
+  if (claude?.vision !== undefined) return claude.vision;
+  if (/^claude-(?:opus|sonnet|haiku|fable)-\d/.test(id)) return true;
+
+  return Object.keys(PROVIDERS).some(providerId => {
+    const origin = resolvedProvider(providerId, settings, { keepHidden: true });
+    return origin.models.some(m =>
+      visionModelId(m) === id && (m.vision ?? origin.vision ?? (providerId === "gemini")) === true
+    );
+  });
+}
+
 // 早先手填是整表替换(填了就只剩你这张表)。那样有个哑巴坑:动过一次模型表的那家会永久冻结在
 // 填表那一刻 —— 清单拉到了、也存进 settings 了,就是不生效,界面上还什么都不提示,
 // 用户只会觉得"更新坏了"。逐个合并之后,手填的那几条照旧压过远程,没填的那些照常跟着清单更新。
@@ -450,7 +476,7 @@ export function resolvedProvider(id, settings, { keepHidden = false } = {}) {
     const c = settings?.channels?.[id];
     if (!c) return null;
     return { ...c, vision:false, models:c.models.filter(m=>keepHidden || m.selected).map(m=>({
-      ...m, value:id + "/" + m.model, provider:id, channelLabel:c.label, hidden:false
+      ...m, vision:channelModelVision(m, settings), value:id + "/" + m.model, provider:id, channelLabel:c.label, hidden:false
     })) };
   }
   const def = PROVIDERS[id];
