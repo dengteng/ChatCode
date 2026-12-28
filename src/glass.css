@@ -48,6 +48,13 @@
   box-shadow:inset 0 1px 1px #ffffff54,0 4px 12px var(--shade);color:white;
 }
 .app[data-glass] .line-user.bubble:not(.term-cmd-bubble) :is(.user-text,.bubble-meta) {color:white}
+.app[data-glass] .line-user .quote-card {
+  color: #f1f5ff;
+  background: rgb(0 0 0 / 18%);
+  border-left-color: rgb(255 255 255 / 65%);
+}
+.app[data-glass] .line-user .quote-card:hover { background: rgb(0 0 0 / 28%); }
+.app[data-glass] .line-user .quote-card-from { color: #fff; }
 .app[data-glass] .input-box:not(.shell-mode) {
   background:var(--glass-card);border-radius:17px;border-color:color-mix(in srgb,var(--accent) 32%,transparent);
   box-shadow:0 3px 16px var(--shade),inset 0 1px 1px var(--rim);
@@ -104,8 +111,9 @@
   font-family:inherit;font-variant-numeric:tabular-nums;line-height:1.5;font-size:11.5px;
 }
 .app[data-glass] .timeline .agent-turn-card.bubble {padding:13px 44px 13px 16px;border-radius:16px}
+.app[data-glass] .timeline .agent-turn-card.bubble::after {content:none}
 .app[data-glass] .timeline .agent-turn-card:not(.running,.bg-wait):has(> [data-reply-label]) {
-  background:transparent;border-color:transparent;padding:0 0 32px;
+  background:transparent;border:0;border-radius:0;box-shadow:none;padding:0 0 32px;
 }
 .app[data-glass] .timeline .agent-turn-card > [data-reply-label] {display:none}
 .app[data-glass] .timeline .agent-turn-card.running {border-color:color-mix(in srgb,var(--accent) 36%,transparent)}

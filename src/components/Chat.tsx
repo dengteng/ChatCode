@@ -677,6 +677,9 @@ export function makeMdComponents(cwd: string) {
     table: ({ children }: { children?: ReactNode }) => <TableBlock>{children}</TableBlock>,
     a: ({ href, children, node }: { href?: string; children?: ReactNode; node?: { properties: Record<string, unknown> } }) => {
       if (!href) return <>{children}</>;
+      if (node?.properties.dataFileCitation) {
+        return <PathToken raw={decodeMarkdownPath(href)} cwd={cwd} isUrl={false} label={children} />;
+      }
       const { url, rest } = splitAutoLink(href, children);
       const isUrl = /^(https?:\/\/|mailto:)/i.test(url);
       const isPath = !node?.properties.dataProsePath && !webHref(url, isUrl) && !/^(?:[a-z][\w+.-]*:|#|\/\/)/i.test(url);

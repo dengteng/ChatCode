@@ -45,6 +45,21 @@ export function decodeMarkdownPath(href: string): string {
   }
 }
 
+const FILE_CITATION = /:codex-file-citation\{((?:\s*[\w-]+="[^"\r\n]*")+\s*)\}/g;
+
+function proseLinks(text: string, ok: (raw: string) => boolean) {
+  const pieces: (Piece | { citation: string })[] = [];
+  let end = 0;
+  for (const match of text.matchAll(FILE_CITATION)) {
+    const path = [...match[1].matchAll(/([\w-]+)="([^"]*)"/g)].find((attribute) => attribute[1] === "path")?.[2];
+    if (!path || /[\u0000-\u001f]/.test(path) || /^(?:[\w+.-]+:|\/\/)/.test(path)) continue;
+    pieces.push(...prosePaths(text.slice(end, match.index), ok), { citation: path });
+    end = match.index! + match[0].length;
+  }
+  pieces.push(...prosePaths(text.slice(end), ok));
+  return pieces;
+}
+
 // rehype 插件:把正文文本节点里的路径换成 <a href=路径>,Chat 的 a 组件本来就把它渲染成 PathToken。
 // 排在 sanitize 之后挂(见 lib/mdhtml)。code / pre / a 里的不动 —— 那几处各有自己的识别。
 export const rehypeProsePaths = (ok: (raw: string) => boolean) => () => (tree: any) => {
@@ -52,10 +67,18 @@ export const rehypeProsePaths = (ok: (raw: string) => boolean) => () => (tree: a
     if (!node.children || ["code", "pre", "a"].includes(node.tagName)) return;
     node.children = node.children.flatMap((c: any) => {
       if (c.type !== "text") { walk(c); return [c]; }
-      const pieces = prosePaths(c.value, ok);
+      const pieces = proseLinks(c.value, ok);
       if (pieces.length === 1 && typeof pieces[0] === "string") return [c];
-      return pieces.map((p) => typeof p === "string" ? { type: "text", value: p }
-        : { type: "element", tagName: "a", properties: { href: p.path, dataProsePath: true }, children: [{ type: "text", value: p.path }] });
+      return pieces.map((piece) => {
+        if (typeof piece === "string") return { type: "text", value: piece };
+        const citation = "citation" in piece;
+        const path = citation ? piece.citation : piece.path;
+        const label = citation ? path.split("/").filter(Boolean).pop() ?? path : path;
+        const properties = citation
+          ? { href: encodeURIComponent(path), dataFileCitation: true }
+          : { href: path, dataProsePath: true };
+        return { type: "element", tagName: "a", properties, children: [{ type: "text", value: label }] };
+      });
     });
   };
   walk(tree);
