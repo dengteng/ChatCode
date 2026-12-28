@@ -2007,14 +2007,18 @@ function browserOptions() {
   return out;
 }
 // 当前选择 → { instruction, disallowed }。没选 / 选的那个已卸载 → 都为空,行为同以前。
-function browserPolicy(choice = loadSettings().debugBrowser) {
+function browserPolicy(model) {
+  const choice = loadSettings().debugBrowser;
   const opts = browserOptions();
   const pick = opts.find((o) => o.id === choice);
   if (!pick) return { instruction: "", disallowed: [] };
   const disallowed = opts.filter((o) => o !== pick && o.id.startsWith("mcp:")).map((o) => `mcp__${o.id.slice(4)}`);
   const how = pick.id === "ego" ? "ego lite(先读 ego-browser skill 的用法)" : `MCP 服务器 ${pick.label}(工具名 mcp__${pick.label}__*)`;
+  const egoCheck = pick.id === "ego" && isCodex(model)
+    ? "\n用 ego-browser skill 读取指南。ego-browser nodejs 直连无需 MCP。若沙箱内报 Failed to start ego lite，先按权限策略申请仅在沙箱外执行只读检查 ego-browser nodejs -e 'console.log((await listTaskSpaces()).length)'。成功后按同样的审批流程执行所需的 ego-browser nodejs 操作，先检查已有任务，避免重复操作。拒绝授权就停止，不绕过限制。沙箱外仍失败时按技能指南排查，勿自行启动应用。"
+    : "";
   return {
-    instruction: `【调试浏览器】用户在 ChatCode 设置里指定:打开网页、调试页面、截图、看控制台和网络,一律用 ${how}。不要改用其他浏览器工具,也不要自己起 Chrome/Playwright;CLAUDE.md 等处另有说法时以这条为准。这条只管你自己调试用的浏览器,不改项目代码里写死的浏览器。`,
+    instruction: `【调试浏览器】用户在 ChatCode 设置里指定:打开网页、调试页面、截图、看控制台和网络,一律用 ${how}。不要改用其他浏览器工具,也不要自己起 Chrome/Playwright;CLAUDE.md 等处另有说法时以这条为准。这条只管你自己调试用的浏览器,不改项目代码里写死的浏览器。${egoCheck}`,
     disallowed,
   };
 }
@@ -2759,7 +2763,7 @@ function spawnAgent(ws, sess, { id, resume }) {
   }
   sess.modelRestart = false;
   // 闲聊会话额外追加"别暴露临时工作目录"的约定
-  const browser = browserPolicy();
+  const browser = browserPolicy(savedModel);
   const sysAppend = [COMMIT_SUMMARY_INSTRUCTION, NEXT_STEPS_INSTRUCTION, DEPLOYMENT_SCOPE_INSTRUCTION, RECHECK_INSTRUCTION, PROGRESS_INSTRUCTION, sshInstruction(), ...(browser.instruction ? [browser.instruction] : []), ...(idxEntry?.casual ? [CASUAL_INSTRUCTION] : [])].join("\n\n");
   // 非 Claude provider(如 DeepSeek):注入 ANTHROPIC_BASE_URL/AUTH_TOKEN/MODEL,复用 Claude Code CLI 走它的兼容 API。
   // env 会整体替换 process.env(SDK 不自动合并),必须自己摊平。model 传去掉前缀的真实 id。
