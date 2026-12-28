@@ -1067,7 +1067,7 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
     requestGitInfo(session.id);
     const timer = window.setInterval(() => requestGitInfo(session.id), 15_000);
     return () => window.clearInterval(timer);
-  }, [session.id, session.termCwd]);
+  }, [session.id, session.cwd, session.termCwd]);
 
   const doneCount = session.todos.filter((t) => t.status === "completed").length;
   const parent = session.inheritFrom ? state.index.find((e) => e.id === session.inheritFrom) : null;
@@ -1091,13 +1091,13 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
   const sshStateLabel = sshState === "connected" ? t("已连接") : sshState === "connecting" ? t("连接中…") : sshState === "error" ? t("连接失败") : t("未连接");
   // 远端命令跑过之后 termCwd 会变成 "user@host:/path";还没跑过时它仍是本地路径,别拿来当远端目录显示
   const sshLabel = session.ssh?.host ?? "";
-  // 闲聊会话挂项目目录:弹原生选目录窗;已有对话的会话换目录要重开上下文,先确认
+  // 绑定或更换项目目录时使用原生目录选择器。已有会话更换目录前先确认。
   const pickProjectDir = async () => {
     setSshPick(false);
     try {
       const p = await invoke<string | null>("choose_directory");
-      if (!p) return;
-      if (session.timeline.some((x) => x.kind === "user")) setBindDir(p); else bindProjectDir(session.id, p);
+      if (!p || p === session.cwd) return;
+      if (!session.casual || session.timeline.some((x) => x.kind === "user")) setBindDir(p); else bindProjectDir(session.id, p);
     } catch { /* 取消选择 */ }
   };
   const sshPath = session.termCwd?.startsWith(`${sshLabel}:`) ? session.termCwd : `${sshLabel}:~`;
@@ -1125,8 +1125,8 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
                 {...btnPress(() => { listSshHosts(); setSshPick((o) => !o); })}>
                 <span className="dir-ico"><Folder size={14} /></span><span className="dir-local-path">{t("选择项目目录 / 服务器")}</span>
               </div>
-            : <div className="dir-local" title={t("点击打开 {{path}}", { path: session.termCwd || session.cwd })} role="button" tabIndex={0}
-                {...btnPress(() => openPath(session.termCwd || session.cwd))}>
+            : <div className="dir-local" title={t("项目目录操作")} role="button" tabIndex={0}
+                {...btnPress(() => { listSshHosts(); setSshPick((o) => !o); })}>
                 <span className="dir-ico"><Folder size={14} /></span><span className="dir-local-path">{(session.termCwd || session.cwd).replace(/^\/Users\/[^/]+/, "~")}</span>
               </div>}
           <div className="ssh-menu-wrap">
@@ -1134,7 +1134,7 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
                 click 要求 mousedown/mouseup 落在同一元素,而 mousedown 会 blur 掉聚焦的输入框 →
                 编辑区回缩重排 → mouseup 落到移动后的位置,click 丢失,表现为"要点两次"。
                 preventDefault 顺带拦住焦点转移,连 blur 都不发生(InfoPanel 的 tab 同此处理)。 */}
-            <button className="dir-caret" title={t("切换本地 / SSH")} onMouseDown={pick(() => { listSshHosts(); setSshPick((o) => !o); })}><ChevronDown size={13} /></button>
+            <button className="dir-caret" title={t("项目目录 / SSH")} aria-expanded={sshPick} {...btnPress(() => { listSshHosts(); setSshPick((o) => !o); })}><ChevronDown size={13} /></button>
             {sshPick && (
               <>
                 <div className="ssh-menu-shade" onMouseDown={() => setSshPick(false)} />
@@ -1149,10 +1149,19 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
                           <b>{t("断开 SSH,回到闲聊")}</b>
                         </button>}
                       </>
-                    : <button className={`ssh-pick-item ${sshOn ? "" : "sel"}`} onMouseDown={pick(() => { if (sshOn) sshClose(session.id); setSshPick(false); })}>
-                        <b><Folder size={13} /> {t("本地目录")}</b>
-                        <span className="muted">{session.cwd.replace(/^\/Users\/[^/]+/, "~")}</span>
-                      </button>}
+                    : <>
+                        <button className="ssh-pick-item" {...btnPress(() => {
+                          setSshPick(false);
+                          if (sshOn) sshClose(session.id); else void openPath(session.termCwd || session.cwd);
+                        })}>
+                          <b><Folder size={13} /> {t(sshOn ? "本地目录" : "打开目录")}</b>
+                          <span className="muted">{session.cwd.replace(/^\/Users\/[^/]+/, "~")}</span>
+                        </button>
+                        {!sshOn && <button className="ssh-pick-item" disabled={session.status === "running" || session.bgWait}
+                          {...btnPress(() => { void pickProjectDir(); })}>
+                          <b><Folder size={13} /> {t("重新选择项目目录…")}</b>
+                        </button>}
+                      </>}
                   <div className="ssh-pick-sep" />
                   {state.sshHosts.length === 0
                     ? <div className="ssh-pick-empty">
@@ -1235,9 +1244,9 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
         {/* 弹窗必须挂在 .branch-line 外面:Radix Portal 只是把 DOM 节点挪到了 body,
             React 的事件冒泡走的仍是组件树 —— 挂在里面的话,点弹窗的「提交」/「取消」/遮罩,
             事件都会冒泡到 .branch-line 的 onClick,把项目详情抽屉一起打开 */}
-        {bindDir && <ConfirmDialog danger={false} title={t("把这个会话绑定到项目目录?")}
+        {bindDir && <ConfirmDialog danger={false} title={t(session.casual ? "把这个会话绑定到项目目录?" : "更换当前会话的项目目录？")}
           body={<><code>{bindDir}</code>{t(" —— 之前的对话记忆不会带到新目录(聊天记录仍保留在界面上),在该目录重开上下文。")}</>}
-          confirmLabel={t("绑定")} onConfirm={() => { bindProjectDir(session.id, bindDir); setBindDir(null); }} onCancel={() => setBindDir(null)} />}
+          confirmLabel={t(session.casual ? "绑定" : "更换目录")} onConfirm={() => { bindProjectDir(session.id, bindDir); setBindDir(null); }} onCancel={() => setBindDir(null)} />}
         {showCommit && <CommitDialog scope={session.cwd} sessionId={session.id} onSubmit={(message) => { setCommitting(true); runTerminal(session.id, `git add -A && git commit -m '${message.replace(/'/g, "'\\''")}'`); setShowCommit(false); }} onCancel={() => setShowCommit(false)} />}
         {/* 关联已有远程仓库(不动工作区文件)。关键:光 init+remote add+fetch 不会建立"分支跟踪(upstream)" ——
             git init 造出的本地分支和远程无血缘,之后 rebase/checkout/fetch 都补不上跟踪。所以这里 fetch 后:

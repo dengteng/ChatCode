@@ -4465,17 +4465,27 @@ wss.on("connection", (ws) => {
         });
         break;
       }
-      // 闲聊会话挂上项目目录 = 变成普通项目会话。agent 的 cwd 只能靠重启 query 改,
+      // 闲聊绑定目录和已有项目更换目录共用此入口。agent 的 cwd 只能靠重启 query 改,
       // 而 SDK 按目录存 transcript,跨目录接不上:已有历史的会话在新目录重开上下文(前端时间线照留,同 !cd)。
       case "casual_to_project": {
         const idx = loadIndex();
         const entry = idx.find((e) => e.id === m.sessionId);
         const dir = String(m.cwd ?? "").trim();
         const fail = (error) => send(ws, { type: "session_error", sessionId: m.sessionId, error });
-        if (!entry?.casual) break;
-        if (!path.isAbsolute(dir) || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) { fail(tr("项目目录必须是已存在的绝对路径: {{path}}", { path: dir })); break; }
+        if (!entry) break;
+        const wasCasual = !!entry.casual;
+        if (!wasCasual && dir === entry.cwd) break;
+        if (entry.workspace || idx.some((e) => e.workspace && e.inheritFrom === entry.id)) {
+          fail(tr("请先关闭隔离开发标签"));
+          break;
+        }
+        if (!path.isAbsolute(dir) || !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) { fail(tr("项目目录必须是已存在的绝对路径: {{path}}", { path: dir })); break; }
         const sess = sessions.get(m.sessionId);
-        if (sess?.running) { fail(tr("会话正在工作,等这一轮结束再选目录")); break; }
+        if (workspaceLocks.has(entry.id) || sess?.running || sess?.localCommands || sess?.activePermission ||
+            sess?.bgTasks?.length || sess?.msgQueue?.length || timedOrphans.has(entry.id) || (!wasCasual && entry.ssh)) {
+          fail(tr("会话正在工作或使用 SSH，请结束后再选目录"));
+          break;
+        }
         const hadHistory = !!entry.sdkSessionId || !!sess?.hadUserTurn;
         const tmp = entry.cwd;
         delete entry.casual;
@@ -4483,16 +4493,21 @@ wss.on("connection", (ws) => {
         entry.sdkSessionId = null;
         if (entry.title === tr("闲聊")) entry.title = dir.split("/").filter(Boolean).pop() || entry.title;
         saveIndex(idx); // 先落盘:spawnAgent 按 index 里的 casual 决定要不要塞闲聊提示
+        workspaceLocks.add(entry.id);
         if (sess) sess.termCwd = dir;
         (sess ? restartAgentCwd(ws, sess, m.sessionId, dir) : Promise.resolve()).then(() => {
-          if (tmp && tmp.startsWith(path.join(DATA_DIR, "casual") + path.sep)) { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {} }
+          if (wasCasual && tmp && tmp.startsWith(path.join(DATA_DIR, "casual") + path.sep)) { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {} }
           if (hadHistory) broadcast({ type: "session_ctx", sessionId: m.sessionId, tokens: 0, reset: true });
           broadcast({ type: "session_converted", sessionId: m.sessionId, cwd: dir, title: entry.title });
           broadcast({ type: "system_note", sessionId: m.sessionId, text: hadHistory
             ? tr("📁 已绑定项目目录 {{dir}}(在该目录重开上下文,之前的对话记忆不带过来)", { dir })
             : tr("📁 已绑定项目目录 {{dir}}", { dir }) });
           broadcastIndex();
-        });
+        }).catch((err) => {
+          broadcast({ type: "session_converted", sessionId: m.sessionId, cwd: dir, title: entry.title });
+          broadcastIndex();
+          fail(err.message);
+        }).finally(() => workspaceLocks.delete(entry.id));
         break;
       }
       case "close_session": {
