@@ -7,18 +7,21 @@
 //   PV_MODE=claude-menu node sidecar/providers.e2e.mjs      # 按 Claude 实际订阅响应核对候选菜单
 //   PV_MODE=compact node sidecar/providers.e2e.mjs          # Codex 验压缩完成并恢复用量，其余厂商跑默认冒烟
 //   PV_MODE=bg node sidecar/providers.e2e.mjs              # 验后台命令还在跑时能接着回下一条消息(每家两轮)
+//   PV_MODE=fixed-chat node sidecar/providers.e2e.mjs    # 验固定闲聊只回放两个自然日
 // key 从本机 ~/.ChatCode/settings.json 拷进临时数据目录,跑完删掉。
 import { spawn, execFileSync } from "node:child_process";
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
 import WebSocket from "ws";
+import { FIXED_CHAT_ID, recentCutoff } from "./fixed-chat.mjs";
 import { PROVIDERS, resolvedProvider } from "./providers.mjs";
 
 const settings = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".ChatCode/settings.json"), "utf8"));
 const keys = settings.providerKeys || {};
 const only = process.env.PV_ONLY?.split(",").map((s) => s.trim());
 const BG = process.env.PV_MODE === "bg";
+const FIXED = process.env.PV_MODE === "fixed-chat";
 const PROMPT = process.env.PV_PROMPT || (BG && "用 Bash 工具、带 run_in_background:true 执行 `sleep 90`。启动后立刻只回 started,不要等它。") || "只回复两个字母:ok。不要调用工具。";
 const targets = [];
 for (const p of Object.values(PROVIDERS)) {
@@ -40,6 +43,16 @@ if (COMMIT) { // 小仓库 + 一处小改动;会话直接写进 index(不起 age
   fs.writeFileSync(path.join(CWD, "a.js"), "export const sum = (a, b) => a + b;\n");
   fs.mkdirSync(path.join(DATA, "sessions"), { recursive: true });
   fs.writeFileSync(path.join(DATA, "index.json"), JSON.stringify(targets.map(([p, m]) => ({ id: `pv-${p}`, cwd: CWD, model: m }))));
+}
+if (FIXED) {
+  const history = path.join(DATA, "sessions", FIXED_CHAT_ID);
+  fs.mkdirSync(history, { recursive: true });
+  const cutoff = recentCutoff();
+  for (const [ts, text] of [[cutoff - 60_000, "记住测试标签 CC-OLD，其值是 543617。"], [cutoff + 60_000, "记住测试标签 CC-RECENT，其值是 807426。"]]) {
+    const message = { type: "user", timestamp: new Date(ts).toISOString(),
+      message: { role: "user", content: [{ type: "text", text }] } };
+    fs.writeFileSync(path.join(history, `${ts}.jsonl`), JSON.stringify(message) + "\n");
+  }
 }
 const srv = spawn(process.execPath, [path.join(import.meta.dirname, "server.mjs")], {
   env: { ...process.env, CHAT_CODE_TOKEN: TOKEN, CHAT_CODE_PORT: String(PORT), CHAT_CODE_DATA_DIR: DATA, DT_NOTIFY_URL: "", CHAT_CODE_CLAUDE_BIN: process.env.CHAT_CODE_CLAUDE_BIN || path.join(os.homedir(), ".local/bin/claude") },
@@ -79,6 +92,11 @@ function runOne(ws, provider, model) {
         const hasClaude = m.models.some((r) => /^(claude-|default$|opus|sonnet|haiku|fable)/.test(r.resolvedModel || r.model || r.value));
         return done(hasClaude !== subscriptionRejected && !subscriptionRejected,
           `Claude 菜单=${hasClaude ? "显示" : "隐藏"}${subscriptionRejected ? "，订阅拒绝（模型未测成）" : ""}${hasClaude === subscriptionRejected ? "，过滤不符" : ""}`);
+      }
+      if (FIXED && m.type === "history" && m.sessionId === sid) {
+        if (!m.messages?.some((message) => JSON.stringify(message).includes("543617"))) return done(false, "本地历史缺过期消息");
+        prompt("从本次请求提供的闲聊记录中找出测试标签 CC-RECENT 和 CC-OLD 的值。缺失即输出 NONE。只输出两项值，用空格隔开，不调用工具。");
+        return;
       }
       if (m.type === "session_created" && !sid) { sid = m.sessionId; if (BG) ws.send(JSON.stringify({ type: "set_auto_approve", sessionId: sid, on: true })); ws.send(JSON.stringify({ type: "user_message", sessionId: sid, content: [{ type: "text", text: PROMPT }] })); return; }
       if (!sid || m.sessionId !== sid) return;
@@ -131,13 +149,20 @@ function runOne(ws, provider, model) {
           ws.send(JSON.stringify({ type: "context_usage", sessionId: sid, rid: sid, preview: true }));
           return;
         }
+        if (FIXED && s.subtype === "success" && !s.is_error) {
+          return done(/^807426\s+NONE[.!。]?$/i.test(text.trim()), "检查过期历史与模型输入分离");
+        }
         const u = s.usage || {};
         const tok = `in=${(u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0)} out=${u.output_tokens || 0}`;
         done(s.subtype === "success" && !s.is_error && !!text.trim(), `${s.subtype}${s.is_error ? " is_error" : ""} ${tok}`);
       }
     };
     ws.on("message", on);
-    ws.send(JSON.stringify({ type: "create_session", cwd: CWD, title: `pv-${provider}`, model }));
+    if (FIXED) {
+      sid = FIXED_CHAT_ID;
+      if (model) ws.send(JSON.stringify({ type: "set_model", sessionId: sid, model }));
+      ws.send(JSON.stringify({ type: "reopen_session", sessionId: sid, paged: true }));
+    } else ws.send(JSON.stringify({ type: "create_session", cwd: CWD, title: `pv-${provider}`, model }));
   });
 }
 

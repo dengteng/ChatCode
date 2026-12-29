@@ -604,7 +604,11 @@ export function codexQuery({ prompt, options = {} }) {
     threadContextLimit = await codexContextLimit(bin, env, requestedModel);
     // 配置只作用于 ChatCode 的线程，不改用户的 Codex 配置文件。
     const common = { cwd: options.cwd, ...(model ? { model } : {}), approvalPolicy: m.approvalPolicy, sandbox: m.sandbox,
-      ...(threadContextLimit ? { config: { model_context_window: threadContextLimit } } : {}),
+      ...(threadContextLimit || options.persistSession === false ? { config: {
+        ...(threadContextLimit ? { model_context_window: threadContextLimit } : {}),
+        ...(options.persistSession === false ? { "features.memories": false } : {}),
+      } } : {}),
+      ...(options.persistSession === false ? { ephemeral: true } : {}),
       ...(options.systemPrompt?.append ? { developerInstructions: options.systemPrompt.append } : {}) };
     let t;
     if (options.resume) {

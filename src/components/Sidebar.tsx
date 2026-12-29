@@ -14,7 +14,7 @@ import { onEdgeGlow } from "../lib/edgeGlow";
 import { btnPress } from "../lib/utils";
 import { replayBrandIntro } from "./BrandIntro";
 import type { IndexEntry, Session } from "../types";
-import { ARCHIVE_ID } from "../types";
+import { ARCHIVE_ID, FIXED_CHAT_ID } from "../types";
 
 // 列表时间:今天的给「时:分」,更早的给「月-日」
 function fmtListTime(ms: number) {
@@ -164,8 +164,10 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
 
   useEnsureMemory(state.index.filter((e) => !e.casual && !e.workspace).map((e) => e.cwd)); // 将已有项目记忆迁移到仓库目录
   // 最近 10 个不重复项目目录(index[0] 最新),新建会话时可一键复用
-  const recentDirs = [...new Set(state.index.filter(e => !e.workspace).map((e) => e.cwd).filter(Boolean))].slice(0, 10);
-  const roots = state.index.filter((e) => !e.inheritFrom || !state.index.some((p) => p.id === e.inheritFrom));
+  const recentDirs = [...new Set(state.index.filter(e => !e.workspace && !e.casual).map((e) => e.cwd).filter(Boolean))].slice(0, 10);
+  const fixedChat = state.index.find((entry) => entry.id === FIXED_CHAT_ID);
+  const roots = state.index.filter((e) => e.id !== FIXED_CHAT_ID &&
+    (!e.inheritFrom || !state.index.some((p) => p.id === e.inheritFrom)));
   const moveSession: typeof move = (id, groupId, beforeId) => {
     if (groupId === ARCHIVE_ID && childrenOf(id).some(c => c.workspace)) {
       toast(t("请先合入或关闭隔离开发标签"),"error"); return;
@@ -249,6 +251,7 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
   const renderRow = (e: IndexEntry) => {
     const live = state.sessions[e.id];
     const gid = rootGroup(e);
+    const fixed = e.id === FIXED_CHAT_ID;
     return (
       <div
         key={e.id}
@@ -257,7 +260,7 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
         tabIndex={0}
         // 跟手:只跟竖直(横向锁死,列表是竖向重排,横向跟手会让卡飘出侧栏找不着);pointer-events:none 让 elementFromPoint 穿透到下方行判定落点
         style={dragId === e.id ? { transform: `translateY(${dragXY.dy}px)`, zIndex: 50, pointerEvents: "none", willChange: "transform" } : undefined}
-        data-drop="row" data-id={e.id} data-gid={gid ?? ""}
+        data-drop={fixed ? undefined : "row"} data-id={e.id} data-gid={gid ?? ""}
         // 用 mousedown 而非 click 切换:输入框(contentEditable)聚焦时,WKWebView 里第一次点侧栏
         // 只 blur 编辑器、不把 click 派发到行,导致"点一次没反应"。按下即切,绕开这个坑。
         onMouseDown={(ev) => {
@@ -270,17 +273,17 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
           // (只是重新 activate 一次),右侧待授权卡片/输入框反而收不到 ⏎/esc。Tab 键聚焦不受影响。
           ev.preventDefault();
           live ? dispatch({ type: "activate", id: e.id }) : reopenSession(e.id);
-          beginDrag(e.id, ev); // 整卡片可拖:阈值内不动=点击(已激活),超阈值才真拖
+          if (!fixed) beginDrag(e.id, ev); // 整卡片可拖:阈值内不动=点击(已激活),超阈值才真拖
         }}
         onDoubleClick={(ev) => {
-          if ((ev.target as HTMLElement).closest(".session-actions, .rename-input, .drag-handle")) return;
+          if (fixed || (ev.target as HTMLElement).closest(".session-actions, .rename-input, .drag-handle")) return;
           setEditId(e.id); // 双击整行激活改名
         }}
         onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); live ? dispatch({ type: "activate", id: e.id }) : reopenSession(e.id); } }}
-        onContextMenu={(ev) => { ev.preventDefault(); setMenu({ id: e.id, x: ev.clientX, y: ev.clientY }); }}
+        onContextMenu={(ev) => { ev.preventDefault(); if (!fixed) setMenu({ id: e.id, x: ev.clientX, y: ev.clientY }); }}
       >
-          <span className="drag-handle" onMouseDown={(ev) => beginDrag(e.id, ev)}
-            title={t("拖拽排序 / 移入分组")}><GripVertical size={13} /></span>
+          {!fixed && <span className="drag-handle" onMouseDown={(ev) => beginDrag(e.id, ev)}
+            title={t("拖拽排序 / 移入分组")}><GripVertical size={13} /></span>}
         {/* 用 bgTasks 而不是 bgWait:bgWait 是闩锁,任务清空后还会多挂一会儿(等续跑的 result),
             拿它画图标会在活儿早干完之后还转圈;真卡住时(见 store 的 20 秒兜底)更是永远转下去。 */}
         <StatusIcon status={live?.status} freshDone={live?.freshDone} bg={!!live && blockingBg(live).length > 0} />
@@ -299,7 +302,7 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
                   if (ev.key === "Enter") { ev.preventDefault(); commitRename(); }
                   else if (ev.key === "Escape") { ev.preventDefault(); skipCommit.current = true; setEditId(null); }
                 }} />
-            ) : <span className="session-title-text" title={t("双击重命名")}>{e.title}</span>}
+            ) : <span className="session-title-text" title={fixed ? undefined : t("双击重命名")}>{fixed ? t("闲聊") : e.title}</span>}
             {/* 有定时待发(定时回查 / 额度续跑)就挂个钟点:人走开了,回来扫一眼就知道哪个会话几点会自己动 */}
             {timedAt(live) && <span className="session-timer" title={t("定时消息 {{clock}} 自动发出", { clock: clockOf(timedAt(live)!) })}><Clock size={11} />{clockOf(timedAt(live)!)}</span>}
             {e.lastAt ? <span className="session-when">{fmtListTime(e.lastAt)}</span> : null}
@@ -311,11 +314,11 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
             ? <><span className="session-draft">{t("[草稿]")}</span> {drafts.get(e.id) || t("[图片]")}</>
             : lastPreview(e) || (e.casual ? "" : e.cwd.replace(/^\/Users\/[^/]+/, "~"))}</div>
         </div>
-        <div className="session-actions">
+        {!fixed && <div className="session-actions">
           {archived(e)
             ? <button className="ghost close" title={t("删除")} aria-label={t("删除")} {...btnPress(() => removeOp(e))}><Trash2 size={14} /></button>
             : <button className="ghost close" title={t("归档")} aria-label={t("归档")} {...btnPress(() => removeOp(e))}><Archive size={14} /></button>}
-        </div>
+        </div>}
       </div>
     );
   };
@@ -353,6 +356,7 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
               {/* 未分组区:也是"移出分组"的落点 */}
               <div className={`group-body ungrouped ${dropHint === "group:" ? "drop-into" : ""}`}
                 data-drop="group" data-gid="">
+                {fixedChat && renderRow(fixedChat)}
                 {ungrouped.map(renderRow)}
               </div>
               {state.groups.map((g) => {

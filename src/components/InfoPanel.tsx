@@ -1,3 +1,4 @@
+import { FIXED_CHAT_ID } from "../types";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { X, ChevronDown, ChevronRight, ChevronUp, LoaderCircle, FileText, FileJson, FileCode, FileCode2, File, Folder, FolderOpen, Square, Play, Search } from "lucide-react";
 import { createPortal } from "react-dom";
@@ -54,9 +55,11 @@ function extractSessionPorts(timeline: TimelineItem[]): { startedPorts: Set<numb
   return { startedPorts: started, mentionedPorts: mentioned };
 }
 
-export function InfoPanel({ session, tab, setTab, memoryTarget, onClose }: { session: Session; tab: InfoTab; setTab: (tab: InfoTab) => void; memoryTarget?: string; onClose: () => void }) {
+export function InfoPanel({ session, tab: requestedTab, setTab, memoryTarget, onClose }: { session: Session; tab: InfoTab; setTab: (tab: InfoTab) => void; memoryTarget?: string; onClose: () => void }) {
   const { t } = useTranslation();
   const { state, requestGitInfo, runTerminal, stopTask } = useStore();
+  const fixedChat = session.id === FIXED_CHAT_ID;
+  const tab = fixedChat && requestedTab !== "search" && requestedTab !== "favorites" ? "search" : requestedTab;
   const git = state.git[session.id];
   const labels = { branches: t("分支"), files: t("文件"), memory: t("记忆"), project: t("活动"), search: t("搜索"), favorites: t("收藏") };
   const searching = tab === "search";
@@ -156,6 +159,7 @@ export function InfoPanel({ session, tab, setTab, memoryTarget, onClose }: { ses
         {/* onMouseDown 而非 onClick:首次点击常先 blur 聚焦的输入框、触发重排,click(mouseup)落在移动后的位置丢失 → 要点两次(Settings 的 tab 同此处理) */}
         {(["branches", "files", "memory", "project", "search", "favorites"] as const).map(id => {
           if (session.casual && id === "memory") return null;
+          if (fixedChat && id !== "search" && id !== "favorites") return null;
           return <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "selected" : ""}
             {...btnPress(() => setTab(id))}>{labels[id]}</button>;
         })}

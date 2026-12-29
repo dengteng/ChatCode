@@ -1293,15 +1293,60 @@ code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12.5px; }
 .path-token:hover > .path-token-label,
 .path-token:focus-visible > .path-token-label { text-decoration-thickness: 2px; }
 /* 1001:要盖过 .commit-modal-overlay(1000),收藏详情和记忆引用弹窗里的路径也弹这个菜单 */
-.path-actions { display: flex; position: fixed; z-index: 1001; padding: 4px; gap: 3px; white-space: nowrap; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.4); }
-.path-actions button { font: 11px -apple-system, system-ui, sans-serif; padding: 3px 9px; border: none; background: transparent; color: var(--text); border-radius: 4px; cursor: pointer; }
-.path-actions button:hover { background: var(--accent); color: #fff; }
-.path-actions.stacked { flex-direction: column; gap: 2px; }
-.path-group { display: flex; align-items: center; gap: 3px; }
-.path-group-label { width: 92px; font: 11px -apple-system, system-ui, sans-serif; color: var(--muted, #888); padding-left: 4px; }
-.path-group + .path-group { border-top: 1px solid var(--border); padding-top: 2px; }
-.path-group:last-child .path-group-label { color: #ea7814; }
-.path-probing { font-size: 11px; padding: 3px 6px; }
+.path-actions {
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  z-index: 1001;
+  min-width: min(176px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  gap: 2px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, .23), 0 2px 6px rgba(15, 23, 42, .12);
+  --path-menu-offset: -5px;
+}
+.path-actions[data-placement] { animation: path-actions-enter 150ms cubic-bezier(.2, .75, .25, 1) both; }
+.path-actions[data-placement="above"] { --path-menu-offset: 5px; }
+@keyframes path-actions-enter {
+  from { opacity: 0; transform: translateY(var(--path-menu-offset)); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.path-actions button {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 7px 12px;
+  font: 500 13px/1.35 -apple-system, system-ui, sans-serif;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 110ms ease;
+}
+.path-actions button svg { width: 16px; height: 16px; flex-shrink: 0; color: var(--accent); }
+.path-actions button:hover,
+.path-actions button:focus-visible { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+.path-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.path-actions button:active { background: color-mix(in srgb, var(--accent) 22%, var(--panel)); }
+.path-group { display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
+.path-group-label { font: 12px/1.4 -apple-system, system-ui, sans-serif; color: var(--muted); padding: 5px 12px 2px; }
+.path-group + .path-group { border-top: 1px solid var(--border); padding-top: 4px; }
+.path-probing { font-size: 12px; padding: 4px 12px; }
+@media (prefers-reduced-motion: reduce) {
+  .path-actions[data-placement] { animation: none; }
+  .path-actions button { transition: none; }
+}
 .path-remote-icon { color: #ea7814; margin-right: 2px; vertical-align: -1px; }
 
 /* 一个 agent 回合的所有动作包进一个气泡 */

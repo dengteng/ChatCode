@@ -338,6 +338,8 @@ export function contextWindowOf(session: Session): number {
   return stickyWindow(session.info.model || cur?.model || cur?.value || "", w);
 }
 
+export const FIXED_CHAT_ID = "fixed-casual";
+
 export interface IndexEntry {
   status?: "waiting" | "running" | "done" | "idle";
   workspace?: { base: string; head: string; start: string; folder: string };

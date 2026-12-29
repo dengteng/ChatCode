@@ -1,6 +1,6 @@
 import { WorkspaceTabs } from "./WorkspaceTabs";
 import { createContext, Fragment, useContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, isValidElement, type ComponentProps, type ReactNode } from "react";
-import { GitFork, GitBranch, ChevronRight, ChevronDown, Folder, Server, Puzzle, Plug, ArrowDown, Wrench, Check, Copy, X, CircleHelp, Lock, Image as ImageIcon, MessageSquare, Ban, Pin, Pencil, TriangleAlert, Loader2, Brain, RotateCcw, CornerDownRight, Paperclip, Reply, Star, ListChecks, Share2, Search } from "lucide-react";
+import { GitFork, GitBranch, GitCompare, ChevronRight, ChevronDown, Folder, FolderOpen, ExternalLink, FileText, MousePointer2, Server, Puzzle, Plug, ArrowDown, Wrench, Check, Copy, X, CircleHelp, Lock, Image as ImageIcon, MessageSquare, Ban, Pin, Pencil, TriangleAlert, Loader2, Brain, RotateCcw, CornerDownRight, Paperclip, Reply, Star, ListChecks, Share2, Search } from "lucide-react";
 import { splitQuote, stripQuote, type Quote } from "../lib/quote";
 import { progressOf, fmtPct, fmtRate, stripOsc, unmark, type Progress } from "../lib/bgprogress";
 import { addFavorite, removeFavorite, favId, useFavoriteIds, type Favorite } from "../lib/favorites";
@@ -14,7 +14,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { openPath, openUrl, revealPath } from "../native";
 import type { ApiRetry, IndexEntry, PermissionSuggestion, ResumeChoice, ResumePrompt, Session, TimelineItem } from "../types";
-import { modelDisplayName, providerBrand, shortModelName } from "../types";
+import { FIXED_CHAT_ID, modelDisplayName, providerBrand, shortModelName } from "../types";
 import { useStore, useApi, fetchBlob, sessionBusy, blockingBg, PENDING_MAX, type RememberChoice } from "../store";
 import { applyEdgeGlow } from "../lib/edgeGlow";
 import { pushCmd } from "../lib/gitcmd";
@@ -157,7 +157,7 @@ export function PathToken({ raw: reference, cwd, isUrl, prefix, label, onActivat
   const mode = useContext(PathMode);
   // menu 存"点击时的光标 x + 菜单顶 y";pos 是量出主按钮宽度后算好的最终 left/top
   const [menu, setMenu] = useState<{ cx: number; y: number } | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; above: boolean } | null>(null);
   const [probed, setProbed] = useState<Where | null>(null);
   const token = useRef<HTMLSpanElement>(null);
   const menuRef = useRef<HTMLSpanElement>(null);
@@ -192,12 +192,15 @@ export function PathToken({ raw: reference, cwd, isUrl, prefix, label, onActivat
     const escape = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("keydown", escape, true);
-    document.addEventListener("scroll", close, true);
+    const scroll = (e: Event) => {
+      if (!menuRef.current?.contains(e.target as Node)) close();
+    };
+    document.addEventListener("scroll", scroll, true);
     window.addEventListener("resize", close);
     return () => {
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", escape, true);
-      document.removeEventListener("scroll", close, true);
+      document.removeEventListener("scroll", scroll, true);
       window.removeEventListener("resize", close);
     };
   }, [menu]);
@@ -215,28 +218,30 @@ export function PathToken({ raw: reference, cwd, isUrl, prefix, label, onActivat
     const bRect = primaryRef.current.getBoundingClientRect();
     const btnCenter = bRect.left - mRect.left + bRect.width / 2;
     const left = Math.max(8, Math.min(menu.cx - btnCenter, window.innerWidth - mRect.width - 8));
-    setPos({ left, top: menu.y + mRect.height > innerHeight - 8 ? Math.max(8, menu.y - mRect.height - 26) : menu.y });
+    const above = menu.y + mRect.height > innerHeight - 8;
+    const top = above ? Math.max(8, menu.y - mRect.height - 26) : menu.y;
+    setPos({ left, top, above });
   }, [menu, where]);
   const press = (f: () => void) => ({ onClick: (e: React.MouseEvent) => { e.stopPropagation(); setMenu(null); f(); } });
   const remotePath = ssh ? `${ssh.host}:${raw}` : raw;
   const localBtns = <>
-    <button {...press(() => copy(raw))}>{t("复制路径")}</button>
+    <button {...press(() => copy(raw))}><Copy aria-hidden="true" />{t("复制路径")}</button>
     {dual ? <>
-      <button {...press(() => openPath(raw, cwd))}>{t("浏览器打开")}</button>
-      <button {...press(openLocal)}>{t("ChatCode 打开")}</button>
-    </> : <button {...press(openLocal)}>{t("打开")}</button>}
-    <button ref={primaryRef} {...press(reveal)}>{t("打开目录")}</button>
+      <button {...press(() => openPath(raw, cwd))}><ExternalLink aria-hidden="true" />{t("浏览器打开")}</button>
+      <button {...press(openLocal)}><FileText aria-hidden="true" />{t("ChatCode 打开")}</button>
+    </> : <button {...press(openLocal)}><FileText aria-hidden="true" />{t("打开")}</button>}
+    <button ref={primaryRef} {...press(reveal)}><FolderOpen aria-hidden="true" />{t("打开目录")}</button>
   </>;
   const remoteBtns = (primary: boolean) => <>
-    <button {...press(() => copy(remotePath))}>{t("复制路径")}</button>
-    <button ref={primary ? primaryRef : undefined} {...press(openRemote)}>{t("在线编辑")}</button>
+    <button {...press(() => copy(remotePath))}><Copy aria-hidden="true" />{t("复制路径")}</button>
+    <button ref={primary ? primaryRef : undefined} {...press(openRemote)}><Pencil aria-hidden="true" />{t("在线编辑")}</button>
   </>;
   let body: ReactNode;
   if (isWeb) body = <>
     {/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/?#]|$)/i.test(href) &&
-      <button {...press(() => window.dispatchEvent(new CustomEvent("cc-preview",{detail:href})))}>{t("点选修改")}</button>}
-    <button {...press(() => copy(raw))}>{t("复制链接")}</button>
-    <button ref={primaryRef} {...press(() => openUrl(href))}>{t("打开")}</button>
+      <button {...press(() => window.dispatchEvent(new CustomEvent("cc-preview",{detail:href})))}><MousePointer2 aria-hidden="true" />{t("点选修改")}</button>}
+    <button {...press(() => copy(raw))}><Copy aria-hidden="true" />{t("复制链接")}</button>
+    <button ref={primaryRef} {...press(() => openUrl(href))}><ExternalLink aria-hidden="true" />{t("打开")}</button>
   </>;
   else if (where === "local") body = localBtns;
   else if (where === "remote") body = remoteBtns(true);
@@ -245,7 +250,7 @@ export function PathToken({ raw: reference, cwd, isUrl, prefix, label, onActivat
     <span className="path-group"><span className="path-group-label">{t("服务器文件操作：")}</span>{remoteBtns(false)}</span>
   </>;
   else body = <>
-    <button ref={primaryRef} {...press(() => copy(raw))}>{t("复制路径")}</button>
+    <button ref={primaryRef} {...press(() => copy(raw))}><Copy aria-hidden="true" />{t("复制路径")}</button>
     {where === null && <span className="path-probing muted">{t("检测中…")}</span>}
   </>;
   return (
@@ -264,11 +269,12 @@ export function PathToken({ raw: reference, cwd, isUrl, prefix, label, onActivat
       {fixed === "remote" && <Server size={11} className="path-remote-icon" />}
       <span className="path-token-label">{label ?? (prefix !== undefined ? `${prefix}:${reference}` : reference)}</span>
       {menu && createPortal(
-        <span ref={menuRef} className={`path-actions ${where === "both" ? "stacked" : ""}`}
-          style={{ left: pos ? pos.left : menu.cx, top: pos?.top ?? menu.y, paddingTop: 4, visibility: pos ? "visible" : "hidden" }}
+        <span ref={menuRef} className="path-actions"
+          data-placement={pos ? (pos.above ? "above" : "below") : undefined}
+          style={{ left: pos?.left ?? menu.cx, top: pos?.top ?? menu.y, visibility: pos ? "visible" : "hidden" }}
           onKeyDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}>
-          {onActivate && <button {...press(onActivate)}>{t("查看差异")}</button>}
+          {onActivate && <button {...press(onActivate)}><GitCompare aria-hidden="true" />{t("查看差异")}</button>}
           {body}
         </span>, document.body)}
     </span>
@@ -1117,7 +1123,9 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
         <div className="topbar-left" ref={setDirectoryBar} data-tauri-drag-region>
           {parent && !state.index.find(e => e.id === session.id)?.workspace && <span className="inherit-tag" data-tauri-drag-region title={t("继承自 {{title}} 的上下文", { title: parent.title })}><GitFork size={13} /> {t("旧会话 · 共享目录")}</span>}
           {/* 当前工作目录 + 本地/SSH 切换▾,和标题同一行左侧 */}
-          <div className={`dir-switch ${sshOn ? "ssh" : ""}`}>
+          {session.id === FIXED_CHAT_ID
+            ? <span className="dir-local" data-tauri-drag-region>{t("闲聊")}</span>
+            : <div className={`dir-switch ${sshOn ? "ssh" : ""}`}>
           {sshOn
             ? <div className="dir-local ssh-target" title={`SSH ${session.ssh!.host} · ${sshLabel}`}>
                 <span className={`ssh-dot ${sshState === "connected" ? "on" : "off"}`} />
@@ -1189,7 +1197,7 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
               </>
             )}
           </div>
-          </div>
+          </div>}
         </div>
         <div className="topbar-right" data-tauri-drag-region>
           {session.todos.length > 0 && (

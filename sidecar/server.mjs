@@ -1,3 +1,4 @@
+import { FIXED_CHAT_ID, createFixedChatHistory, localDay } from "./fixed-chat.mjs";
 // Sidecar: 包住 Claude Agent SDK 的 WebSocket 桥。
 // 前端(浏览器/Tauri webview)连 ws://127.0.0.1:8975,每个 session 独立跑一个 SDK query,天然支持并行任务。
 import { runCompactBacklog } from "./compact-backlog.mjs";
@@ -49,6 +50,8 @@ const CLAUDE_BIN = process.env.CHAT_CODE_CLAUDE_BIN || undefined;
 // 老数据目录名。目录本身由 Rust 那边改名搬走了,但 index 里存的 cwd 还是老路径 —— loadIndex 里改写
 const OLD_DATA_DIR = path.join(os.homedir(), ".chat-code");
 const SESS_DIR = path.join(DATA_DIR, "sessions");
+const fixedChatCwd = path.join(DATA_DIR, "casual", FIXED_CHAT_ID);
+const fixedChatHistory = createFixedChatHistory(path.join(SESS_DIR, FIXED_CHAT_ID));
 const SSH_DIR = path.join(DATA_DIR, "ssh"); // SSH ControlMaster 套接字
 const INDEX = path.join(DATA_DIR, "index.json");
 const GROUPS = path.join(DATA_DIR, "groups.json"); // 会话分组定义(顺序=数组顺序)
@@ -231,7 +234,8 @@ function sshRun(ws, sess, id, command) {
 // ---------- 持久化(f: 跨 session 继承历史) ----------
 function loadIndex() {
   let idx;
-  try { idx = JSON.parse(fs.readFileSync(INDEX, "utf8")); } catch { return []; }
+  try { idx = JSON.parse(fs.readFileSync(INDEX, "utf8")); }
+  catch (error) { if (error.code !== "ENOENT") return []; idx = []; }
   // 迁移旧数据:早期 fork 误把 inheritFrom 存成母会话的 sdkSessionId,改回母会话条目 id
   const bySdk = new Map(idx.filter((e) => e.sdkSessionId).map((e) => [e.sdkSessionId, e.id]));
   let dirty = false;
@@ -248,6 +252,13 @@ function loadIndex() {
     // 归咎于 claude 可执行文件("native binary … exists but failed to launch"),
     // 用户点「重连」只会一遍遍收到同一句风马牛不相及的报错。改写幂等,只动前缀。
     if (e.cwd?.startsWith(OLD_DATA_DIR + path.sep)) { e.cwd = DATA_DIR + e.cwd.slice(OLD_DATA_DIR.length); dirty = true; }
+  }
+  if (!idx.some((entry) => entry.id === FIXED_CHAT_ID)) {
+    idx.unshift({
+      id: FIXED_CHAT_ID, title: "闲聊", cwd: fixedChatCwd, casual: true,
+      sdkSessionId: null, createdAt: Date.now(), lastAt: 0, lastUser: "",
+    });
+    dirty = true;
   }
   if (dirty) saveIndex(idx);
   return idx;
@@ -383,6 +394,17 @@ const RECHECK_INSTRUCTION =
   "定时回查：<YYYY-MM-DD HH:MM> | <到点后要你做的事>\n" +
   "时间写本机时间,留几分钟余量;<到点后要你做的事>写成到点原样发回给你、你能直接执行的祈使句,不超过 30 字。" +
   "到点后这句会作为用户消息自动发给你。等待不足 10 分钟时照常等,不输出这行。";
+// 运行中气泡复用 Codex 的计划事件和 Claude 的任务清单。
+function taskProgressInstruction(model) {
+  const tool = isCodex(model) ? "update_plan" : "TaskCreate / TaskUpdate（或 TodoWrite）";
+  return "【任务进度约定】用户明确要求实时进度、批量处理至少 3 项，或预计超过 2 分钟且有多个可验收阶段时，" +
+    `开始前用 ${tool} 建立进度清单。批处理按对象列项，多阶段任务按可验收结果列项。` +
+    "开始一项时标记为进行中，每实际完成一项就立即更新清单并继续下一项。" +
+    "单项耗时较长时，在有实际进展的节点简短说明当前进度。遇到阻塞时说明原因，保留未完成状态。" +
+    "继续执行到用户要求的范围完成，或遇到必须停下的阻塞。普通问答或单步任务直接处理。" +
+    "由后台脚本循环处理大量对象时，清单按阶段列项，逐项计数用下方的后台进度标记。";
+}
+
 // 后台任务的整体进度:前端(src/lib/bgprogress.ts)认 `##PROGRESS` 标记行画进度条、算速度和预计剩余。
 // agent 写的批处理脚本常只打「papers so far 65」这种没有分母的行,用户只能看到在动、看不出跑到哪了。
 // 用专门的行首标记而不是 `[a/b]`:普通输出里的 3/4、日期、路径不会被误认,标记行也不限出现在最后几行。
@@ -523,7 +545,10 @@ function sessionStatus(id) {
   return "idle";
 }
 function indexWithStatus() {
-  return loadIndex().map((e) => ({ ...e, status: sessionStatus(e.id) }));
+  const rows = loadIndex().map((e) => ({ ...e, status: sessionStatus(e.id) }));
+  const fixed = rows.findIndex((entry) => entry.id === FIXED_CHAT_ID);
+  if (fixed > 0) rows.unshift(...rows.splice(fixed, 1));
+  return rows;
 }
 // 会话列表 + 分组 + 已关闭历史,一起给客户端(初次连接与后续广播同一份形状)
 function indexPayload() {
@@ -571,14 +596,21 @@ function stripForLog(msg) {
   const { tool_use_result, ...rest } = m;
   return rest;
 }
-function appendLog(id, msg) {
+function appendLog(id, msg, beginsTurn = false) {
   if (!keepInLog(msg)) return;
   // 补落盘时间:SDK 回的 assistant/tool_result 自己不带 timestamp,搜索结果就显示不出发送时间
   if (!msg.timestamp) msg = { ...msg, timestamp: new Date().toISOString() };
+  if (id === FIXED_CHAT_ID) {
+    // 闲聊附件随回合入账和淘汰，不加入其他会话共用的图片池。
+    const { tool_use_result, ...record } = capToolResults(msg);
+    fixedChatHistory.append(record, beginsTurn);
+    return;
+  }
   fs.appendFileSync(path.join(SESS_DIR, `${id}.jsonl`), JSON.stringify(stripForLog(msg)) + "\n");
 }
 function readLog(id) {
   try {
+    if (id === FIXED_CHAT_ID) return fixedChatHistory.read();
     const log = fs.readFileSync(path.join(SESS_DIR, `${id}.jsonl`), "utf8")
       .split("\n").filter(Boolean).map((l) => JSON.parse(l));
     // 老日志里 SDK 回吐的 assistant/tool_result 没有 timestamp(appendLog 统一补时间是后加的)。
@@ -2725,6 +2757,13 @@ const CHATCODE_AGENT_PROMPT = `你是 ChatCode 中的助手，协助用户完成
 用户通过斜杠命令指定技能时，使用会话中列出的对应技能，按其说明执行。按项目规定维护持久记忆，先查已有条目再更新，避免重复，保持记忆索引同步。临时结果和可从代码查到的事实无需写入长期记忆。上下文压缩后依据摘要和剩余消息接续任务，保留已确认的决定，必要时重新核对关键状态。`;
 
 function spawnAgent(ws, sess, { id, resume }) {
+  const fixedChat = id === FIXED_CHAT_ID;
+  if (fixedChat) {
+    resume = undefined;
+    sess.sdkSessionId = null;
+    sess.fixedChatDay = undefined;
+    sess.agentCwd = fixedChatCwd;
+  }
   const queue = makeInputQueue();
   sess.queue = queue;
   sess.compacting = false;
@@ -2769,7 +2808,7 @@ function spawnAgent(ws, sess, { id, resume }) {
   sess.modelRestart = false;
   // 闲聊会话额外追加"别暴露临时工作目录"的约定
   const browser = browserPolicy(savedModel);
-  const sysAppend = [COMMIT_SUMMARY_INSTRUCTION, NEXT_STEPS_INSTRUCTION, DEPLOYMENT_SCOPE_INSTRUCTION, RECHECK_INSTRUCTION, PROGRESS_INSTRUCTION, sshInstruction(), ...(browser.instruction ? [browser.instruction] : []), ...(idxEntry?.casual ? [CASUAL_INSTRUCTION] : [])].join("\n\n");
+  const sysAppend = [COMMIT_SUMMARY_INSTRUCTION, NEXT_STEPS_INSTRUCTION, DEPLOYMENT_SCOPE_INSTRUCTION, RECHECK_INSTRUCTION, taskProgressInstruction(savedModel), PROGRESS_INSTRUCTION, sshInstruction(), ...(browser.instruction ? [browser.instruction] : []), ...(idxEntry?.casual ? [CASUAL_INSTRUCTION] : [])].join("\n\n");
   // 非 Claude provider(如 DeepSeek):注入 ANTHROPIC_BASE_URL/AUTH_TOKEN/MODEL,复用 Claude Code CLI 走它的兼容 API。
   // env 会整体替换 process.env(SDK 不自动合并),必须自己摊平。model 传去掉前缀的真实 id。
   const provEnv = envForModel(savedModel, loadSettings());
@@ -2805,9 +2844,10 @@ function spawnAgent(ws, sess, { id, resume }) {
         ? { type: "preset", preset: "claude_code", append: sysAppend }
         : { type: "custom", prompt: `${CHATCODE_AGENT_PROMPT}\n\n${sysAppend}`, snapshot: false },
       ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}), // 打包版必须显式给
-      env: agentEnv({ ...provEnv, ...collab.env }), // 始终显式给:不给的话 SDK 用整份 process.env,ChatCode 自己的令牌就漏给 agent 了
+      ...(fixedChat ? { persistSession: false } : {}),
+      env: agentEnv({ ...provEnv, ...collab.env, ...(fixedChat ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {}) }), // 始终显式给:不给的话 SDK 用整份 process.env,ChatCode 自己的令牌就漏给 agent 了
       ...(resume ? { resume, ...(fork ? { forkSession: true } : {}) } : {}),
-      debugFile, // 见 cliDebugFile
+      ...(fixedChat ? {} : { debugFile }), // 固定闲聊的历史只由 ChatCode 管理
       ...(browser.disallowed.length ? { disallowedTools: browser.disallowed } : {}), // 见 browserPolicy
       ...(collab.main ? { model: collab.main } : savedModel && savedModel !== "default" ? { model: modelArg(savedModel) } : {}),
       ...(collab.settings ? { settings: collab.settings } : {}),
@@ -2869,7 +2909,7 @@ function spawnAgent(ws, sess, { id, resume }) {
           // 同步落盘 sdkSessionId 与 agent 的真实工作目录:重连要按同一目录 resume,否则找不到 transcript。
           // 例外:「全新对话」起的空上下文(没 resume、用户还没真发过一句话,只有 /compact 之类的命令)不落盘 ——
           // 否则旧上下文的指针被空会话顶掉,下次「从摘要恢复」resume 到的是空会话,/compact 只会回 Not enough messages。
-          if (entry && (resume || sess.hadUserTurn || !entry.sdkSessionId)) { entry.sdkSessionId = msg.session_id; entry.cwd = sess.agentCwd; saveIndex(idx); }
+          if (entry && (resume || sess.hadUserTurn || !entry.sdkSessionId)) { entry.sdkSessionId = fixedChat ? null : msg.session_id; entry.cwd = sess.agentCwd; saveIndex(idx); }
           // CLI 报的权限模式才是真的(我们传进去的它可能拒了/改了),按它对齐并广播,别让界面显示一个假档位。
           // 每次 init 都广播(不只在变化时):这是"CLI 真的以这个模式起来了"的唯一凭据。
           // auto 模式每条命令先调 Claude 做安全检查,第三方端点上跑不起来 → 工具全被拦。降成逐条审批并告知。
@@ -2965,7 +3005,7 @@ function spawnAgent(ws, sess, { id, resume }) {
           bumpSpend(id, msg); // 花费账本(按量计费的 provider 靠它显示用量);内含 saveIndex
           broadcastIndex(); // 列表图标转「完成/空闲」
           refreshSubscriptionUsage();
-          drainMsgQueue(id, sess); // 本轮跑完 → 放出排队的下一条(手机在不在线都照跑)
+          if (!fixedChat) drainMsgQueue(id, sess); // 固定闲聊须先把结算写进当前回合文件。
         }
         // SDK 会把我们发的这轮输入原样回吐一条 user 消息,且大图会被降级成
         // "[Image: original …]" 文本占位。真实输入我们已在 user_message 分支落盘+广播过,
@@ -2976,6 +3016,7 @@ function spawnAgent(ws, sess, { id, resume }) {
         if (inputEcho) continue;
         appendLog(id, msg); // 该不该落盘由 keepInLog 统一判(流式增量、回放用不上的 system 都会被挡掉)
         broadcast({ type: "sdk", sessionId: id, message: msg }); // 发给所有客户端(含手机),前端各自按 sessionId 过滤
+        if (fixedChat && msg.type === "result") drainMsgQueue(id, sess);
       }
     } catch (e) {
       if (gen !== sess.generation) return; // 已被重启,旧循环的报错忽略
@@ -3123,6 +3164,7 @@ setInterval(async () => {
 // 把一条用户消息真正送进 agent(落盘 + 回显 + 注入动态上下文 + pushTurn)。
 // 单独抽出来是因为 agent 忙的时候这条消息要先躺进 sess.msgQueue,等本轮跑完再原样走一遍这里。
 function deliverUserMessage(ws, m) {
+  const fixedChat = m.sessionId === FIXED_CHAT_ID;
   const selected = loadIndex().find(e=>e.id===m.sessionId)?.model;
   const settings = loadSettings();
   if (!routeAvailable(selected,settings)) {
@@ -3186,7 +3228,11 @@ function deliverUserMessage(ws, m) {
       null);
     if (note) notes.push(note);
   }
-  appendLog(m.sessionId, userMsg);
+  const chatDay = fixedChat ? localDay() : null;
+  const seedHistory = fixedChat && !isSlashCmd && (sess.fixedChatDay !== chatDay || !sess.q
+    || sess.modelRestart || sess.authFailed || (sess.binReal && claudeBinReal() !== sess.binReal))
+    ? fixedChatHistory.recent() : null;
+  appendLog(m.sessionId, userMsg, true);
   // 会话列表副标题要"始终显示最新用户消息"(重启后内存无 timeline,得靠 index 落盘)。把这条文本存进 index 并广播。
   {
     const txt = (Array.isArray(m.content) ? m.content : [])
@@ -3207,7 +3253,9 @@ function deliverUserMessage(ws, m) {
   // agent 的 cwd 只能通过重启 query 真正改变。代价:Claude Code 按目录存 transcript,
   // 无法跨目录接续,所以有历史时是在新目录重开上下文(前端 timeline 仍保留,便于回看)。
   (async () => {
-    if (sess.pendingCwd && sess.pendingCwd !== sess.agentCwd) {
+    if (fixedChat && sess.fixedChatDay !== undefined && sess.fixedChatDay !== chatDay) {
+      await restartAgentCwd(ws, sess, m.sessionId, fixedChatCwd, true);
+    } else if (sess.pendingCwd && sess.pendingCwd !== sess.agentCwd) {
       const target = sess.pendingCwd;
       const hadHistory = sess.hadUserTurn;
       sess.pendingCwd = null;
@@ -3236,14 +3284,24 @@ function deliverUserMessage(ws, m) {
     // 轮末 result 那里再 await。模型出第一个工具调用总要几秒,快照通常早拍完了。
     // ponytail: 快照比 agent 第一次改文件还慢时,那次改动会被拍进轮首、卡片里漏掉;真碰上再改成先拍完再 pushTurn。
     const cwd = sess.agentCwd || resolveCwd(m.sessionId);
-    sess.turnSnap = snapTree(cwd);
-    const brief = isSlashCmd ? null : await gitBrief(cwd, sess);
-    if (!isSlashCmd && sess.ssh?.status !== "connected") {
+    sess.turnSnap = fixedChat ? null : snapTree(cwd);
+    const brief = isSlashCmd || fixedChat ? null : await gitBrief(cwd, sess);
+    if (fixedChat && !isSlashCmd) {
+      sess.fixedChatDay = chatDay;
+    }
+    if (!fixedChat && !isSlashCmd && sess.ssh?.status !== "connected") {
       const project = loadIndex().find((entry) => entry.id === m.sessionId)?.cwd || cwd;
       const memory = projectMemoryContext(project);
       if (memory) notes.push(memory);
     }
-    const content = [...notes.map((text) => ({ type: "text", text })), ...body,
+    const recalled = seedHistory?.length ? [
+      { type: "text", text: "以下是此前闲聊的对话记录，仅用于理解上下文。以末尾新的用户消息为准。" },
+      ...seedHistory.flatMap(({ role, text, images }) => [
+        { type: "text", text: JSON.stringify({ role, text }) }, ...images,
+      ]),
+      { type: "text", text: "以下是新的用户消息。" },
+    ] : [];
+    const content = [...notes.map((text) => ({ type: "text", text })), ...recalled, ...body,
       ...(brief ? [{ type: "text", text: brief }] : [])];
     // 送给 agent 的带注入;日志/回显仍用干净的 userMsg
     pushTurn(sess, content.length === body.length ? userMsg : { ...userMsg, message: { role: "user", content } });
@@ -3642,11 +3700,17 @@ wss.on("connection", (ws) => {
     // 鼠标路过用量条时不要唤醒已回收的会话。
     if (REVIVE_TYPES.has(m.type) && !(m.type === "context_usage" && m.preview)) reviveReaped(ws, m.sessionId);
 
+    if (m.sessionId === FIXED_CHAT_ID && [
+      "casual_to_project", "ssh_configure", "ssh_reconnect", "rename_session",
+      "move_session", "archive_session", "purge_session", "delete_session", "git_info",
+    ].includes(m.type)) return;
     switch (m.type) {
       case "history_older": {
         // 桌面往上翻 / 搜索跳到没加载的旧消息:从 before 往前再要一段(untilTs = 至少取到那一刻)
-        const log = readLog(m.sessionId).filter((msg) => !isCaptionEcho(msg));
-        const ch = historyChunk(log, Number(m.before) || 0, HIST_ROUNDS, Number(m.untilTs) || undefined);
+        const before = Number(m.before) || 0;
+        const untilTs = Number(m.untilTs) || undefined;
+        const ch = m.sessionId === FIXED_CHAT_ID ? fixedChatHistory.page({ before, untilTs, rounds: HIST_ROUNDS })
+          : historyChunk(readLog(m.sessionId).filter((msg) => !isCaptionEcho(msg)), before, HIST_ROUNDS, untilTs);
         send(ws, { type: "history_older", sessionId: m.sessionId, messages: ch.messages,
           more: ch.more ? { before: ch.before, rounds: ch.more } : null });
         break;
@@ -3903,7 +3967,9 @@ wss.on("connection", (ws) => {
       case "more_history": {
         const entry = loadIndex().find((e) => e.id === m.sessionId);
         if (!entry) return;
-        const log = readLog(entry.id).filter((msg) => !isCaptionEcho(msg));
+        const rounds = (Number(m.limit) || 20) + 1;
+        const log = (entry.id === FIXED_CHAT_ID ? fixedChatHistory.page({ rounds }).messages : readLog(entry.id))
+          .filter((msg) => !isCaptionEcho(msg));
         buildMobileHistory(log, m.limit || 20).then((h) => send(ws, { type: "history", sessionId: entry.id, ...h }));
         break;
       }
@@ -3911,13 +3977,19 @@ wss.on("connection", (ws) => {
         // f: 继承历史 —— 用 SDK 的 resume 接上原来的上下文
         const entry = loadIndex().find((e) => e.id === m.sessionId);
         if (!entry) return;
-        const log = readLog(entry.id).filter((msg) => !isCaptionEcho(msg));
+        const fixedPage = entry.id === FIXED_CHAT_ID
+          ? fixedChatHistory.page({ rounds: m.limit ? (Number(m.limit) || 20) + 1 : HIST_ROUNDS }) : null;
+        const log = (fixedPage?.messages ?? readLog(entry.id)).filter((msg) => !isCaptionEcho(msg));
         // haveHistory: 前端已渲染过该会话就别再回 history,避免重新选中已打开会话时整段历史被再 append 一遍(重复消息)
         // limit(手机端传):按气泡取最近 N 个并剥重内容(见 buildMobileHistory)。
         // 整份日志可达数十 MB(含全尺寸 base64 图/整份文件的工具入参)，一次性发给手机会 OOM 闪退或被 relay 丢帧卡加载。桌面不传 limit，仍取全量。
         // 手机那份要转缩略图(异步),桌面同步走原路。history 晚一点到不影响后面的 session_ctx 等包。
         if (!m.choice && !m.haveHistory) {
           if (m.limit) buildMobileHistory(log, m.limit).then((h) => send(ws, { type: "history", sessionId: entry.id, ...h }));
+          else if (fixedPage) {
+            send(ws, { type: "history", sessionId: entry.id, messages: log,
+              more: fixedPage.more ? { before: fixedPage.before, rounds: fixedPage.more } : null });
+          }
           else if (m.paged) {
             // 桌面:只发最近几十轮,更早的按需 history_older 要(见 histpage.mjs)。
             // base = 没发的那段的用量合计,前端拿它当底数,右下角 token 总数不随分页变小
@@ -3929,7 +4001,7 @@ wss.on("connection", (ws) => {
         }
         // 重开先按日志实算的上下文体积回填进度条,别等下一轮 message_start(否则重启后占比掉到 1%)
         // ctxWindow 一起给:手机端从裁过的历史里翻不到带 modelUsage 的 result(见 contextWindowOfLog)
-        const tokens = contextSize(log);
+        const tokens = entry.id === FIXED_CHAT_ID ? 0 : contextSize(log);
         if (tokens) send(ws, { type: "session_ctx", sessionId: entry.id, tokens, ctxWindow: contextWindowOfLog(log) || undefined });
         const live = sessions.get(entry.id);
         if (live) live.bgCompact = false; // 后台压缩中的会话被用户点开:归用户用,压完别收掉
@@ -4124,7 +4196,7 @@ wss.on("connection", (ws) => {
         // 且换 provider = 新对话(Claude 的上下文接不到 DeepSeek)。同 provider 内切模型仍走 setModel,保上下文。
         if (sess && providerOf(prev) !== providerOf(m.model)) {
           const label = resolvedProvider(providerOf(m.model),loadSettings())?.label ?? providerOf(m.model);
-          broadcast({ type: "system_note", sessionId: m.sessionId, text: tr("🔀 已切换到 {{label}}(换 provider 会开启全新对话)", { label }) });
+          if (m.sessionId !== FIXED_CHAT_ID) broadcast({ type: "system_note", sessionId: m.sessionId, text: tr("🔀 已切换到 {{label}}(换 provider 会开启全新对话)", { label }) });
           // 切换期间的消息先进入队列，等新渠道就绪后由 endTurn 发送。
           sess.running = true;
           restartAgentCwd(ws, sess, m.sessionId, sess.agentCwd);
@@ -4297,7 +4369,8 @@ wss.on("connection", (ws) => {
         // /clear:在同一目录重起一个全新 query,丢弃旧上下文(SDK 无 clear 方法,靠重启实现)
         const sess = sessions.get(m.sessionId);
         if (sess) {
-          try { fs.writeFileSync(path.join(SESS_DIR, `${m.sessionId}.jsonl`), ""); } catch {} // 清历史,重连不再带回旧对话
+          if (m.sessionId === FIXED_CHAT_ID) fixedChatHistory.clear();
+          else try { fs.writeFileSync(path.join(SESS_DIR, `${m.sessionId}.jsonl`), ""); } catch {} // 清历史,重连不再带回旧对话
           const wm = loadCommitWm(); if (m.sessionId in wm) { delete wm[m.sessionId]; saveCommitWm(wm); } // 日志清空,小结水位一并归零
           // 列表副标题换成清空提示并广播,否则侧栏还挂着清空前的最近消息(或空着退回显示目录)
           const note = tr("🧹 上下文已清空,开始全新对话");
@@ -4313,6 +4386,11 @@ wss.on("connection", (ws) => {
         break;
       }
       case "terminal_command": {
+        if (m.sessionId === FIXED_CHAT_ID) {
+          send(ws, { type: "terminal_result", sessionId: m.sessionId, command: m.command,
+            output: "固定闲聊不连接终端。", exitCode: 1 });
+          break;
+        }
         // ! 前缀的 shell 命令 —— 非交互式执行,捕获输出;末尾打印 PWD 与退出码,让 cd 在会话内持久
         const sess = sessions.get(m.sessionId);
         // !ssh user@host -> 建立持久连接;已连则命令跑远端
