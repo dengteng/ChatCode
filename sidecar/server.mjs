@@ -21,6 +21,7 @@ import fs from "node:fs";
 import { projectMemoryContext } from "./project-memory.mjs";
 import path from "node:path";
 import os from "node:os";
+import { stripVTControlCharacters } from "node:util";
 import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { cliUpdateCommand, cliVersion, runInstaller, restartForCli } from "./runtime-update.mjs";
@@ -3032,8 +3033,8 @@ function spawnAgent(ws, sess, { id, resume }) {
         if (sess.running && sess.turnMsg) sess.queue.push({ ...sess.turnMsg, session_id: "" });
         return; // 已重建,不走下面的清理
       }
-      const detail = stderrBuf.trim().split("\n").filter(Boolean).slice(-3).join(" · ");
-      broadcast({ type: "session_error", sessionId: id, error: detail ? `${e} — ${detail}` : String(e) });
+      const detail = stripVTControlCharacters(stderrBuf).trim().split("\n").filter(Boolean).slice(-3).join(" · ");
+      broadcast({ type: "session_error", sessionId: id, error: stripVTControlCharacters(detail ? `${e} — ${detail}` : String(e)) });
     }
     if (gen === sess.generation) { // 非重启导致的自然结束才清理
       automations.finish(id,"failed");

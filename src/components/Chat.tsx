@@ -155,9 +155,8 @@ export function PathToken({ raw: reference, cwd, isUrl, prefix, label, onActivat
   const { t } = useTranslation();
   const ssh = useContext(SshCtx);
   const mode = useContext(PathMode);
-  // menu 存"点击时的光标 x + 菜单顶 y";pos 是量出主按钮宽度后算好的最终 left/top
-  const [menu, setMenu] = useState<{ cx: number; y: number } | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number; above: boolean } | null>(null);
+  const [menu, setMenu] = useState<{ cx: number } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; maxHeight: number; above: boolean } | null>(null);
   const [probed, setProbed] = useState<Where | null>(null);
   const token = useRef<HTMLSpanElement>(null);
   const menuRef = useRef<HTMLSpanElement>(null);
@@ -204,23 +203,33 @@ export function PathToken({ raw: reference, cwd, isUrl, prefix, label, onActivat
       window.removeEventListener("resize", close);
     };
   }, [menu]);
-  const toggle = (x: number, y: number) => {
+  const toggle = (x: number) => {
     if (menu) { setMenu(null); return; }
     setPos(null);
-    setMenu({ cx: x, y });
+    setMenu({ cx: x });
     if (!isWeb) resolve();
   };
   // 菜单渲染后:量出"主按钮"中心相对菜单左缘的偏移,反推菜单 left,让主按钮中心正对光标。
   // 再做左右边界钳制防出屏。useLayoutEffect 在绘制前跑,无闪跳。探测结果回来菜单内容变了,重算一次。
   useLayoutEffect(() => {
-    if (!menu || !menuRef.current || !primaryRef.current) return;
-    const mRect = menuRef.current.getBoundingClientRect();
-    const bRect = primaryRef.current.getBoundingClientRect();
-    const btnCenter = bRect.left - mRect.left + bRect.width / 2;
-    const left = Math.max(8, Math.min(menu.cx - btnCenter, window.innerWidth - mRect.width - 8));
-    const above = menu.y + mRect.height > innerHeight - 8;
-    const top = above ? Math.max(8, menu.y - mRect.height - 26) : menu.y;
-    setPos({ left, top, above });
+    const popup = menuRef.current;
+    const anchor = token.current?.getBoundingClientRect();
+    if (!menu || !popup || !anchor || !primaryRef.current) return;
+    const margin = 8;
+    const gap = 10;
+    const menuRect = popup.getBoundingClientRect();
+    const buttonRect = primaryRef.current.getBoundingClientRect();
+    const buttonCenter = buttonRect.left - menuRect.left + buttonRect.width / 2;
+    const left = Math.max(margin, Math.min(menu.cx - buttonCenter, window.innerWidth - menuRect.width - margin));
+    const fullHeight = popup.scrollHeight + popup.offsetHeight - popup.clientHeight;
+    const belowTop = Math.max(margin, anchor.bottom + gap);
+    const aboveBottom = Math.min(window.innerHeight - margin, anchor.top - gap);
+    const belowSpace = window.innerHeight - margin - belowTop;
+    const aboveSpace = aboveBottom - margin;
+    const above = fullHeight > belowSpace && aboveSpace > belowSpace;
+    const maxHeight = Math.max(0, above ? aboveSpace : belowSpace);
+    const top = above ? aboveBottom - Math.min(fullHeight, maxHeight) : belowTop;
+    setPos({ left, top, maxHeight, above });
   }, [menu, where]);
   const press = (f: () => void) => ({ onClick: (e: React.MouseEvent) => { e.stopPropagation(); setMenu(null); f(); } });
   const remotePath = ssh ? `${ssh.host}:${raw}` : raw;
@@ -259,19 +268,19 @@ export function PathToken({ raw: reference, cwd, isUrl, prefix, label, onActivat
         if (e.key !== "Enter" && e.key !== " ") return;
         e.preventDefault(); e.stopPropagation();
         const rect = e.currentTarget.getBoundingClientRect();
-        toggle(rect.left + rect.width / 2, rect.bottom);
+        toggle(rect.left + rect.width / 2);
       }}
       onClick={(e) => {
         e.stopPropagation();
         if (window.getSelection()?.isCollapsed === false) return;
-        toggle(e.clientX, e.clientY + 6);
+        toggle(e.clientX);
       }}>
       {fixed === "remote" && <Server size={11} className="path-remote-icon" />}
       <span className="path-token-label">{label ?? (prefix !== undefined ? `${prefix}:${reference}` : reference)}</span>
       {menu && createPortal(
         <span ref={menuRef} className="path-actions"
           data-placement={pos ? (pos.above ? "above" : "below") : undefined}
-          style={{ left: pos?.left ?? menu.cx, top: pos?.top ?? menu.y, visibility: pos ? "visible" : "hidden" }}
+          style={{ left: pos?.left ?? menu.cx, top: pos?.top ?? 0, maxHeight: pos?.maxHeight, visibility: pos ? "visible" : "hidden" }}
           onKeyDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}>
           {onActivate && <button {...press(onActivate)}><GitCompare aria-hidden="true" />{t("查看差异")}</button>}
