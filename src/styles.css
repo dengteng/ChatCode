@@ -1287,6 +1287,7 @@ code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12.5px; }
 .path-token > .path-token-label {
   color: var(--accent);
   text-decoration: underline;
+  text-decoration-skip-ink: none;
   text-underline-offset: 0.18em;
 }
 .path-token:hover > .path-token-label,
