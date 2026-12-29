@@ -346,6 +346,7 @@ export function codexQuery({ prompt, options = {} }) {
   let lastText = "", turnT0 = 0;
   let rateLimits = null; // 最近一份额度快照(滚动更新要合并进它)
   let inTurn = false; // 本轮的 result 已发过就不再发(压缩可能既报 thread/compacted 又报 turn/completed)
+  let retryCount = 0; // 本轮无上限重连的计数(codex 断网文案不带 N/M)
   const sid = () => threadId || "";
 
   // ---- JSON-RPC ----
@@ -433,9 +434,14 @@ export function codexQuery({ prompt, options = {} }) {
         break;
       }
       case "error": {
-        const m = /(\d+)\s*\/\s*(\d+)/.exec(p.error?.message || "");
+        const msg = p.error?.message || "";
+        const m = /(\d+)\s*\/\s*(\d+)/.exec(msg);
         const status = p.error?.codexErrorInfo?.responseStreamDisconnected?.httpStatusCode ?? null;
-        if (p.willRetry) emit({ type: "system", subtype: "api_retry", attempt: m ? +m[1] : 1, max_retries: m ? +m[2] : null, error_status: status, session_id: sid(), uuid: crypto.randomUUID() });
+        if (p.willRetry) {
+          // 断网重连的文案是 "Reconnecting... waiting for network",没有 N/M,只能自己数
+          retryCount = m ? +m[1] : retryCount + 1;
+          emit({ type: "system", subtype: "api_retry", attempt: retryCount, max_retries: m ? +m[2] : null, error_status: status, session_id: sid(), uuid: crypto.randomUUID() });
+        }
         break;
       }
       case "account/rateLimits/updated":
@@ -538,6 +544,7 @@ export function codexQuery({ prompt, options = {} }) {
     turnT0 = Date.now();
     turnStartTotals = totals;
     lastText = "";
+    retryCount = 0;
     recentToolCalls.clear();
     inTurn = true;
     const done = new Promise((r) => (turnDone = r));

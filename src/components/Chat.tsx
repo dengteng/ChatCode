@@ -1834,8 +1834,8 @@ const AgentTurnCard = memo(function AgentTurnCard({ items, running, showFull, si
       {/* 退避重发中:没这条的话,整段等待期界面上只有一句"正在思考…",看着与卡死无异 */}
       {running && retry && (
         <div className="bubble-warn">{retry.status === 529
-          ? t("⏳ 服务端过载(529),正在第 {{n}}/{{max}} 次重试…", { n: retry.attempt, max: retry.max })
-          : t("⏳ 请求失败{{code}},正在第 {{n}}/{{max}} 次重试…", { code: retry.status ? `(${retry.status})` : "", n: retry.attempt, max: retry.max })}</div>
+          ? t("⏳ 服务端过载(529),正在第 {{n}}{{max}} 次重试…", { n: retry.attempt, max: retry.max != null ? `/${retry.max}` : "" })
+          : t("⏳ 请求失败{{code}},正在第 {{n}}{{max}} 次重试…", { code: retry.status ? `(${retry.status})` : "", n: retry.attempt, max: retry.max != null ? `/${retry.max}` : "" })}</div>
       )}
       {!running && sid && !!changes?.files.length && <TurnChanges sid={sid} ch={changes} />}
       {settle && <RoundMeta r={settle} doneTs={!running ? doneTs : undefined} />}

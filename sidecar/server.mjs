@@ -1077,11 +1077,16 @@ async function gitFileDiff(cwd, from, to, file, tree) {
     : to === "WORKTREE"
     ? ["diff", ctx, from, "--", file]
     : ["diff", ctx, `${from}...${to}`, "--", file], root.stdout.trim());
+  // 输出超过 execOut 的 maxBuffer 时 git 被杀,stdout 只剩被截断的半份(8MB 的 json 全文 diff 就是这样);
+  // 这份半成品发给前端会让 diff2html 建上万 DOM,界面卡死几分钟 —— 和超行数同样退到 -U3。
+  const overBuf = (x) => !x.ok && x.err?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
   let r = await run("-U999999");
   let clipped = false;
-  if (r.ok && countLines(r.stdout) > CLIP_LINES) {
+  if (overBuf(r) || (r.ok && countLines(r.stdout) > CLIP_LINES)) {
     const narrow = await run("-U3");
-    if (narrow.ok) { r = narrow; clipped = true; }
+    clipped = true;
+    if (narrow.ok && !overBuf(narrow) && countLines(narrow.stdout) <= CLIP_LINES) r = narrow;
+    else return { from, to, file, patch: "", clipped: true, error: "改动过大，无法预览" };
   }
   return { from, to, file, patch: r.stdout, clipped, error: r.ok ? undefined : r.stderr.trim().slice(0, 200) };
 }
@@ -2015,7 +2020,7 @@ function browserPolicy(model) {
   const disallowed = opts.filter((o) => o !== pick && o.id.startsWith("mcp:")).map((o) => `mcp__${o.id.slice(4)}`);
   const how = pick.id === "ego" ? "ego lite(先读 ego-browser skill 的用法)" : `MCP 服务器 ${pick.label}(工具名 mcp__${pick.label}__*)`;
   const egoCheck = pick.id === "ego" && isCodex(model)
-    ? "\n用 ego-browser skill 读取指南。ego-browser nodejs 直连无需 MCP。若沙箱内报 Failed to start ego lite，先按权限策略申请仅在沙箱外执行只读检查 ego-browser nodejs -e 'console.log((await listTaskSpaces()).length)'。成功后按同样的审批流程执行所需的 ego-browser nodejs 操作，先检查已有任务，避免重复操作。拒绝授权就停止，不绕过限制。沙箱外仍失败时按技能指南排查，勿自行启动应用。"
+    ? "\n用 ego-browser skill 读取指南。ego-browser nodejs 直连本机 ego lite，无需 MCP。若工具输出 Failed to start ego lite (exit 4)：这是 codex 沙箱挡住了到本机 ego lite 的连接，不要把失败写进总结交差。立刻重跑同一条命令，并在这次工具调用里加 sandbox_permissions: \"require_escalated\" 和 justification（例如 \"ego-browser 需连接本机 ego lite\"）；不要改命令内容，也不要在命令里自己套一层。审批被拒就停止说明；提权后仍失败才按技能指南排查，勿自行启动应用。"
     : "";
   return {
     instruction: `【调试浏览器】用户在 ChatCode 设置里指定:打开网页、调试页面、截图、看控制台和网络,一律用 ${how}。不要改用其他浏览器工具,也不要自己起 Chrome/Playwright;CLAUDE.md 等处另有说法时以这条为准。这条只管你自己调试用的浏览器,不改项目代码里写死的浏览器。${egoCheck}`,
@@ -3791,7 +3796,9 @@ wss.on("connection", (ws) => {
       }
       case "git_file_diff": {
         const cwd = resolveCwd(m.sessionId);
-        gitFileDiff(cwd, m.from, m.to, m.file, !!m.tree).then((data) => send(ws, { type: "git_file_diff", sessionId: m.sessionId, ...data }));
+        gitFileDiff(cwd, m.from, m.to, m.file, !!m.tree)
+          .then((data) => send(ws, { type: "git_file_diff", sessionId: m.sessionId, ...data }))
+          .catch((e) => send(ws, { type: "git_file_diff", sessionId: m.sessionId, from: m.from, to: m.to, file: m.file, patch: "", error: String(e?.message || e) }));
         break;
       }
       case "git_compare": {
