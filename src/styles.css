@@ -2140,6 +2140,8 @@ button.footer-row:focus-visible { box-shadow: none; }
 .wp-track { width: 88px; height: 6px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .wp-fill { display: block; height: 100%; border-radius: 3px; background: var(--accent); transition: width .3s ease; }
 .wp-num { font-size: 11px; color: var(--muted); font-family: Menlo, monospace; }
+.wp-source, .turn-progress-summary { font-size: 11px; color: var(--muted); }
+.turn-progress-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
 /* 双栏:左=阶段清单 / 在跑工具列表(顶部对齐),右=活流(填满整栏、底部对齐)。左栏没内容时单栏。
    align-items: stretch —— 右栏活流撑到和左栏等高,不再右下留大片空白。 */
 .work-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); gap: 2px 14px; margin-top: 6px; align-items: stretch; }
@@ -2921,15 +2923,6 @@ body.dragging-session, body.dragging-session * { cursor: grabbing !important; us
   .workspace-tabs .ico-spin, .workspace-new .ico-spin { animation: none; }
 }
 .task-field { display:block; width:100%; box-sizing:border-box; margin:8px 0; padding:8px; font:inherit; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:7px; }
-.automation-link { display:flex; flex:none; align-items:center; gap:7px; margin:0 10px 5px; padding:6px 9px; border:0; background:transparent; color:var(--muted); font-size:12px; cursor:pointer; border-radius:7px; }
-.automation-link:hover { background:var(--code-bg); color:var(--text); }
-.commit-modal.automation-panel { width:min(510px,90vw); max-height:80vh; display:block; overflow:auto; font-size:13px; }
-.automation-panel header, .automation-controls { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-.automation-panel strong { font-size:16px; }
-.automation-panel p { margin:8px 0; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; }
-.automation-panel section { padding:12px 0; border-block-start:1px solid var(--border); }
-.automation-panel summary { cursor:pointer; color:var(--muted); }
-.automation-panel [role=alert] { color:var(--amber); }
 .local-preview { background:var(--panel); color:var(--text); padding:12px; border-radius:14px; width:90vw; height:88vh; display:flex; flex-direction:column; gap:8px; }
 .local-preview iframe { flex:1; width:100%; min-height:0; background:white; border:0; }
 .page-notes { padding:5px 12px; border-bottom:1px solid var(--border); max-height:32vh; flex-shrink:0; overflow:auto; font-size:12px; }
@@ -2938,8 +2931,6 @@ body.dragging-session, body.dragging-session * { cursor: grabbing !important; us
 .notes-row button[aria-pressed=true] { color:var(--accent); background:var(--code-bg); }
 .notes-hint { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
-[data-sb-narrow] .automation-link span { display:none; }
-[data-sb-narrow] .automation-link { justify-content:center; }
 
 /* 原生网页与工具栏同窗，工具栏高度变化时重新测量下方网页区域。 */
 .live-preview { width:100%; height:100%; display:flex; flex-direction:column; min-width:0; background:var(--panel); color:var(--text); }

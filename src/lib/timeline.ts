@@ -8,6 +8,7 @@
 // 要翻译的几个函数一律收 t 参数,不在这里 import i18n:那样自检 bundle 会把整个 i18next
 // 拖进来,还得在 node 里把它初始化起来才能跑。
 import type { TimelineItem } from "../types";
+import { markedProgress, type Progress } from "./bgprogress";
 import { cleanMemory, stripLineNums } from "./memtext";
 
 type T = (key: string, params?: any) => string;
@@ -365,4 +366,46 @@ export function latestTodos(items: TimelineItem[], t: T): TodoRow[] {
     }
   }
   return todos;
+}
+
+export type TurnProgress = Progress & { source: "plan" | "script" | "report"; note?: string };
+
+const REPORTED_PROGRESS = /^\s*(?:[-*]\s+)?(?:\*\*)?(?:当前进度|实时进度|本批进度|本批(?:已)?完成|(?:current |batch )?progress)\s*[:：]?\s*(\d{1,9})\s*\/\s*(\d{1,9})(?=$|[\s。.,，；;！!）)*：:])/i;
+const PROGRESS_WAIT = /^(?:剩余[^。\n]{0,50}。\s*)?([^。\n]{0,30}(?:冷却至|等待冷却|暂时阻塞)[^。\n]{0,45})(?:。|$)/m;
+
+export function turnProgress(items: TimelineItem[], todos: TodoRow[]): TurnProgress | null {
+  let script: Progress | null = null;
+  let report: Progress | null = null;
+  let note: string | undefined;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (!script && item.kind === "tool" && item.name === "Bash" && typeof item.result === "string") {
+      script = markedProgress(item.result);
+    }
+    if (!script && item.kind === "terminal") script = markedProgress(item.output);
+    if (!report && item.kind === "agent_text") {
+      let fenced = false;
+      let localNote: string | undefined;
+      for (const line of item.text.split("\n")) {
+        if (/^\s*(?:```|~~~)/.test(line)) { fenced = !fenced; continue; }
+        if (fenced) continue;
+        const match = REPORTED_PROGRESS.exec(line);
+        if (match && +match[2] > 0 && +match[1] <= +match[2]) {
+          const done = +match[1], total = +match[2];
+          report = { done, total, pct: (done / total) * 100 };
+          localNote = undefined;
+        }
+        const wait = PROGRESS_WAIT.exec(line.replace(/\*\*/g, ""));
+        if (wait) localNote = wait[1];
+      }
+      note ??= localNote;
+    }
+    if (script && report) break;
+  }
+  if (todos.length) {
+    const done = todos.filter((todo) => todo.status === "completed").length;
+    return { source: "plan", done, total: todos.length, pct: (done / todos.length) * 100, note };
+  }
+  if (script) return { ...script, source: "script", note };
+  return report ? { ...report, source: "report", note } : null;
 }

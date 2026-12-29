@@ -65,4 +65,20 @@ assert.deepStrictEqual(base, { costUsd: 1.5, inputTokens: 330, outputTokens: 3, 
   assert.strictEqual(mobileBubbles(mlog, 8).messages[0].message.content, "最早的问题");
 }
 
+// 手机端历史保留最后一条脚本进度，且工具结果不单独计为气泡。
+{
+  const question = { type: "user", message: { content: "核对两项" } };
+  const call = { type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", id: "bash" }] } };
+  const result = { type: "user", message: { content: [
+    { type: "tool_result", tool_use_id: "bash", content: "##PROGRESS 1/2\n普通日志\n##PROGRESS 2/2" },
+    { type: "tool_result", tool_use_id: "other", content: "普通日志" },
+  ] } };
+  assert.deepStrictEqual(mobileBubbles([question, call, result], 2), {
+    more: false,
+    messages: [question, call, { type: "user", message: { content: [
+      { type: "tool_result", tool_use_id: "bash", content: "##PROGRESS 2/2" },
+    ] } }],
+  });
+}
+
 console.log("✓ histpage 自检通过");

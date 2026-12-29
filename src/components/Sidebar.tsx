@@ -1,4 +1,3 @@
-import { Automations } from "./Automations";
 import { toast } from "./Toast";
 import { useEffect, useRef, useState } from "react";
 import { stripQuote } from "../lib/quote";
@@ -346,7 +345,6 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
       </div>
       {/* 列表本身也带一份:.sidebar 那份只在直接命中它时生效,而列表 flex:1 撑满,
           最后一个会话下面那片空白归 .session-list —— 不挂就点不到窗口拖拽。会话行是子节点,照常点。 */}
-      <Automations />
       <div className="session-list" data-tauri-drag-region>
         {/* 主会话可重排、移入分组 */}
         {(() => {

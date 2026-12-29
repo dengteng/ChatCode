@@ -23,7 +23,7 @@ import { btnPress } from "../lib/utils";
 // 有 lib/timeline.check.ts 直接跑真断言。这里只管把它们的结果画出来。
 import {
   aggregateRound, failedEdits, groupTurns, latestTodos, liveBgTasks, nextSteps, permWaitMs,
-  stripSummary, summarizeInput, turnCopyText, turnText, usedMemories, usedSkillsMcp, workFeed,
+  stripSummary, summarizeInput, turnCopyText, turnText, usedMemories, usedSkillsMcp, workFeed, turnProgress, type TurnProgress,
   type BgTask, type FeedLine, type MemRef, type TodoRow, type Turn,
 } from "../lib/timeline";
 import { useCustomMemoryDir } from "../memory";
@@ -1759,6 +1759,8 @@ const AgentTurnCard = memo(function AgentTurnCard({ items, running, showFull, si
   }, [items]);
   // 待授权请求就地放在卡片内部,不另起一张卡。AskUserQuestion 改在输入框处强制作答,不塞进卡片。
   const pendingPerms = items.filter((it): it is Extract<TimelineItem, { kind: "permission" }> => it.kind === "permission" && !it.decision && it.toolName !== "AskUserQuestion");
+  const todos = useMemo(() => latestTodos(items, t), [items, t]);
+  const progress = useMemo(() => turnProgress(items, todos), [items, todos]);
   const fallback = items.find((it): it is Extract<TimelineItem, { kind: "fallback" }> => it.kind === "fallback");
   const now = useNow(running);
   // 本轮起点=组内首个动作。但请求还没通时(API 在退避重发)组里一个 item 都没有,
@@ -1804,9 +1806,12 @@ const AgentTurnCard = memo(function AgentTurnCard({ items, running, showFull, si
     <div className={`agent-turn-card bubble ${running ? "running" : ""} ${waiting ? "bg-wait" : ""}`}>
       <div className="agent-turn-body" data-reply-label={!running && hasBody ? "" : undefined}>
         {running
-          ? <WorkBody items={items} elapsed={elapsed} liveInput={liveInput} />
+          ? <WorkBody items={items} todos={todos} progress={progress} waitingForPermission={pendingPerms.length > 0} elapsed={elapsed} liveInput={liveInput} />
           : <><b>{agentLabel || t("回复")}</b>{hasBody ? null : <small>{workSummary(items, t)}</small>}</>}
       </div>
+      {!running && progress && (
+        <div className="turn-progress-summary"><ProgressCount progress={progress} />{progress.note && <span>{progress.note}</span>}</div>
+      )}
       {fallback && (
         <div className="bubble-note model-fallback" title={t("所选模型的安全过滤拦下了这条请求,服务端改由另一个模型作答。之后整个会话会沿用它,可在输入框下方的模型菜单切回。")}>
           <TriangleAlert size={13} />
@@ -2158,26 +2163,27 @@ const WorkStream = memo(function WorkStream({ feed }: { feed: FeedLine[] }) {
 
 // 运行中气泡主体:头部(状态 + todo 进度条)/ 双栏(左 1/4=阶段清单,右 3/4=红框活流)/ 耗时。
 // 拆分了步骤(有 todo)→ 左栏步骤 + 右栏活流;没拆步骤 → 单栏,整栏只显红框活流。
-function WorkBody({ items, elapsed, liveInput }: { items: TimelineItem[]; elapsed: number; liveInput?: number }) {
+function ProgressCount({ progress }: { progress: TurnProgress }) {
   const { t } = useTranslation();
-  // 这两个必须 memo:上面 useNow(running) 每 200ms 就 setState 一次(为了让"本轮耗时"实时走),
-  // 不 memo 的话每秒 5 次把本回合所有工具结果重新扫一遍 —— 浏览器测试那种单回合近 10 万字符的结果,
-  // 光 workFeed 一次就接近 1ms,还全是转手就扔的字符串。items 只在时间线真变了才换身份,正好当依赖。
-  const todos = useMemo(() => latestTodos(items, t), [items, t]);
-  const done = todos.filter((t) => t.status === "completed").length;
-  const pct = todos.length ? Math.round((done / todos.length) * 100) : 0;
+  return (
+    <span className="work-progress">
+      {progress.pct !== null && <span className="wp-track" aria-hidden="true"><span className="wp-fill" style={{ width: `${progress.pct}%` }} /></span>}
+      <span className="wp-num">{progress.total === null ? t("已处理 {{n}} 项", { n: progress.done }) : `${progress.done}/${progress.total}`}</span>
+      {progress.source === "report" && <span className="wp-source">{t("Agent 汇报")}</span>}
+    </span>
+  );
+}
+
+function WorkBody({ items, todos, progress, waitingForPermission, elapsed, liveInput }: { items: TimelineItem[]; todos: TodoRow[]; progress: TurnProgress | null; waitingForPermission: boolean; elapsed: number; liveInput?: number }) {
+  const { t } = useTranslation();
   const feed = useMemo(() => workFeed(items, t), [items, t]); // 红框活流:正文行 + 读写/命令动作,按序抹平成日志行
   const hasSteps = todos.length > 0;
   return (
     <>
       <div className="work-head">
         <b>{t("Agent 正在工作")}<span className="dots-anim"><i>.</i><i>.</i><i>.</i></span></b>
-        {hasSteps && (
-          <span className="work-progress">
-            <span className="wp-track"><span className="wp-fill" style={{ width: `${pct}%` }} /></span>
-            <span className="wp-num">{done}/{todos.length}</span>
-          </span>
-        )}
+        {progress && <ProgressCount progress={progress} />}
+        {waitingForPermission && <span className="wp-source">{t("待确认")}</span>}
       </div>
       <div className={`work-cols ${hasSteps ? "" : "single"}`}>
         {hasSteps && (

@@ -77,7 +77,20 @@ export function mobileBubbles(log, limit) {
   const bubbles = []; // { kind, msgs:[] }
   for (const m of log) {
     const role = bubbleRole(m);
-    if (!role) continue; // tool_result / system / rate_limit 等不成泡,直接丢
+    if (!role) {
+      const last = bubbles[bubbles.length - 1];
+      if (last?.kind === "agent" && m?.type === "user" && !m.parent_tool_use_id && Array.isArray(m.message?.content)) {
+        const content = m.message.content.flatMap((block) => {
+          if (block?.type !== "tool_result") return [];
+          const output = typeof block.content === "string" ? block.content
+            : Array.isArray(block.content) ? block.content.filter((part) => part?.type === "text").map((part) => part.text).join("\n") : "";
+          const marker = output.split(/\r?\n|\r/).findLast((line) => /^\s*##PROGRESS\s+\d{1,9}(?:\s*\/\s*\d{1,9})?(?=\s|$)/.test(line));
+          return marker ? [{ type: "tool_result", tool_use_id: block.tool_use_id, content: marker }] : [];
+        });
+        if (content.length) last.msgs.push({ type: "user", message: { content } });
+      }
+      continue;
+    }
     if (role === "user") { bubbles.push({ kind: "user", msgs: [m] }); continue; }
     let last = bubbles[bubbles.length - 1];
     if (!last || last.kind !== "agent") { last = { kind: "agent", msgs: [] }; bubbles.push(last); }

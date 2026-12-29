@@ -1002,9 +1002,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ws.onmessage = (ev) => {
         const m = JSON.parse(ev.data);
         switch (m.type) {
-          case "automation_tasks":
-            window.dispatchEvent(new CustomEvent("cc-automation-tasks", {detail:m.tasks}));
-            break;
           case "fav_changed": // 手机长按收藏/取消。存完照常触发 favorites_sync,sidecar 那份跟着对齐
             applyRemoteFavorite(m.fav, m.id, !!m.on);
             break;

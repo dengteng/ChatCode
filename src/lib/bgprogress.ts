@@ -36,15 +36,22 @@ export const stripOsc = (s: string) => s.replace(OSC_ANY, "");
 /** 标记行给人看时去掉前缀和数字,只留说明 —— 数字进度条上已经有了 */
 export const unmark = (line: string) => line.replace(/^\s*##PROGRESS\s+\S+\s*/, "");
 
-export function progressOf(out: string | null | undefined): Progress | null {
-  if (!out) return null;
-  const lines = out.replace(/\s+$/, "").split(/\r?\n|\r/); // \r:tqdm 在非 TTY 下也可能用回车刷同一行
+export function markedProgress(out: string): Progress | null {
+  const lines = out.split(/\r?\n|\r/);
   for (let i = lines.length - 1; i >= 0; i--) {
     const m = MARK.exec(lines[i]);
     if (!m) continue;
     const done = +m[1], total = m[2] ? +m[2] : 0;
     return total > 0 ? frac(Math.min(done, total), total) : { done, total: null, pct: null };
   }
+  return null;
+}
+
+export function progressOf(out: string | null | undefined): Progress | null {
+  if (!out) return null;
+  const marked = markedProgress(out);
+  if (marked) return marked;
+  const lines = out.replace(/\s+$/, "").split(/\r?\n|\r/);
   let osc: RegExpExecArray | null = null;
   for (const m of out.matchAll(OSC)) osc = m;
   if (osc && osc[2] && osc[1] !== "0" && osc[1] !== "3") {

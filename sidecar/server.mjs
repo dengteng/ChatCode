@@ -2,7 +2,6 @@ import { FIXED_CHAT_ID, createFixedChatHistory, localDay } from "./fixed-chat.mj
 // Sidecar: 包住 Claude Agent SDK 的 WebSocket 桥。
 // 前端(浏览器/Tauri webview)连 ws://127.0.0.1:8975,每个 session 独立跑一个 SDK query,天然支持并行任务。
 import { runCompactBacklog } from "./compact-backlog.mjs";
-import { scheduler } from "./automations.mjs";
 import { createWorktree, finishWorktree } from "./workspace.mjs";
 import { WebSocketServer } from "ws";
 import { query } from "@anthropic-ai/claude-agent-sdk";
@@ -658,7 +657,12 @@ function trimHeavy(m) {
   if (m.type === "assistant" && Array.isArray(m.message?.content)) {
     const content = m.message.content
       .filter((b) => b.type === "text" || b.type === "tool_use") // 丢 thinking
-      .map((b) => (b.type === "tool_use" ? { ...b, input: {} } : b)); // 去掉工具入参(可能是整份文件内容)
+      .map((b) => {
+        if (b.type !== "tool_use") return b;
+        // 手机端从历史回放清单。普通工具入参可能是整份文件，继续裁掉。
+        if (b.name === "TodoWrite" || b.name === "TaskCreate" || b.name === "TaskUpdate") return b;
+        return { ...b, input: {} };
+      });
     return { ...m, message: { ...m.message, content } };
   }
   return m; // user(含图片)、note 类原样保留
@@ -2576,18 +2580,6 @@ function reviveReaped(ws, id) {
 // 会话起来时 startSession 把剩下的接回它自己的 msgQueue。
 const TIMED_FILE = path.join(DATA_DIR, "timed-queue.json");
 const TIMED_STALE = 12 * 3600_000;
-const automations = scheduler(path.join(DATA_DIR,"automations.json"),
-  id => loadIndex().find(e => e.id === id && !e.casual && !e.inheritFrom && e.groupId !== ARCHIVE_ID),
-  entry => {
-    const s = sessions.get(entry.id);
-    return workspaceLocks.has(entry.id) || s?.localCommands || s?.running || s?.activePermission || s?.bgTasks?.length ||
-      s?.ssh?.status === "connected" || (s && (s.pendingCwd || s.agentCwd !== entry.cwd));
-  },
-  (entry,text) => {
-    deliverUserMessage(null,{sessionId:entry.id,content:[{type:"text",text}]});
-    if (!sessions.get(entry.id)?.running) throw Error("会话启动失败");
-  }, tasks => broadcast({type:"automation_tasks",tasks}));
-setInterval(automations.tick,15000);
 const timedOrphans = new Map(); // id -> [{ pid, text, at, m }]
 const timedItems = (q) => q.filter((x) => x.at && Array.isArray(x.m?.content) && x.m.content.every((b) => b.type === "text"))
   .map(({ pid, text, at, m }) => ({ pid, text, at, m }));
@@ -2793,7 +2785,6 @@ function spawnAgent(ws, sess, { id, resume }) {
       // 删了则前端显示「点此重连」,下次重连会走 startSession 重新起。
       sessions.delete(id);
       broadcast({ type: "session_error", sessionId: id, error: err });
-      automations.finish(id,"failed");
       broadcast({ type: "session_closed", sessionId: id });
       return;
     }
@@ -2993,8 +2984,6 @@ function spawnAgent(ws, sess, { id, resume }) {
           if (Date.now() - tc0 > 5000) console.error(`[slow] ${new Date().toISOString()} ${id.slice(0, 8)} 轮末改动快照 ${Date.now() - tc0}ms(这期间 running 不复位,新消息全排队)`);
           if (gen !== sess.generation) break;
           if (changes) msg = { ...msg, changes };
-          automations.finish(id, msg.aborted || sess.userInterrupted ? "interrupted" :
-            msg.is_error || msg.subtype !== "success" ? "failed" : "done");
           sess.running = false;
           sess.lastActive = Date.now();
           sess.freshDone = !msg.aborted; // 完成过一轮(非中断)→ 列表绿✅
@@ -3037,7 +3026,6 @@ function spawnAgent(ws, sess, { id, resume }) {
       broadcast({ type: "session_error", sessionId: id, error: stripVTControlCharacters(detail ? `${e} — ${detail}` : String(e)) });
     }
     if (gen === sess.generation) { // 非重启导致的自然结束才清理
-      automations.finish(id,"failed");
       broadcast({ type: "session_closed", sessionId: id });
       const timed = timedItems(sess.msgQueue); // 进程自己死了:定时待发留着,到点照样把会话拉起来送
       if (timed.length) timedOrphans.set(id, timed);
@@ -3051,7 +3039,6 @@ function spawnAgent(ws, sess, { id, resume }) {
 // running 就一直挂着:前端 status 卡在「运行中」,打断按钮点了没反应,待发队列也永远放不出去。
 // 所以凡是绕过 result 结束一轮的路径(重启 / 打断兜底)都要显式收尾并通知前端。
 function endTurn(id, sess) {
-  automations.finish(id,"interrupted");
   clearTimeout(sess.interruptWatch); // 轮次收尾了,撤掉打断看门狗
   sess.running = false;
   sess.compacting = false;
@@ -3171,7 +3158,6 @@ function deliverUserMessage(ws, m) {
   if (!routeAvailable(selected,settings)) {
     broadcast({type:"system_note",sessionId:m.sessionId,text:tr("渠道或模型不可用，请重新选择")});
     broadcast({type:"turn_ended",sessionId:m.sessionId});
-    automations.finish(m.sessionId,"failed");
     return;
   }
   let sess = sessions.get(m.sessionId);
@@ -3676,11 +3662,6 @@ wss.on("connection", (ws) => {
         data => send(ws, { reqId: m.reqId, ok: true, ...data }),
         e => send(ws, { reqId: m.reqId, ok: false, error: e.message }),
       );
-      return;
-    }
-    if (m.type === "automation") {
-      try { send(ws,{reqId:m.reqId,ok:true,tasks:automations.action(m)}); }
-      catch(e) { send(ws,{reqId:m.reqId,ok:false,error:e.message}); }
       return;
     }
     if (m.type === "workspace_action") {
