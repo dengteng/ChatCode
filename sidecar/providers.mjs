@@ -98,12 +98,15 @@ export const PROVIDERS = {
         // 实测 GET https://api.moonshot.cn/v1/users/me/balance → { data: { available_balance, voucher_balance, cash_balance } },单位元。
         balanceApi: { path: "/v1/users/me/balance", pick: (j) => ({ balance: Number(j?.data?.available_balance), currency: "CNY" }) },
         // 2026-12-07:三个旧模型(models.dev 标 deprecated)一起下架,开放平台在架的只剩 K3.1 Pro。
-        // smallFast 只能指向它 —— 没有更便宜的在架模型了,背景任务会按旗舰价跑。
-        smallFast: "kimi-k3.1-pro",
+        // 2026-12-29:K3.2 Flash 上架后 smallFast 改指它 —— 背景任务不再按旗舰价跑。
+        smallFast: "kimi-k3.2-flash",
         models: [
           // Kimi K3.1 Pro(2026-10-23 发布)。新一代旗舰,取代 K3。原生多模态,vision: true 覆盖 provider 级的 false。
           // 出厂价抄自 platform.kimi.com/docs/pricing/chat(2026-10-24 核对):in ¥13 / out ¥68 / cacheRead ¥1.3。
           { value: "kimi/kimi-k3.1-pro", model: "kimi-k3.1-pro", displayName: "Kimi K3.1 Pro", description: "kimi-k3.1-pro · 最强 · 看图", provider: "kimi", contextWindow: 1_048_576, vision: true, price: { in: 13, out: 68, cacheRead: 1.3, currency: "¥" } },
+          // Kimi K3.2 Flash(2026-12-22 发布)。新一代快档,原生多模态,vision: true 覆盖 provider 级的 false。
+          // 出厂价抄自 platform.kimi.com/docs/pricing/chat(2026-12-29 核对):in ¥2 / out ¥8 / cacheRead ¥0.04。
+          { value: "kimi/kimi-k3.2-flash", model: "kimi-k3.2-flash", displayName: "Kimi K3.2 Flash", description: "kimi-k3.2-flash · 快 · 看图", provider: "kimi", contextWindow: 1_048_576, vision: true, price: { in: 2, out: 8, cacheRead: 0.04, currency: "¥" } },
           // 2026-10-23 下架:被 K3.1 Pro 取代(新一代旗舰)。加 hidden,老会话仍可用。
           { value: "kimi/kimi-k3",                 model: "kimi-k3",                 displayName: "Kimi K3",             description: "kimi-k3 · 最强", provider: "kimi", contextWindow: 1_048_576, hidden: true, price: { in: 20, out: 100, cacheRead: 2, currency: "¥" } },
           // 2026-12-07 下架:models.dev 标 deprecated。加 hidden,老会话仍可用。

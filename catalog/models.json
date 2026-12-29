@@ -119,6 +119,19 @@
         }
       },
       {
+        "model": "kimi-k3.2-flash",
+        "displayName": "Kimi K3.2 Flash",
+        "description": "kimi-k3.2-flash · 快 · 看图",
+        "contextWindow": 1048576,
+        "vision": true,
+        "price": {
+          "in": 2,
+          "out": 8,
+          "cacheRead": 0.04,
+          "currency": "¥"
+        }
+      },
+      {
         "model": "kimi-k3",
         "displayName": "Kimi K3",
         "description": "kimi-k3 · 最强",
