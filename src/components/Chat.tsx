@@ -3,7 +3,7 @@ import { createContext, Fragment, useContext, memo, useCallback, useEffect, useL
 import { GitFork, GitBranch, GitCompare, ChevronRight, ChevronDown, Folder, FolderOpen, ExternalLink, FileText, MousePointer2, Server, Puzzle, Plug, ArrowDown, Wrench, Check, Copy, X, CircleHelp, Lock, Image as ImageIcon, MessageSquare, Ban, Pin, Pencil, TriangleAlert, Loader2, Brain, RotateCcw, CornerDownRight, Paperclip, Reply, Star, ListChecks, Share2, Search } from "lucide-react";
 import { splitQuote, stripQuote, type Quote } from "../lib/quote";
 import { progressOf, fmtPct, fmtRate, stripOsc, unmark, type Progress } from "../lib/bgprogress";
-import { addFavorite, removeFavorite, favId, useFavoriteIds, type Favorite } from "../lib/favorites";
+import { favoriteImage, saveSelection, addFavorite, removeFavorite, favId, useFavoriteIds, type Favorite } from "../lib/favorites";
 import { createPortal } from "react-dom";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -13,7 +13,7 @@ import { selectionClip, clipText, clipHtml, type Clip } from "../lib/selclip";
 import { invoke } from "@tauri-apps/api/core";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { openPath, openUrl, revealPath } from "../native";
-import type { ApiRetry, IndexEntry, PermissionSuggestion, ResumeChoice, ResumePrompt, Session, TimelineItem } from "../types";
+import type { ContentBlock, ApiRetry, IndexEntry, PermissionSuggestion, ResumeChoice, ResumePrompt, Session, TimelineItem } from "../types";
 import { FIXED_CHAT_ID, modelDisplayName, providerBrand, shortModelName } from "../types";
 import { useStore, useApi, fetchBlob, sessionBusy, blockingBg, PENDING_MAX, type RememberChoice } from "../store";
 import { applyEdgeGlow } from "../lib/edgeGlow";
@@ -1371,8 +1371,9 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
               // 这条消息后的 agent 回合被打断(interrupt → result.aborted)时,气泡下方给出 重试/编辑/复制。
               const nextG = groups[gi + 1];
               const aborted = !!nextG && "agent" in nextG && nextG.agent.some((it) => it.kind === "result" && (it as any).aborted);
-              const uText = stripQuote(((g.user as any).blocks as any[]).filter((b) => b.type === "text").map((b) => b.text).join("")).trim();
-              if (uText) pickables.current.set(g.user.ts, { label: t("我的消息 {{clock}}", { clock: fmtClock(g.user.ts) }), text: uText, share: { role: "user", name: getUserName() || t("我"), time: fmtClock(g.user.ts), text: uText } });
+              const blocks = g.user.kind === "user" ? g.user.blocks : [];
+              const uText = stripQuote(blocks.filter(b => b.type === "text").map(b => b.text).join("")).trim();
+              if (uText) pickables.current.set(g.user.ts, { blocks, label: t("我的消息 {{clock}}", { clock: fmtClock(g.user.ts) }), text: uText, share: { role: "user", name: getUserName() || t("我"), time: fmtClock(g.user.ts), text: uText } });
               return (
               <div key={gi} className={`msg-row msg-row-user${picked?.has(g.user.ts) ? " picked" : ""}`} data-ts={g.user.ts} data-pick={uText ? "" : undefined}>
                 <UserAvatar />
@@ -1526,7 +1527,7 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
 
 // 多选转发条:选了几条消息后,贴进本会话输入框,或发到另一个会话(作为引用 chip 追加进它的草稿再切过去)。
 // 每条一个 chip,正文前加一行来源 —— agent 收到时知道这段是谁、几点说的;跨会话再带上原会话名。
-type PickItem = { label: string; text: string; share: ShareItem };
+type PickItem = { label: string; text: string; share: ShareItem; blocks?: ContentBlock[] };
 function ForwardBar({ session, picked, items, onShare, onDone }: { session: Session; picked: Set<number>; items: Map<number, PickItem>; onShare: (items: ShareItem[]) => void; onDone: () => void }) {
   const { t } = useTranslation();
   const { state, dispatch } = useStore();
@@ -1552,6 +1553,27 @@ function ForwardBar({ session, picked, items, onShare, onDone }: { session: Sess
   };
   const others = state.index.filter((e) => e.id !== session.id);
   const n = picked.size;
+  const [saving, setSaving] = useState(false);
+  const collect = async () => {
+    setSaving(true);
+    try {
+      const messages = await Promise.all([...picked].map(async msgTs => {
+        const item = items.get(msgTs);
+        if (!item) throw Error("Missing selected message");
+        const blocks = item.blocks ?? [];
+        const { quote } = splitQuote(blocks.filter(b => b.type === "text").map(b => b.text).join(""));
+        const images = await Promise.all(blocks.flatMap(b => b.type === "image" ? [favoriteImage(b.source)] : []));
+        return { msgTs, sender: item.share.name, text: item.text, quote, images };
+      }));
+      const added = saveSelection(session, messages);
+      toast(added ? t("已收藏到本机，请在设置页面查看收藏内容") : t("已在收藏夹中"), "success");
+      onDone();
+    } catch {
+      toast(t("收藏失败，请检查本机存储空间后重试"), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
   return (
     <div className="forward-bar">
       <span className="forward-count">{t("已选 {{n}} 条", { n })}</span>
@@ -1565,6 +1587,7 @@ function ForwardBar({ session, picked, items, onShare, onDone }: { session: Sess
           </div>
         )}
       </div>
+      <button disabled={!n || saving} {...btnPress(collect)}><Star size={13} /> {t("收藏")}</button>
       {/* 分享:选中的几条按时间先后排成一张图,不退出多选(可能还要接着转发) */}
       <button disabled={!n} {...btnPress(() => onShare(list().map((p) => p.share)))}>{t("分享")}</button>
       <button className="ghost" {...btnPress(onDone)}>{t("取消")}</button>
@@ -2520,7 +2543,7 @@ function fmtCacheRate(ratio: number) {
 }
 
 // 图片标签:与输入框同款,hover 弹固定定位缩略图(不被时间线 overflow 裁剪),点击在独立窗口里看大图
-function ImgTag({ src, blob, label }: { src?: string; blob?: { key: string; mediaType: string }; label: string }) {
+export function ImgTag({ src, blob, label }: { src?: string; blob?: { key: string; mediaType: string }; label: string }) {
   const { t } = useTranslation();
   // 缩略图水平居中对齐标签中心,上方放不下就翻到下方;portal 到 body + 高 z-index,
   // 逃出气泡的 transform/opacity 造出的层叠上下文,才能盖住所有元素、不被别的气泡压住。

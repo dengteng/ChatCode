@@ -8,7 +8,7 @@ import { useApi, useStore } from "../store";
 import type { Session } from "../types";
 import { loadFavorites, removeFavorite, favSessionId, favPreview, FAV_EVT, type Favorite } from "../lib/favorites";
 import { btnPress } from "../lib/utils";
-import { copyText, focusMessage, makeMdComponents, mdRehype, SshCtx } from "./Chat";
+import { ImgTag, copyText, focusMessage, makeMdComponents, mdRehype, SshCtx } from "./Chat";
 import { toast } from "./Toast";
 
 // 收藏夹:气泡下方星标收进来的消息,只存本机(lib/favorites.ts)。新收藏的排最前。
@@ -34,13 +34,16 @@ export function FavoritesTab({ onClose, project }: { onClose: () => void; projec
   const sid = viewing ? favSessionId(viewing) : "";
   const ssh = state.sessions[sid]?.ssh;
   const sshCtx = ssh?.status === "connected" ? { sid, host: ssh.host } : null;
+  const heading = (f: Favorite) => f.messages?.length
+    ? <b className="fav-count">{t("{{n}} 条消息", { n: f.messages.length })}</b>
+    : <b>{f.sender}</b>;
   const fmt = (ts: number) => new Date(ts).toLocaleString();
   // 会话已打开 → 切过去;在列表里没打开 → reopen;已关闭(首页「最近历史」)→ 先恢复回列表再打开。
   // 定位交给 focusMessage:会话换上来之后 Chat 自己按 msgTs 滚过去,历史不够会往前补。
   const jump = async (f: Favorite) => {
     const id = favSessionId(f);
     const known = state.sessions[id] || state.index.some((e) => e.id === id) || state.closed.some((e) => e.id === id);
-    if (known && !(await favExists(id, f.text))) { toast(t("原消息已被删除"), "error"); return; }
+    if (known && !(await favExists(id, f.messages?.[0]?.text ?? f.text))) { toast(t("原消息已被删除"), "error"); return; }
     if (state.sessions[id]) dispatch({ type: "activate", id });
     else if (state.index.some((e) => e.id === id)) reopenSession(id);
     else if (state.closed.some((e) => e.id === id)) restoreSession(id);
@@ -57,11 +60,11 @@ export function FavoritesTab({ onClose, project }: { onClose: () => void; projec
           <div className="fav-card" key={f.id} role="button" tabIndex={0} {...btnPress(() => setViewing(f))}>
             <div className="fav-main">
               <div className="fav-head">
-                <b>{f.sender}</b>
+                {heading(f)}
                 <span className="muted" title={f.cwd}>· {f.session || t("未命名会话")}</span>
                 <span className="fav-time muted" title={t("消息时间 {{a}} · 收藏于 {{b}}", { a: fmt(f.msgTs), b: fmt(f.savedAt) })}>{t("收藏于 {{b}}", { b: fmt(f.savedAt) })}</span>
               </div>
-              <div className="fav-text">{favPreview(f.text)}</div>
+              <div className="fav-text">{f.messages?.map(m => m.sender + " · " + (favPreview(m.text) || m.text)).join("　") ?? favPreview(f.text)}</div>
             </div>
             {/* 按钮自己吃掉按下事件,别冒泡成「看全文」 */}
             <div className="fav-actions" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
@@ -77,11 +80,22 @@ export function FavoritesTab({ onClose, project }: { onClose: () => void; projec
         <div className="commit-modal-overlay" onMouseDown={() => setViewing(null)}>
           <div className="commit-modal fav-view" onMouseDown={(e) => e.stopPropagation()}>
             <div className="fav-head">
-              <b>{viewing.sender}</b>
+              {heading(viewing)}
               <span className="muted" title={viewing.cwd}>· {viewing.session || t("未命名会话")}</span>
               <span className="fav-time muted">{fmt(viewing.msgTs)}</span>
             </div>
-            <div className="md fav-view-body"><SshCtx.Provider value={sshCtx}><Markdown remarkPlugins={[remarkGfm]} rehypePlugins={mdRehype} components={md}>{viewing.text}</Markdown></SshCtx.Provider></div>
+            <div className="fav-view-body">
+              <SshCtx.Provider value={sshCtx}>
+                {(viewing.messages ?? [viewing]).map(m => (
+                  <article key={m.msgTs} className="fav-message">
+                    {viewing.messages && <div className="fav-head"><b>{m.sender}</b><span className="muted">{fmt(m.msgTs)}</span></div>}
+                    {"quote" in m && m.quote && <blockquote><b>{m.quote.from}</b>{"\n"}{m.quote.text}</blockquote>}
+                    {"images" in m && m.images?.map((image, i) => <ImgTag key={i} label={t("图片{{n}}", { n: i + 1 })} blob={image} />)}
+                    <div className="md"><Markdown remarkPlugins={[remarkGfm]} rehypePlugins={mdRehype} components={md}>{m.text}</Markdown></div>
+                  </article>
+                ))}
+              </SshCtx.Provider>
+            </div>
             <div className="commit-modal-actions">
               <button type="button" {...btnPress(() => copyText(viewing.text).then((ok) => ok && toast(t("已复制"), "success")))}>{t("复制内容")}</button>
               <button type="button" className="hi" {...btnPress(() => setViewing(null))}>{t("关闭")}</button>

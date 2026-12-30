@@ -1,4 +1,4 @@
-// One isolated Codex thread per SSH connection. Only commands approved on
+// One isolated model session per SSH connection. Only commands approved on
 // the client can run. The worker never receives a client environment or key.
 import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
@@ -13,7 +13,7 @@ const refused = (text) => ({ success: false, text });
 export function serveProject(client, runtime, env, info, dir) {
   const prompt = new PassThrough({ objectMode: true });
   const pending = new Map();
-  let query,
+  let query, selected,
     busy = false;
   function stop() {
     client.projectBusy = false;
@@ -51,6 +51,11 @@ export function serveProject(client, runtime, env, info, dir) {
     }
     if (m.type !== "project_turn" || busy || !info.models.some((row) => row.model === m.model))
       throw Error("远程模型不可用或正在执行");
+    if (query && selected !== m.model) throw Error("切换模型需重新连接");
+    runtime.validate?.(m.model);
+    const row = info.models.find(r => r.model === m.model);
+    if (row.vision === false && m.content.some(b => b.type === "image")) throw Error("该模型不支持图片");
+    selected = m.model;
     client.projectBusy = busy = true;
     if (!query) {
       query = runtime.start({
@@ -70,7 +75,7 @@ export function serveProject(client, runtime, env, info, dir) {
       void forward();
     }
     await query.applyFlagSettings({ effortLevel: m.effort });
-    prompt.write({ message: { content: m.content } });
+    prompt.write({ type: "user", session_id: "", parent_tool_use_id: null, message: { role: "user", content: m.content } });
   };
 }
 

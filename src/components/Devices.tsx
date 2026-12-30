@@ -184,10 +184,9 @@ function Device({
             <div>
               <b>{t("远程 Agent")}</b>
               <small>
-                Codex ·{" "}
                 {agentOK
-                  ? t("ChatGPT 订阅 · {{n}} 个模型", { n: models!.length })
-                  : t("使用设备上的 ChatGPT 订阅")}
+                  ? t("已发现 {{n}} 个模型", { n: models!.length })
+                  : t("使用设备上已启用的模型渠道")}
               </small>
             </div>
             {agentOK !== undefined && <Status ok={agentOK} good={t("可用")} bad={t("不可用")} />}
@@ -199,7 +198,7 @@ function Device({
             models?.map((m) => (
               <div key={m.value} className="dev-model">
                 {m.displayName}
-                <small>{m.model}</small>
+                <small>{m.channelLabel} · {m.model}</small>
               </div>
             ))}
           <div className="dev-option">
@@ -286,7 +285,7 @@ function Device({
     </article>
   );
 }
-const names = { worker: "Codex Worker", socks: "SOCKS5", http: "HTTP / HTTPS" };
+const names = { worker: "Agent Worker", socks: "SOCKS5", http: "HTTP / HTTPS" };
 type Service = keyof typeof names;
 type State = { loaded: boolean; running: boolean; installed?: boolean };
 function Sharing() {
@@ -333,7 +332,7 @@ function Sharing() {
                 <b>{names[k]}</b>
                 <small>
                   {k === "worker"
-                    ? t("需保持 ChatCode 运行。已获 SSH 登录权限的设备可调用本机订阅。")
+                    ? t("需保持 ChatCode 运行。SSH 登录设备可使用本机已启用的订阅和付费 API。")
                     : "127.0.0.1:" + (k === "http" ? 10809 : 10808) + " · " + t("密码认证 · 登录自启动")}
                 </small>
               </div>
@@ -351,7 +350,7 @@ function Sharing() {
             (states[ask]?.loaded
               ? t("确认停止共享？使用中的连接可能中断。")
               : ask === "worker"
-                ? t("仅允许可信设备通过 SSH 使用本机订阅。确认开启？")
+                ? t("允许通过 SSH 使用本机所有已启用的模型渠道，可能产生 API 费用。确认开启？")
                 : t("开启独立代理并设置登录自启动。退出 ChatCode 后仍会运行。"))
           }
           accept={() => refresh(ask)}

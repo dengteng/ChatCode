@@ -4,7 +4,7 @@ import { FIXED_CHAT_ID, createFixedChatHistory, localDay } from "./fixed-chat.mj
 // 前端(浏览器/Tauri webview)连 ws://127.0.0.1:8975,每个 session 独立跑一个 SDK query,天然支持并行任务。
 import { runCompactBacklog } from "./compact-backlog.mjs";
 import { createWorktree, finishWorktree } from "./workspace.mjs";
-import { runtimeFor } from "./agent-runtime.mjs";
+import { runtimeFor, createProjectRuntime } from "./agent-runtime.mjs";
 import { openProject } from "./project-runtime.mjs";
 import { projectHost } from "./providers.mjs";
 import { createWorker, workerTransport } from "./remote-worker.mjs";
@@ -1925,12 +1925,12 @@ async function discoverProjectModels(hostId) {
   if (!host) throw Error("请选择已保存的 SSH 主机");
   const link = await openProject(() => workerTransport(host, safeEnv()));
   try {
-    const rows = link.info.models.filter(m => /^[a-zA-Z0-9._-]+$/.test(m.model)).map(m => ({
-      value: "worker:" + host.id + "/" + m.model, model:m.model,
+    const rows = link.info.models.filter(m => /^(?:[a-zA-Z0-9._-]+|~[a-zA-Z0-9_-]+)$/.test(m.model)).map(m => ({
+      value: "worker:" + host.id + "/" + m.model, model:m.raw || m.model, contextWindow:m.contextWindow,
       provider: "worker:" + host.id, displayName: String(m.displayName || m.model),
-      channelLabel: "远程 · " + (host.label || host.host),
-      supportedEffortLevels: m.supportedEffortLevels, vision:true,
-      description: "使用远端 Codex，本机命令逐条审批，命令输出会发送到远端",
+      channelLabel: "远程 · " + (host.label || host.host) + (m.channel ? " · " + m.channel : ""),
+      supportedEffortLevels: m.supportedEffortLevels, vision:m.vision ?? true,
+      description: "使用远端模型，本机命令逐条审批，命令输出会发送到远端",
     }));
     if (!rows.length) throw Error("没有可用的远程模型");
     if (JSON.stringify(loadSshHosts().find(h=>h.id===hostId)) !== JSON.stringify(host))
@@ -2007,10 +2007,11 @@ async function reportModels(ws, sessionId, q, forSettings = false) {
   } else claudeRows = cat.length ? applyClaudeCatalog([...shown, ...manual], cat, cur) : [...shown, ...manual];
   const settings = loadSettings();
   const claudeAvailable = claudeModelsAvailable(claudeMenuAuth, settings);
-  if (forSettings) return listChannels(settings, capModelFamilies(dedupeModels(claudeAvailable ? claudeRows : [])));
+  if (forSettings === true) return listChannels(settings, capModelFamilies(dedupeModels(claudeAvailable ? claudeRows : [])));
   const rows = capModelFamilies(dedupeModels([...(claudeAvailable ? claudeRows : []), ...extraModels(settings)]), cur ? [cur] : [])
     // 自建渠道在 extraModels 里已经按启用状态和勾选项过滤。
     .filter(m => isChannel(m.provider) || routeAvailable(m.value, settings));
+  if (forSettings === "worker") return rows.filter(m => providerOf(m.value) !== "codex");
   if (sessionId === "__home__" && (!claudeAvailable || settings.channelPrefs?.claude) &&
       rows.length && !rows.some(m => m.isDefault || m.value === "default"))
     rows[0] = { ...rows[0], isDefault: true, explicitDefault: true };
@@ -3724,7 +3725,10 @@ async function channelAction({ action, draft }) {
   return { id };
 }
 
-const worker = createWorker(DATA_DIR, agentEnv());
+const worker = createWorker(DATA_DIR, agentEnv(), createProjectRuntime({
+  loadSettings, agentEnv, executable: CLAUDE_BIN,
+  catalog: () => reportModels(null, "__home__", null, "worker"),
+}));
 let workerError = "";
 async function configureWorker(enabled) {
   try {
@@ -3773,11 +3777,17 @@ wss.on("connection", (ws, req) => {
       return;
     }
     if (m.type === "project_models") {
-      discoverProjectModels(m.hostId).then(models => {
-        send(ws,{reqId:m.reqId,ok:true,models});
+      function refreshModelsAfterWorkerChange() {
         reportModels(null, "__home__");
         for (const [sid,sess] of sessions) reportModels(null,sid,sess.q);
-      }, error => send(ws,{reqId:m.reqId,ok:false,error:error.message}));
+      }
+      discoverProjectModels(m.hostId).then(models => {
+        send(ws,{reqId:m.reqId,ok:true,models});
+        refreshModelsAfterWorkerChange();
+      }, error => {
+        if (projectCatalog.delete(m.hostId)) refreshModelsAfterWorkerChange();
+        send(ws,{reqId:m.reqId,ok:false,error:error.message});
+      });
       return;
     }
     if (m.type === "worker_settings") {
@@ -4320,7 +4330,7 @@ wss.on("connection", (ws, req) => {
         // 且换 provider = 新对话(Claude 的上下文接不到 DeepSeek)。同 provider 内切模型仍走 setModel,保上下文。
         if (sess && changeRuntime) {
           const targetHost = loadSshHosts().find(h=>h.id && h.id===projectHost(m.model));
-          const label = targetHost ? "远程 Codex · " + (targetHost.label || targetHost.host)
+          const label = targetHost ? "远程 Agent · " + (targetHost.label || targetHost.host)
             : resolvedProvider(providerOf(m.model),loadSettings())?.label ?? providerOf(m.model);
           if (m.sessionId !== FIXED_CHAT_ID) broadcast({ type: "system_note", sessionId: m.sessionId, text: tr("🔀 已切换到 {{label}}(换 provider 会开启全新对话)", { label }) });
           // 切换期间的消息先进入队列，等新渠道就绪后由 endTurn 发送。

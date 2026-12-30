@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { createWorker, workerTransport } from "./remote-worker.mjs";
 import { executeLocal, projectQuery, openProject } from "./project-runtime.mjs";
 import { modelArg, providerOf, routeAvailable } from "./providers.mjs";
-import { runtimeFor } from "./agent-runtime.mjs";
+import { createProjectRuntime, runtimeFor } from "./agent-runtime.mjs";
 
 const root = fs.mkdtempSync("/tmp/cc-project-");
 const cwd = root + "/client";
@@ -13,7 +13,8 @@ fs.writeFileSync(root + "/ssh", '#!/bin/sh\nexec /usr/bin/nc -U "' + root + '/wo
   mode: 0o700,
 });
 const connect = () => workerTransport({ host: "test" }, env);
-const real = process.argv.includes("--real");
+const deepseek = process.argv.includes("--deepseek");
+const real = deepseek || process.argv.includes("--real");
 const fake = {
   discover: async () => ({ models: [{ model: "gpt-test" }] }),
   start({ options, prompt }) {
@@ -29,14 +30,20 @@ const fake = {
     };
   },
 };
-const worker = createWorker(root, process.env, real ? undefined : fake);
+function deepSeekRuntime() {
+  const settings = JSON.parse(fs.readFileSync(process.env.HOME + "/.ChatCode/settings.json"));
+  const row = { value: "deepseek/deepseek-flash", model: "deepseek-flash" };
+  return createProjectRuntime({ loadSettings: () => settings, catalog: async () => [row],
+    agentEnv: overrides => ({ HOME: process.env.HOME, PATH: process.env.PATH, ...overrides }) });
+}
+const worker = createWorker(root, process.env, deepseek ? deepSeekRuntime() : real ? undefined : fake);
 const timer = setTimeout(() => {
   throw Error("timeout");
 }, 60000);
 try {
   await worker.enable();
   const link = await openProject(connect);
-  const model = link.info.models[0].model;
+  const model = (deepseek ? link.info.models.find(m => m.channel === "DeepSeek") : link.info.models[0]).model;
   link.close();
   const value = "worker:test/" + model;
   assert.equal(providerOf(value), "worker:test");
@@ -92,7 +99,7 @@ try {
     assert(events.at(-1).aborted);
     assert(!fs.existsSync(cwd + "/forbidden"));
   }
-  console.log("project tool bridge OK", real ? "real Codex" : "mock");
+  console.log("project tool bridge OK", deepseek ? "real DeepSeek" : real ? "real Codex" : "mock");
 } finally {
   clearTimeout(timer);
   worker.disable(true);

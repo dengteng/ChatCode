@@ -20,12 +20,15 @@ fs.writeFileSync(
   root + "/settings.json",
   JSON.stringify({ sshHosts: [{ id: "test", label: "Sample", showModels: true, host: "test" }] }),
 );
+const route = "~" + Buffer.from("deepseek/deepseek-flash").toString("base64url");
 const worker = createWorker(
   root,
   {},
   {
-    discover: async () => ({ models: [{ model: "gpt-test", displayName: "GPT Test" }] }),
+    discover: async () => ({ models: [{ model: "gpt-test", displayName: "GPT Test" },
+      { model: route, raw: "deepseek-flash", channel: "DeepSeek", vision: false }] }),
     start({ options, prompt }) {
+      assert.equal(options.model, route);
       return {
         applyFlagSettings: async () => {},
         async *[Symbol.asyncIterator]() {
@@ -82,7 +85,10 @@ try {
       if (m.reqId === "menu") {
         if (!m.ok) return reject(Error(m.error));
         assert.equal(m.models[0].value, "worker:test/gpt-test");
-        out({ type: "create_session", cwd, model: m.models[0].value });
+        assert.equal(m.models[1].value, "worker:test/" + route);
+        assert.equal(m.models[1].vision, false);
+        assert.equal(m.models[1].model, "deepseek-flash");
+        out({ type: "create_session", cwd, model: m.models[1].value });
       }
       if (m.type === "session_created") {
         sid = m.sessionId;
@@ -90,7 +96,7 @@ try {
         out({ type: "user_message", sessionId: sid, content: [{ type: "text", text: "TEST" }] });
       }
       if (!sid || m.sessionId !== sid) return;
-      if (m.type === "models") listed = m.models.some((row) => row.channelLabel === "远程 · Sample");
+      if (m.type === "models") listed = m.models.some((row) => row.channelLabel === "远程 · Sample · DeepSeek");
       if (m.type === "permission_request") {
         assert(m.input.localProject);
         approved = true;

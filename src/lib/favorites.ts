@@ -5,6 +5,26 @@
 // ponytail: 只存本机,不做云同步;要跨电脑时再挪到 ~/.ChatCode 或同步盘。
 import { useEffect, useState } from "react";
 
+import type { ContentBlock } from "../types";
+import type { Quote } from "./quote";
+
+type ImageSource = Extract<ContentBlock, { type: "image" }>["source"];
+export type FavoriteMessage = {
+  msgTs: number;
+  sender: string;
+  text: string;
+  quote?: Quote;
+  images?: { key: string; mediaType: string }[];
+};
+
+// Match sidecar/blobs.mjs so inline screenshots and history use the same local files.
+export async function favoriteImage(source: ImageSource) {
+  if (source.type === "cc_blob") return { key: source.key, mediaType: source.media_type };
+  const digest = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(source.data));
+  const key = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+  return { key, mediaType: source.media_type };
+}
+
 export type Favorite = {
   id: string;      // 会话 id + 消息时间戳,用来去重
   sessionId?: string; // 原消息所在会话;老数据没有,从 id 里拆(favSessionId)
@@ -13,7 +33,8 @@ export type Favorite = {
   session: string; // 会话名称
   cwd: string;     // 工作目录
   sender: string;  // 消息发送人
-  text: string;    // 消息内容
+  text: string;    // 手机端也能直接读取整段对话
+  messages?: FavoriteMessage[];
 };
 
 const KEY = "ChatCode-favorites";
@@ -31,7 +52,9 @@ export const favSessionId = (f: Favorite) => f.sessionId ?? f.id.slice(0, f.id.l
 
 // 已收藏过返回 false,不重复存
 export function addFavorite(f: Omit<Favorite, "id" | "savedAt" | "sessionId">, sessionId: string): boolean {
-  const id = favId(sessionId, f.msgTs);
+  const id = f.messages?.length
+    ? sessionId + ":group:" + f.messages.map(m => m.msgTs).join(",")
+    : favId(sessionId, f.msgTs);
   const list = loadFavorites();
   if (list.some((x) => x.id === id)) return false;
   save([{ ...f, id, sessionId, savedAt: Date.now() }, ...list]);
@@ -72,4 +95,19 @@ export function favPreview(text: string): string {
     .replace(/[*_`~|]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+export function saveSelection(session: { id: string; title: string; cwd: string }, selected: FavoriteMessage[]) {
+  const messages = [...selected].sort((a, b) => a.msgTs - b.msgTs);
+  const first = messages[0];
+  if (!first) return false;
+  const group = messages.length > 1;
+  const text = group ? messages.map(m => {
+    const quote = m.quote ? "> " + m.quote.from + "\n" + m.quote.text + "\n" : "";
+    return m.sender + " · " + new Date(m.msgTs).toLocaleString() + "\n" + quote + m.text;
+  }).join("\n\n") : first.text;
+  return addFavorite({
+    session: session.title, cwd: session.cwd, msgTs: first.msgTs, sender: first.sender, text,
+    messages: group ? messages : undefined,
+  }, session.id);
 }

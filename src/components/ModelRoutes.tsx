@@ -85,13 +85,10 @@ export const ModelRoutes = forwardRef<RouteKeys, Props>(function ModelRoutes(
     let disposed = false;
     setError("");
     setLoading(false);
-    const missing = visible.filter(
-      (h) => !models.some((m) => m.provider === "worker:" + h.id && m.supportedEffortLevels),
-    );
-    if (!missing.length) return;
+    if (!visible.length) return;
     setLoading(true);
     Promise.all(
-      missing.map(async (h) => {
+      visible.map(async (h) => {
         try {
           await remoteCall({ type: "project_models", hostId: h.id });
           return "";
