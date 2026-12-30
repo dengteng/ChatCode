@@ -1,4 +1,4 @@
-import { WorkerSetting } from "./RemoteAgent";
+import { Devices } from "./Devices";
 import { Blocks, Bookmark, Brain, Bell, Cpu, GitFork, Info, Network, Palette, SquareTerminal, UserRound } from "lucide-react";
 import { isGlass } from "../glass";
 import { GlassCards, GlassAppearance, type GlassControls } from "./GlassAppearance";
@@ -38,7 +38,7 @@ const settingsTabs = [
   ["account", "大模型", Cpu, "#6a54d7"],
   ["channels", "模型渠道", Network, "#0a99ad"],
   ["github", "GitHub连接", GitFork, "#343c50"],
-  ["ssh", "SSH连接", SquareTerminal, "#43556f"],
+  ["ssh", "远程设备", SquareTerminal, "#43556f"],
   ["extensions", "Plugin/MCP/Skills", Blocks, "#e07928"],
   ["memory", "记忆", Brain, "#ba55ad"],
   ["favorites", "收藏夹", Bookmark, "#de8a13"],
@@ -675,46 +675,20 @@ function GithubTab() {
 // SSH:全局主机预设的增删改查 + 连通性测试
 function SshTab() {
   const { t } = useTranslation();
-  const { state, saveSshHost, deleteSshHost, testSshHost } = useStore();
+  const { saveSshHost } = useStore();
   const [editing, setEditing] = useState<SshHost | null>(null);
   // 新增/编辑:面板内切页,不再和列表挤在一起
   if (editing) {
     return (
       <section className="settings-section settings-subpage">
-        <BackBtn label={t("返回 SSH 列表")} onBack={() => setEditing(null)} />
-        <h4>{t(editing.id ? "编辑 SSH 主机" : "新增 SSH 主机")}</h4>
+        <BackBtn label={t("返回设备列表")} onBack={() => setEditing(null)} />
+        <h4>{t(editing.id ? "编辑设备" : "添加设备")}</h4>
         <SshHostForm host={editing} onCancel={() => setEditing(null)}
           onSave={(h) => { saveSshHost(h); setEditing(null); }} />
       </section>
     );
   }
-  return (
-    <section className="settings-section">
-      <WorkerSetting />
-      <div className="settings-section-head"><h4>{t("SSH 主机预设")}</h4><button className="primary" {...btnPress(() => setEditing({ host: "" }))}><Plus size={14} /> {t("新增")}</button></div>
-      {state.sshHosts.length === 0 && !editing && <p className="muted">{t("暂无预设。新增后可在会话里快速复用。")}</p>}
-      <div className="ssh-host-list">
-        {state.sshHosts.map((h) => {
-          const st = h.id ? state.sshTests[h.id] : undefined;
-          return (
-            <div className="ssh-host-row" key={h.id}>
-              <div className="ssh-host-meta">
-                <b>{h.label || h.host}</b>
-                <div className="muted">{h.username ? `${h.username}@` : ""}{h.host}{h.port && h.port !== "22" ? `:${h.port}` : ""}{h.keyPath ? ` · ${h.keyPath}` : ""}</div>
-                {st && <div className={`ssh-test-result ${st.ok ? "ok" : "fail"}`}>{st.ok ? <><Check size={13} /> {t("连接成功")}</> : <><X size={13} /> {st.detail || t("连接失败")}</>}</div>}
-              </div>
-              <div className="ssh-host-actions">
-                <button className="ghost" {...btnPress(() => testSshHost(h))} title={t("测试连接")}>{t("测试")}</button>
-                <button className="ghost" {...btnPress(() => setEditing(h))}>{t("编辑")}</button>
-                <button className="ghost danger" {...btnPress(() => { if (h.id) deleteSshHost(h.id); })}>{t("删除")}</button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-      <p className="settings-note">{t("预设保存在本机,私钥仅存路径不存内容。仅支持密钥认证(无 TTY 不支持交互式密码)。")}</p>
-    </section>
-  );
+  return <Devices edit={setEditing} />;
 }
 
 function SshHostForm({ host, onSave, onCancel }: { host: SshHost; onSave: (h: SshHost) => void; onCancel: () => void }) {
@@ -725,13 +699,20 @@ function SshHostForm({ host, onSave, onCancel }: { host: SshHost; onSave: (h: Ss
   // 又不能只留 type="submit" —— submit 靠 click 触发,click 在这儿会被吞掉第一次(见 lib/utils 的 btnPress)。
   const formRef = useRef<HTMLFormElement>(null);
   return (
-    <form ref={formRef} className="ssh-host-form" onSubmit={(e) => { e.preventDefault(); if (f.host.trim()) onSave({ ...f, host: f.host.trim() }); }}>
+    <form ref={formRef} className="ssh-host-form" onSubmit={(e) => { e.preventDefault(); if (f.host.trim().startsWith("-") || /\s/.test(f.host.trim()) || f.username?.startsWith("-")) return toast(t("无效 SSH 主机"),"error");
+      const ports=[f.port||"22",f.socksPort,f.httpPort].filter(Boolean).map(Number);
+      if(new Set(ports).size!==ports.length||ports.some(p=>!Number.isInteger(p)||p<1||p>65535))return toast(t("请填写不同的端口，范围为 1–65535"),"error");
+      if (f.host.trim()) onSave({ ...f, host: f.host.trim() }); }}>
       {/* 除私钥路径外都不给 placeholder:灰字示例长得像已填好的值,分不清哪些是真填了的 */}
       <label>{t("名称(可选)")}<input value={f.label || ""} onChange={set("label")} /></label>
       <label>{t("主机 / IP")}<input autoFocus required value={f.host} onChange={set("host")} /></label>
       <label>{t("ssh.username")}<input value={f.username || ""} onChange={set("username")} /></label>
       <label>{t("端口")}<input value={f.port || ""} onChange={set("port")} inputMode="numeric" /></label>
       <label>{t("私钥路径(可选)")}<input value={f.keyPath || ""} onChange={set("keyPath")} placeholder={t("如 ~/.ssh/id_ed25519")} /></label>
+      <h4>{t("网络代理（可选）")}</h4>
+      <p className="settings-note">{t("填写使用端的本地端口。仅使用 SSH 时留空。")}</p>
+      <label>SOCKS5<input type="number" min="1" max="65535" value={f.socksPort||""} placeholder="1080 → 10808" onChange={set("socksPort")}/></label>
+      <label>HTTP / HTTPS<input type="number" min="1" max="65535" value={f.httpPort||""} placeholder="1081 → 10809" onChange={set("httpPort")}/></label>
       <div className="settings-form-actions"><button type="button" className="ghost" {...btnPress(onCancel)}>{t("取消")}</button><button className="primary" type="submit" {...btnPress(() => formRef.current?.requestSubmit())}>{t("保存")}</button></div>
     </form>
   );

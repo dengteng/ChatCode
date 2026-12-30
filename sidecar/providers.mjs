@@ -392,10 +392,11 @@ export function dedupeModels(list) {
 // 模型 value 属于哪个 provider
 export const isChannel = id => /^ch-[a-f0-9-]{36}$/.test(id);
 
+export const projectHost = value => /^worker:([a-zA-Z0-9_-]+)\/[^\s/]+$/.exec(value)?.[1];
 export function providerOf(modelValue) {
   if (!modelValue || modelValue === "default") return "claude";
   const pre = String(modelValue).split("/")[0];
-  return isChannel(pre) || (pre !== "claude" && Object.hasOwn(PROVIDERS,pre)) ? pre : "claude";
+  return projectHost(modelValue) || isChannel(pre) || (pre !== "claude" && Object.hasOwn(PROVIDERS,pre)) ? pre : "claude";
 }
 
 // 传给 SDK query.model 的真实模型 id(去掉 provider 前缀)
@@ -505,7 +506,7 @@ export function setCodexAvailable(v) { CODEX_ON = !!v; }
 // (Free 账号只开 Luna,清单却带着 Astra/Sol/Terra,选了就报 "not supported when using Codex with a ChatGPT account")
 let CODEX_ACCOUNT_IDS = null;
 export function setCodexModels(list) { if (list?.length) { PROVIDERS.codex.models = list; CODEX_ACCOUNT_IDS = new Set(list.map((m) => m.model)); } }
-export const isCodex = (modelValue) => PROVIDERS[providerOf(modelValue)]?.transport === "codex";
+export const isCodex = (modelValue) => !!projectHost(modelValue) || PROVIDERS[providerOf(modelValue)]?.transport === "codex";
 
 export function isConfigured(providerId, keys) {
   if (PROVIDERS[providerId]?.transport === "codex") return CODEX_ON;
@@ -514,6 +515,8 @@ export function isConfigured(providerId, keys) {
 
 // 校验已持久化的路由。渠道删除后仍识别其前缀，避免回退到订阅账号。
 export function routeAvailable(value, settings) {
+  if (String(value).startsWith("worker:")) return !!projectHost(value) &&
+    !!settings.sshHosts?.some(h => h.id === projectHost(value));
   const id = providerOf(value);
   if (isChannel(id)) {
     const c = settings.channels?.[id];

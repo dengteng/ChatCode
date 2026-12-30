@@ -52,8 +52,20 @@ for (const [f, src] of sources) {
 }
 
 const idKeys = new Set(Object.keys(zh));           // ID 键(同形不同义那几条),中文在 zh.json 里
-const orphans = Object.keys(en).filter((k) => (idKeys.has(k) ? !tCalls.has(k) : !appears(k)));
-const missing = [...tCalls].filter(([k]) => hasCJK(k) && !(k in en));
+// i18next 按 count 从英文的 _one / _other 中选取。只要使用了分支，就核对整组。
+const forms = ["_one", "_other"];
+const pluralKeys = new Set([...tCalls.keys()].filter(k =>
+  k.includes("{{count}}") && forms.some(suffix => Object.hasOwn(en, k + suffix))));
+const orphans = Object.keys(en).filter(k => {
+  if (idKeys.has(k)) return !tCalls.has(k);
+  if (pluralKeys.has(k.replace(/_(one|other)$/, ""))) return false;
+  return !appears(k);
+});
+const missing = [...tCalls].flatMap(([k, at]) => {
+  if (!hasCJK(k)) return [];
+  const keys = pluralKeys.has(k) ? forms.map(suffix => k + suffix) : [k];
+  return keys.filter(key => !Object.hasOwn(en, key)).map(key => [key, at]);
+});
 const zhOnly = Object.keys(zh).filter((k) => !(k in en));
 // 长得像 ID 键(全小写点分,如 diff.added)却没进 zh.json —— 中文模式下会直接把键名显示出来。
 // 不能靠"没中文字符"来判:en.json 里本来就有 "Agent"、"claude.ai" 这种键即原文的条目。

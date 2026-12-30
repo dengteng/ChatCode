@@ -1,10 +1,13 @@
+import * as devices from "./devices.mjs";
 import { FIXED_CHAT_ID, createFixedChatHistory, localDay } from "./fixed-chat.mjs";
 // Sidecar: 包住 Claude Agent SDK 的 WebSocket 桥。
 // 前端(浏览器/Tauri webview)连 ws://127.0.0.1:8975,每个 session 独立跑一个 SDK query,天然支持并行任务。
 import { runCompactBacklog } from "./compact-backlog.mjs";
 import { createWorktree, finishWorktree } from "./workspace.mjs";
 import { runtimeFor } from "./agent-runtime.mjs";
-import { createWorker, bridgeWorker } from "./remote-worker.mjs";
+import { openProject } from "./project-runtime.mjs";
+import { projectHost } from "./providers.mjs";
+import { createWorker, workerTransport } from "./remote-worker.mjs";
 import { WebSocketServer } from "ws";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { changeChannel, listChannels, probeChannel } from "./channels.mjs";
@@ -1287,6 +1290,7 @@ async function askModel(modelValue, prompt) {
   if (!routeAvailable(modelValue, loadSettings())) throw new Error(tr("渠道或模型不可用，请重新选择"));
   if (isCodex(modelValue)) {
     // shortcut: 超时只是不再等,codex 子进程跑完这一轮自己退;真卡住要杀再给 codexQuery 加 close
+    if (projectHost(modelValue)) throw Error("远程模型仅支持主会话");
     const q = codexQuery({
       prompt: (async function* () { yield { type: "user", message: { role: "user", content: [{ type: "text", text: prompt }] } }; })(),
       options: { cwd: os.tmpdir(), model: modelArg(modelValue), permissionMode: "plan", env: agentEnv() },
@@ -1913,6 +1917,29 @@ async function recordAiTools(sess, q, gen, logFile, id, fresh) {
   }
 }
 
+// Only probe a saved host on explicit selection. Never use a remote model as
+// the implicit default on a different machine or in a local subscription.
+const projectCatalog = new Map();
+async function discoverProjectModels(hostId) {
+  const host = loadSshHosts().find(h => h.id && h.id === hostId);
+  if (!host) throw Error("请选择已保存的 SSH 主机");
+  const link = await openProject(() => workerTransport(host, safeEnv()));
+  try {
+    const rows = link.info.models.filter(m => /^[a-zA-Z0-9._-]+$/.test(m.model)).map(m => ({
+      value: "worker:" + host.id + "/" + m.model, model:m.model,
+      provider: "worker:" + host.id, displayName: String(m.displayName || m.model),
+      channelLabel: "远程 · " + (host.label || host.host),
+      supportedEffortLevels: m.supportedEffortLevels, vision:true,
+      description: "使用远端 Codex，本机命令逐条审批，命令输出会发送到远端",
+    }));
+    if (!rows.length) throw Error("没有可用的远程模型");
+    if (JSON.stringify(loadSshHosts().find(h=>h.id===hostId)) !== JSON.stringify(host))
+      throw Error("设备设置已更改，请重新检测");
+    projectCatalog.set(host.id, rows);
+    return rows;
+  } finally { link.close(); }
+}
+
 async function reportModels(ws, sessionId, q, forSettings = false) {
   await refreshClaudeMenuAuth();
   let claude = [];
@@ -1987,6 +2014,15 @@ async function reportModels(ws, sessionId, q, forSettings = false) {
   if (sessionId === "__home__" && (!claudeAvailable || settings.channelPrefs?.claude) &&
       rows.length && !rows.some(m => m.isDefault || m.value === "default"))
     rows[0] = { ...rows[0], isDefault: true, explicitDefault: true };
+  const selected = sessionId === "__home__" ? settings.defaultModel : cur;
+  const remoteRows = loadSshHosts().flatMap(h => {
+    if (!h.showModels) return [];
+    const models = projectCatalog.get(h.id) || [];
+    if (!h.id || projectHost(selected) !== h.id || models.some(m=>m.value===selected)) return models;
+    return [...models,{value:selected, provider:providerOf(selected), model:modelArg(selected),
+      displayName:modelArg(selected), channelLabel:"远程 · " + (h.label || h.host), vision:true}];
+  });
+  rows.push(...remoteRows);
   broadcast({ type: "models", sessionId, models: rows.map((m) => ({
     ...m, description: m.value === "default" && collabOn("default", loadSettings()) ? tr("Sonnet 5.5 主持 · Opus 顾问 · Haiku 子 agent") : localizeModelDesc(m.description),
     // OpenAI 走转译代理,effort 被翻成 reasoning_effort(只有三档);其他第三方不认 effort,不给档位
@@ -2714,7 +2750,7 @@ function bumpSpend(id, msg) {
 // 自动档遇上 plan 模式提到 xhigh —— 规划不会是简单问题;模型不支持 xhigh 时 CLI 自己降档,降到哪由 syncEffort 报。
 const effortFor = (sess) => sess.effort || (sess.permMode === "plan" ? "xhigh" : null);
 // DeepSeek/GLM 这些 anthropic 兼容端点不认 effort,别给它们塞;OpenAI 由转译代理翻成 reasoning_effort
-const effortProvider = (model) => ["claude", "openai", "codex"].includes(providerOf(model));
+const effortProvider = (model) => !!projectHost(model) || ["claude", "openai", "codex"].includes(providerOf(model));
 // 把档位推给 CLI(apply),再读回 CLI 实际要发的档位(applied.effort:降档之后的值)广播出去。
 // 读回这步不能省:界面上显示 max,CLI 实际按 high 发,用户永远不知道。
 async function syncEffort(sess, id, apply = true, retry = true) {
@@ -2813,10 +2849,36 @@ function spawnAgent(ws, sess, { id, resume }) {
   debugNote(debugFile, `起进程 resume=${resume || "-"}${fork ? " fork(连接器工具有更新)" : ""} cwd=${sess.agentCwd}`);
   // ChatGPT 订阅的模型换引擎:codex-agent.mjs 包出和 query() 同形的对象,下面的选项它只取用得上的
   const runtime = runtimeFor(savedModel);
+  const hostId = projectHost(savedModel);
+  const host = hostId && loadSshHosts().find(h => h.id === hostId);
+  // Only recover text from this local session and this specific Worker.
+  // A fresh context, directory switch or provider switch gets no prior text.
+  const contextId = hostId && (resume || crypto.randomUUID());
+  const localHistory = () => {
+    if (fixedChat) return "";
+    const prior = readLog(id).filter(m => m.projectContext === contextId && ["user","assistant"].includes(m.type));
+    if (prior.at(-1)?.type === "user") prior.pop();
+    const text = prior.slice(-60).map(m => {
+      const blocks = m.message?.content;
+      const body = Array.isArray(blocks) ? blocks.filter(b=>b.type==="text").map(b=>b.text).join("\n") : blocks;
+      return body && JSON.stringify({role:m.type,text:body});
+    }).filter(Boolean).join("\n").slice(-48000);
+    return text && "此前同一项目会话的近期记录，仅供参考：\n" + text;
+  };
+  sess.projectContext = contextId;
   const q = runtime.start({
     prompt: queue,
     options: {
       cwd: sess.agentCwd,
+      ...(hostId && {
+        connect: () => {
+          const current = loadSshHosts().find(h => h.id === hostId);
+          if (!current || ["host","port","username","keyPath"].some(k=>current[k]!==host[k]))
+            throw Error("SSH 配置已更改，请重新选择主机");
+          return workerTransport(host, safeEnv());
+        },
+        localEnv: safeEnv(), history: localHistory,
+      }),
       ...(isCodex(savedModel) && {
         autoTtCenter: hasClaudeTtCenter(),
         onTtCenterAuth: (name, authorizationUrl) => {
@@ -2835,7 +2897,9 @@ function spawnAgent(ws, sess, { id, resume }) {
       // 打断只停当前这一轮,不连坐后台子 agent:不声明的话 CLI 会把它们一起杀掉。单个任务的停止按钮在进程面板(stop_task)
       perTaskStopAffordance: true,
       // Claude 和兼容渠道共享提示，恢复旧会话时也应用当前版本。
-      systemPrompt: isCodex(savedModel)
+      systemPrompt: hostId ? { append: [COMMIT_SUMMARY_INSTRUCTION, NEXT_STEPS_INSTRUCTION, PROGRESS_INSTRUCTION,
+        "项目位于用户本机，所有操作使用 project_shell，每次须用户批准。目录：" + sess.agentCwd].join("\n") }
+        : isCodex(savedModel)
         ? { type: "preset", preset: "claude_code", append: sysAppend }
         : { type: "custom", prompt: `${CHATCODE_AGENT_PROMPT}\n\n${sysAppend}`, snapshot: false },
       ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}), // 打包版必须显式给
@@ -2858,16 +2922,33 @@ function spawnAgent(ws, sess, { id, resume }) {
       // 权限走前端确认:agent 请求 -> 前端弹卡片 -> 用户点允许/拒绝
       // blockedPath/decisionReason 也要带上:被拦是因为"命令没放行"还是"路径在项目外",
       // 决定了用户该点哪个建议(前者加 Bash 规则,后者必须放行目录)
-      canUseTool: (toolName, input, { suggestions, blockedPath, decisionReason } = {}) =>
+      canUseTool: (toolName, input, { suggestions, blockedPath, decisionReason, localProject, signal } = {}) =>
         new Promise((resolve) => {
           // 会话级"自动同意"：直接放行,不排队、不广播卡片(桌面/手机都不弹)。
           // AskUserQuestion 是要人选处理方案的提问卡,永不自动答。
-          if (sess.autoApprove && toolName !== "AskUserQuestion") {
+          if (!localProject && sess.autoApprove && toolName !== "AskUserQuestion") {
             resolve({ behavior: "allow", updatedInput: input });
             return;
           }
           const requestId = crypto.randomUUID();
-          sess.pendingPerms.set(requestId, { resolve, input, toolName });
+          if (localProject) {
+            if (signal.aborted || gen !== sess.generation) return resolve({behavior:"deny"});
+            input = { ...input, localProject: true };
+            const cancel = () => {
+              if (!sess.pendingPerms.delete(requestId)) return;
+              sess.permissionQueue = sess.permissionQueue.filter(q=>q.requestId !== requestId);
+              if (sess.activePermission === requestId) sess.activePermission = null;
+              resolve({behavior:"deny"});
+              broadcast({type:"permission_resolved",sessionId:id,requestId,behavior:"deny"});
+              showNextPermission(ws,sess,id);
+              broadcastIndex();
+            };
+            const timer = setTimeout(cancel, 300000);
+            signal.addEventListener("abort",cancel,{once:true});
+            const done = resolve;
+            resolve = value => { clearTimeout(timer); signal.removeEventListener("abort",cancel); done(value); };
+          }
+          sess.pendingPerms.set(requestId, { resolve, input, toolName, localProject });
           sess.permissionQueue.push({ requestId, toolName, input, suggestions, blockedPath, decisionReason });
           showNextPermission(ws, sess, id);
         }),
@@ -2892,6 +2973,7 @@ function spawnAgent(ws, sess, { id, resume }) {
     try {
       for await (let msg of q) {
         if (gen !== sess.generation) break; // 已被重启,停止转发旧循环消息
+        if (hostId) msg = { ...msg, session_id: contextId, projectContext:contextId };
         if (msg.type === "system" && msg.subtype === "init") {
           // 同一进程每轮都发 init,子 agent 回报后的续跑轮也发。前端要靠它分清「换了进程」和「同进程续跑」:
           // 只有换进程才清后台任务清单。续跑轮也清的话,还有子 agent 在跑,那轮 result 照样被当成全部完成。
@@ -2931,7 +3013,7 @@ function spawnAgent(ws, sess, { id, resume }) {
         if (msg.type === "system" && msg.subtype === "status" && msg.status === "compacting") {
           sess.compacting = true;
         } else if ((msg.type === "system" && (msg.subtype === "compact_boundary" || msg.compact_result === "failed"))
-          || (msg.type === "result" && (msg.is_error || msg.aborted || sess.userInterrupted || sess.cliRuntime === "codex"))) {
+          || (msg.type === "result" && (msg.is_error || msg.aborted || sess.userInterrupted || isCodex(savedModel)))) {
           sess.compacting = false;
         }
         const levelChanged = msg.type === "system" && msg.subtype === "background_tasks_changed";
@@ -3202,7 +3284,7 @@ function deliverUserMessage(ws, m) {
         : collabOpts(selected, settings).main ?? "default";
       notes.push(`[系统提示·本轮模型路由] ${JSON.stringify({ model, channel })}`);
     }
-    const s = sess.ssh?.status === "connected" ? sess.ssh : null;
+    const s = !projectHost(selected) && sess.ssh?.status === "connected" ? sess.ssh : null;
     const prefix = s && `ssh -o ControlPath=${sshSock(m.sessionId)}`
       + (s.port ? ` -p ${s.port}` : "")
       + (s.keyPath ? ` -i ${s.keyPath} -o IdentitiesOnly=yes` : "")
@@ -3222,6 +3304,7 @@ function deliverUserMessage(ws, m) {
   const seedHistory = fixedChat && !isSlashCmd && (sess.fixedChatDay !== chatDay || !sess.q
     || sess.modelRestart || sess.authFailed || (sess.binReal && claudeBinReal() !== sess.binReal))
     ? fixedChatHistory.recent() : null;
+  if (sess.projectContext) userMsg.projectContext = sess.projectContext;
   appendLog(m.sessionId, userMsg, true);
   // 会话列表副标题要"始终显示最新用户消息"(重启后内存无 timeline,得靠 index 落盘)。把这条文本存进 index 并广播。
   {
@@ -3279,7 +3362,7 @@ function deliverUserMessage(ws, m) {
     if (fixedChat && !isSlashCmd) {
       sess.fixedChatDay = chatDay;
     }
-    if (!fixedChat && !isSlashCmd && sess.ssh?.status !== "connected") {
+    if (!fixedChat && !isSlashCmd && (projectHost(selected) || sess.ssh?.status !== "connected")) {
       const project = loadIndex().find((entry) => entry.id === m.sessionId)?.cwd || cwd;
       const memory = projectMemoryContext(project);
       if (memory) notes.push(memory);
@@ -3654,16 +3737,7 @@ if (loadSettings().remoteWorker) void configureWorker(true);
 
 wss.on("connection", (ws, req) => {
   if (req?.url?.startsWith("/worker?")) {
-    // Keep remote streams separate from local session broadcasts.
-    wss.clients.delete(ws);
-    ws.on("error", () => ws.terminate());
-    try {
-      const id = new URL(req.url, "ws://localhost").searchParams.get("host");
-      bridgeWorker(ws, loadSshHosts().find(host => host.id === id), safeEnv());
-    } catch (error) {
-      send(ws, { type: "error", error: error.message });
-      ws.close();
-    }
+    ws.close(1008, "Use local project mode");
     return;
   }
   console.log(`[ws] 客户端接入(当前 ${wss.clients.size} 个)`);
@@ -3684,6 +3758,28 @@ wss.on("connection", (ws, req) => {
   ws.on("message", (raw) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
+    if (m.type === "device_action") {
+      (async () => {
+        if (m.action === "shared") return await devices.shared();
+        if (m.action === "toggle") return await devices.toggle(m.kind,m.enabled);
+        const host=loadSshHosts().find(h=>h.id && h.id===m.hostId);
+        if (!host) throw Error("请先保存设备");
+        if (m.action === "ssh") return await devices.testSSH(host,safeEnv());
+        if (m.action === "probe") return { ports:await devices.diagnose(host) };
+        if (m.action === "export") return { file:await devices.exportClash(host,safeEnv()) };
+        throw Error("未知设备操作");
+      })().then(data=>send(ws,{reqId:m.reqId,ok:true,...data}),
+        e=>send(ws,{reqId:m.reqId,ok:false,error:e.message}));
+      return;
+    }
+    if (m.type === "project_models") {
+      discoverProjectModels(m.hostId).then(models => {
+        send(ws,{reqId:m.reqId,ok:true,models});
+        reportModels(null, "__home__");
+        for (const [sid,sess] of sessions) reportModels(null,sid,sess.q);
+      }, error => send(ws,{reqId:m.reqId,ok:false,error:error.message}));
+      return;
+    }
     if (m.type === "worker_settings") {
       const report = () => send(ws, { reqId: m.reqId, ok: true, enabled: worker.enabled, detail: workerError });
       if (typeof m.enabled !== "boolean") report();
@@ -4203,17 +4299,29 @@ wss.on("connection", (ws, req) => {
         break;
       }
       case "set_model": {
+        if (projectHost(m.model) && !routeAvailable(m.model,loadSettings())) {
+          send(ws,{type:"system_note",sessionId:m.sessionId,text:"SSH 主机不可用，请重新选择"});
+          break;
+        }
         // 落盘所选模型,重开软件后按此启动(否则每次回到 SDK 默认)
         const idx = loadIndex();
         const entry = idx.find((e) => e.id === m.sessionId);
         const prev = entry?.model;
         // Claude 和 codex 的会话 id 互不认:留着旧的,下次 resume 必然失败
-        if (entry) { entry.model = m.model; if (providerOf(prev) !== providerOf(m.model)) entry.sdkSessionId = null; saveIndex(idx); }
+        const changeRuntime = providerOf(prev) !== providerOf(m.model)
+          || (projectHost(prev) && prev !== m.model);
+        if (entry) {
+          entry.model = m.model;
+          if (changeRuntime) entry.sdkSessionId = null;
+          saveIndex(idx);
+        }
         const sess = sessions.get(m.sessionId);
         // 换 provider(如 Claude ↔ DeepSeek)必须带新 env 重启 query —— setModel 只能在同一 provider 内切模型,
         // 且换 provider = 新对话(Claude 的上下文接不到 DeepSeek)。同 provider 内切模型仍走 setModel,保上下文。
-        if (sess && providerOf(prev) !== providerOf(m.model)) {
-          const label = resolvedProvider(providerOf(m.model),loadSettings())?.label ?? providerOf(m.model);
+        if (sess && changeRuntime) {
+          const targetHost = loadSshHosts().find(h=>h.id && h.id===projectHost(m.model));
+          const label = targetHost ? "远程 Codex · " + (targetHost.label || targetHost.host)
+            : resolvedProvider(providerOf(m.model),loadSettings())?.label ?? providerOf(m.model);
           if (m.sessionId !== FIXED_CHAT_ID) broadcast({ type: "system_note", sessionId: m.sessionId, text: tr("🔀 已切换到 {{label}}(换 provider 会开启全新对话)", { label }) });
           // 切换期间的消息先进入队列，等新渠道就绪后由 endTurn 发送。
           sess.running = true;
@@ -4368,12 +4476,12 @@ wss.on("connection", (ws, req) => {
         // 开启时把当下卡着的授权一并放行(否则还得手点一次),并让各端卡片消失
         if (on && sess) {
           for (const [rid, p] of sess.pendingPerms) {
-            if (p.toolName === "AskUserQuestion") continue; // 提问卡保留
+            if (p.localProject || p.toolName === "AskUserQuestion") continue; // 提问卡保留
             p.resolve({ behavior: "allow", updatedInput: p.input });
             sess.pendingPerms.delete(rid);
             broadcast({ type: "permission_resolved", sessionId: m.sessionId, requestId: rid, behavior: "allow" });
           }
-          sess.permissionQueue = sess.permissionQueue.filter((q) => q.toolName === "AskUserQuestion");
+          sess.permissionQueue = sess.permissionQueue.filter((q) => q.input?.localProject || q.toolName === "AskUserQuestion");
           // 仅当"当前显示的卡片"确实被抽干(不再 pending)才清指针并 surface 下一张;
           // 若当前正是提问卡(未被抽干),保持原样,别误清或重复弹出。
           if (sess.activePermission && !sess.pendingPerms.has(sess.activePermission)) {
@@ -4548,14 +4656,18 @@ wss.on("connection", (ws, req) => {
         } else {
           hosts.push({ ...h, id: crypto.randomUUID() });
         }
+        projectCatalog.delete(h.id);
         saveSshHosts(hosts);
-        send(ws, { type: "ssh_hosts", hosts });
+        broadcast({ type:"ssh_hosts", hosts });
+        publishModelMenus();
         break;
       }
       case "ssh_host_delete": {
         const hosts = loadSshHosts().filter((x) => x.id !== m.id);
+        projectCatalog.delete(m.id);
         saveSshHosts(hosts);
-        send(ws, { type: "ssh_hosts", hosts });
+        broadcast({ type:"ssh_hosts", hosts });
+        publishModelMenus();
         break;
       }
       case "ssh_host_test": {
@@ -4565,7 +4677,7 @@ wss.on("connection", (ws, req) => {
         if (h.port) args.push("-p", String(h.port));
         if (h.keyPath) args.push("-i", h.keyPath.replace(/^~/, os.homedir()), "-o", "IdentitiesOnly=yes");
         const target = h.username ? `${h.username}@${h.host}` : h.host;
-        args.push(target, "echo ok");
+        args.push("--",target, "echo ok");
         execFile("ssh", args, { timeout: 15000, env: safeEnv() }, (err, stdout, stderr) => {
           send(ws, { type: "ssh_host_test", id: h.id, ok: !err && /ok/.test(stdout || ""),
             detail: err ? sshErrHint(stderr || err.message || "", h.keyPath) : "" });

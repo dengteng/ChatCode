@@ -500,6 +500,17 @@ export function codexQuery({ prompt, options = {} }) {
   }
   async function onServerRequest(id, method, p) {
     const reply = (result) => send({ id, result });
+    if (method === "item/tool/call" && options.projectTool) {
+      let result;
+      try {
+        if (p.tool !== "project_shell" || p.threadId !== threadId) throw Error("未知项目工具");
+        const call = { type: "tool_use", id: p.callId, name: "Bash", input: { command: p.arguments?.command } };
+        assistant([call]);
+        result = await options.projectTool(call.input.command);
+        userResult([{ type: "tool_result", tool_use_id: p.callId, content: result.text, is_error: !result.success }]);
+      } catch (error) { result = { success: false, text: error.message }; }
+      return reply({ success: result.success, contentItems: [{ type: "inputText", text: result.text }] });
+    }
     switch (method) {
       case "item/commandExecution/requestApproval": {
         const r = await ask("Bash", { command: p.command || items.get(p.itemId)?.command || "", ...(p.reason ? { description: p.reason } : {}) }, p.reason);
@@ -593,9 +604,11 @@ export function codexQuery({ prompt, options = {} }) {
       if (!finished) finish(promptEnded ? null : new Error(`codex 进程意外退出(${sig || code})`));
     });
 
-    const init = await request("initialize", { clientInfo: { name: "chatcode", title: "ChatCode", version: options.clientVersion || "0" }, capabilities: null });
+    const init = await request("initialize", { clientInfo: { name: "chatcode", title: "ChatCode", version: options.clientVersion || "0" }, capabilities: options.projectTool ? { experimentalApi: true } : null });
     send({ method: "initialized" });
     const ver = /\/(\d+\.\d+)/.exec(init?.userAgent || "")?.[1];
+    if (options.projectTool && (!ver || (ver.startsWith("0.") && Number(ver.split(".")[1]) < 179)))
+      throw Error("本地项目模式需要远端 Codex 0.179 或更高版本");
     if (ver && ver !== CODEX_TESTED) options.stderr?.(`[codex] 版本 ${ver},ChatCode 按 ${CODEX_TESTED} 适配\n`);
     const acc = await request("account/read", {});
     if (options.requireSubscription && acc?.account?.type !== "chatgpt") throw new Error("请在执行端用 ChatGPT 登录 Codex");
@@ -615,6 +628,17 @@ export function codexQuery({ prompt, options = {} }) {
       } } : {}),
       ...(options.persistSession === false ? { ephemeral: true } : {}),
       ...(options.systemPrompt?.append ? { developerInstructions: options.systemPrompt.append } : {}) };
+    if (options.projectTool) {
+      common.ephemeral = true;
+      common.isolatedDynamicTools = true;
+      common.baseInstructions = "You are ChatCode, a coding assistant. Only use project_shell for all user workspace operations. Never claim a command ran without its result. Respect refusals. Respond in the user language.";
+      common.environments = [];
+      common.dynamicTools = [{
+        type: "function", name: "project_shell", deferLoading: false,
+        description: "Run a shell command on the user’s LOCAL computer in the selected project after explicit approval. Use for files, edits, git, builds and tests. No persistent shell state.",
+        inputSchema: { type: "object", properties: { command: { type: "string" } }, required: ["command"], additionalProperties: false },
+      }];
+    }
     let t;
     if (options.resume) {
       try { t = await request("thread/resume", { threadId: options.resume, ...common, excludeTurns: true }); }
@@ -706,6 +730,7 @@ export function codexQuery({ prompt, options = {} }) {
     getSettings: async () => ({ applied: { effort } }),
     supportedModels: async () => [],
     mcpServerStatus: async () => ttCenterStatus ? [ttCenterStatus] : [],
+    close: () => { child?.kill(); finish(null); },
     stopTask: async () => {},
   };
 }

@@ -2,6 +2,8 @@ import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState }
 import { useTranslation } from "react-i18next";
 import { Check, ChevronDown, ChevronRight, Search, SlidersHorizontal } from "lucide-react";
 import { modelProvider, modelRow, providerBrand, type ModelInfo } from "../types";
+import { remoteCall } from "../lib/remote";
+import { useStore } from "../store";
 import { ModelLogo } from "./Avatar";
 
 export function capacityLabel(n?: number) {
@@ -16,7 +18,8 @@ type Item = { model: ModelInfo; children?: ModelInfo[]; child?: boolean };
 export const channelName = (m: ModelInfo) => {
   const provider = modelProvider(m);
   return (
-    m.channelLabel || (provider === "codex" ? "ChatGPT" : provider === "claude" ? "Claude Code" : providerBrand(provider))
+    m.channelLabel ||
+    (provider === "codex" ? "ChatGPT" : provider === "claude" ? "Claude Code" : providerBrand(provider))
   );
 };
 const modelId = (m: ModelInfo) => m.resolvedModel || m.model || m.value;
@@ -29,7 +32,8 @@ const modelFamilies = new Map([
   ["deepseek-v4-pro", "DeepSeek V4 Pro"],
   ["deepseek-v4-pro-0813", "DeepSeek V4 Pro"],
 ]);
-const key = (m: ModelInfo) => modelFamilies.get(modelId(m).toLowerCase()) ?? modelId(m);
+const key = (m: ModelInfo) =>
+  m.value.startsWith("worker:") ? m.value : (modelFamilies.get(modelId(m).toLowerCase()) ?? modelId(m));
 
 // 只按模型 ID 和已知别名归组。用户可编辑显示名。
 export function groupRoutes(models: ModelInfo[], filter: string, expanded: string) {
@@ -68,9 +72,51 @@ export const ModelRoutes = forwardRef<RouteKeys, Props>(function ModelRoutes(
   ref,
 ) {
   const { t } = useTranslation();
+  const { state, listSshHosts } = useStore();
+  const [pending, setPending] = useState<ModelInfo>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    listSshHosts();
+  }, []);
+  const visible = state.sshHosts.filter((h) => h.id && h.showModels);
+  const hostKey = JSON.stringify(visible);
+  useEffect(() => {
+    let disposed = false;
+    setError("");
+    setLoading(false);
+    const missing = visible.filter(
+      (h) => !models.some((m) => m.provider === "worker:" + h.id && m.supportedEffortLevels),
+    );
+    if (!missing.length) return;
+    setLoading(true);
+    Promise.all(
+      missing.map(async (h) => {
+        try {
+          await remoteCall({ type: "project_models", hostId: h.id });
+          return "";
+        } catch (e) {
+          return (h.label || h.host) + " · " + String(e);
+        }
+      }),
+    ).then((errors) => {
+      if (!disposed) {
+        setLoading(false);
+        setError(errors.filter(Boolean).join(" · "));
+      }
+    });
+    return () => {
+      disposed = true;
+    };
+  }, [hostKey]);
   const [filter, setFilter] = useState("");
   const [expanded, setExpanded] = useState(current ? key(current) : "");
-  const rows = useMemo(() => groupRoutes(models, filter, expanded), [models, filter, expanded]);
+  const rows = useMemo(() => {
+    const available = models.filter(
+      (m) => !m.value.startsWith("worker:") || visible.some((h) => m.provider === "worker:" + h.id),
+    );
+    return groupRoutes(available, filter, expanded);
+  }, [models, hostKey, filter, expanded]);
   const [cursor, setCursor] = useState(() =>
     Math.max(
       0,
@@ -83,12 +129,20 @@ export const ModelRoutes = forwardRef<RouteKeys, Props>(function ModelRoutes(
     selected.current?.scrollIntoView({ block: "nearest" });
   }, [idx, expanded]);
   function activate(item: Item, i: number) {
+    if (item.model.value.startsWith("worker:") && current?.value !== item.model.value) {
+      setPending(item.model);
+      return;
+    }
     if (!item.children) return choose(item.model.value);
     const id = key(item.model);
     setExpanded(id === expanded ? "" : id);
     setCursor(rows.slice(0, i).filter((r) => !r.child).length);
   }
   function handle(k: string) {
+    if (pending) {
+      if (k === "Escape") setPending(undefined);
+      return true;
+    }
     if (k === "Escape") {
       close();
       return true;
@@ -102,6 +156,19 @@ export const ModelRoutes = forwardRef<RouteKeys, Props>(function ModelRoutes(
     return true;
   }
   useImperativeHandle(ref, () => ({ handle }));
+  if (pending)
+    return (
+      <div className="project-confirm">
+        <strong>
+          {pending.displayName} · {channelName(pending)}
+        </strong>
+        <p>{t("消息、附件、项目记忆和命令输出将发送到远端。命令在本机逐条审批，可访问项目以外的文件。")}</p>
+        <div className="route-head">
+          <button onClick={() => setPending(undefined)}>{t("取消")}</button>
+          <button onClick={() => choose(pending.value)}>{t("使用远程模型")}</button>
+        </div>
+      </div>
+    );
   return (
     <>
       <div className="route-head">
@@ -125,6 +192,16 @@ export const ModelRoutes = forwardRef<RouteKeys, Props>(function ModelRoutes(
           {t("管理渠道")}
         </button>
       </div>
+      {visible.length > 0 && (
+        <div className="project-route">
+          <small>{loading ? t("正在连接…") : t("远程模型 · 本机执行，逐条审批")}</small>
+        </div>
+      )}
+      {error && (
+        <div className="project-route-error" role="alert">
+          {error}
+        </div>
+      )}
       <div className="palette-scroll">
         {rows.map((r, i) => {
           const m = r.model,
@@ -136,8 +213,10 @@ export const ModelRoutes = forwardRef<RouteKeys, Props>(function ModelRoutes(
             <button
               key={(r.children ? "group:" : "route:") + m.value}
               ref={idx === i ? selected : undefined}
-              className={"palette-item model-item route-item" + (idx === i ? " sel" : "") + (r.child ? " child" : "")}
-              title={r.child ? routeName : r.children ? family ?? row.name : m.description || m.model}
+              className={
+                "palette-item model-item route-item" + (idx === i ? " sel" : "") + (r.child ? " child" : "")
+              }
+              title={r.child ? routeName : r.children ? (family ?? row.name) : m.description || m.model}
               aria-expanded={r.children ? open : undefined}
               onMouseEnter={() => setCursor(i)}
               onMouseDown={(e) => {
@@ -164,7 +243,9 @@ export const ModelRoutes = forwardRef<RouteKeys, Props>(function ModelRoutes(
                   <b className="model-name">{(r.children && family) || row.name}</b>
                   {row.note && <span className="muted">({row.note})</span>}
                   <small className="route-label">
-                    {r.children ? t("{{n}} 个渠道", { n: new Set(r.children.map(modelProvider)).size }) : channelName(m)}
+                    {r.children
+                      ? t("{{n}} 个渠道", { n: new Set(r.children.map(modelProvider)).size })
+                      : channelName(m)}
                   </small>
                 </>
               )}
@@ -174,7 +255,7 @@ export const ModelRoutes = forwardRef<RouteKeys, Props>(function ModelRoutes(
                 ) : (
                   <ChevronRight size={14} />
                 )
-              ) : m === current ? (
+              ) : m.value === current?.value ? (
                 <Check aria-label={t(" · 当前")} size={14} />
               ) : (
                 <span className="route-check" />
@@ -182,7 +263,9 @@ export const ModelRoutes = forwardRef<RouteKeys, Props>(function ModelRoutes(
             </button>
           );
         })}
-        {!rows.length && <div className="palette-item muted">{filter ? t("没有匹配的模型") : t("暂无可用模型")}</div>}
+        {!rows.length && (
+          <div className="palette-item muted">{filter ? t("没有匹配的模型") : t("暂无可用模型")}</div>
+        )}
       </div>
       {rows.some((r) => r.child) && <div className="palette-hint">{t("输入 / 输出单价，每百万 tokens")}</div>}
     </>

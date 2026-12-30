@@ -1260,7 +1260,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             } });
             // "自动同意"在这里落地(而不是在界面里),后台会话——没被打开、没在渲染——才同样生效。
             // AskUserQuestion 是要人选处理方案的提问卡,永远不自动答。
-            if (stateRef.current.autoAllow[m.sessionId] && m.toolName !== "AskUserQuestion") {
+            if (stateRef.current.autoAllow[m.sessionId] && !m.input?.localProject && m.toolName !== "AskUserQuestion") {
               autoAllowNow(m.sessionId, m.requestId);
               break;
             }

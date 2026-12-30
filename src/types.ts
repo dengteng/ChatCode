@@ -401,7 +401,7 @@ export interface AuthStatus {
   browsers?: { id: string; label: string }[]; // 本机可选的调试浏览器(sidecar 探测)
 }
 // 设置:全局 SSH 主机预设(独立于会话,可复用)
-export interface SshHost { id?: string; label?: string; host: string; username?: string; port?: string; keyPath?: string }
+export interface SshHost { showModels?: boolean; socksPort?: string; httpPort?: string; id?: string; label?: string; host: string; username?: string; port?: string; keyPath?: string }
 
 // upstreamAuthor:上游远程分支最新提交的作者名(远程那头"谁最后动的")
 // gone:配了上游但远程分支已被删(git 的 [gone]),此时 ahead/behind 都是 0,不单独标会伪装成"已同步"

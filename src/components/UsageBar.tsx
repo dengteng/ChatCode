@@ -40,7 +40,11 @@ export function UsageBar({ session, auto, mode, onPreset, onCompact }:
       </div>
       {/* 挪出 usage-bar(它有 max-width 上限),靠 margin-left:auto 顶到输入框右缘。
           闲聊会话也能调工具(搜索/命令等)触发授权,权限档位一样适用。 */}
-      <PermPicker mode={mode} auto={auto} onPreset={onPreset} />
+      {prov.startsWith("worker:") ?
+        <select className="perm-picker" value={mode === "plan" ? "plan" : "ask"} onChange={e=>onPreset(e.target.value)}>
+          <option value="ask">{t("本机逐条审批")}</option>
+          <option value="plan">{t("规划 · 禁用命令")}</option>
+        </select> : <PermPicker mode={mode} auto={auto} onPreset={onPreset} />}
     </>
   );
 }

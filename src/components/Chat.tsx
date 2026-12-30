@@ -1,4 +1,3 @@
-import { RemoteAgent } from "./RemoteAgent";
 import { WorkspaceTabs } from "./WorkspaceTabs";
 import { createContext, Fragment, useContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, isValidElement, type ComponentProps, type ReactNode } from "react";
 import { GitFork, GitBranch, GitCompare, ChevronRight, ChevronDown, Folder, FolderOpen, ExternalLink, FileText, MousePointer2, Server, Puzzle, Plug, ArrowDown, Wrench, Check, Copy, X, CircleHelp, Lock, Image as ImageIcon, MessageSquare, Ban, Pin, Pencil, TriangleAlert, Loader2, Brain, RotateCcw, CornerDownRight, Paperclip, Reply, Star, ListChecks, Share2, Search } from "lucide-react";
@@ -793,7 +792,6 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
   const [showSshConfig, setShowSshConfig] = useState(false);
   const [showCommit, setShowCommit] = useState(false); // 顶栏 commit 弹窗
   const [showGitMap, setShowGitMap] = useState(false); // 顶栏 关联 Git 仓库弹窗(本地非 git 目录时)
-  const [workerHost, setWorkerHost] = useState<typeof state.sshHosts[number]>();
   const [sshPick, setSshPick] = useState(false); // 目录栏 ▾:本地 / SSH 主机切换菜单
   const [directoryBar, setDirectoryBar] = useState<HTMLDivElement | null>(null);
   const [bindDir, setBindDir] = useState<string | null>(null); // 闲聊会话选了目录、待确认(有历史会重开上下文)
@@ -1185,11 +1183,6 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
                         </button>}
                       </>}
                   <div className="ssh-pick-sep" />
-                  {state.sshHosts.filter(h => h.id).map(h =>
-                    <button key={h.id} className="ssh-pick-item" {...btnPress(() => { setSshPick(false); setWorkerHost(h); })}>
-                      <b><Server size={13} /> {t("远程 Agent")} · {h.label || h.host}</b>
-                      <span className="muted">Codex</span>
-                    </button>)}
                   {state.sshHosts.length === 0
                     ? <div className="ssh-pick-empty">
                         <div className="muted">{t("还没有 SSH 配置")}</div>
@@ -1525,7 +1518,6 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
           <Composer session={session} onChannels={()=>onOpenSettings("channels")} />
         </>;
       })()}
-      {workerHost && <RemoteAgent host={workerHost} close={() => setWorkerHost(undefined)} />}
       {showSshConfig && <SshConfig current={session.ssh} onClose={() => setShowSshConfig(false)} onSave={(config) => { configureSsh(session.id, config); setShowSshConfig(false); }} />}
     </div>
     </SshCtx.Provider>
@@ -2700,7 +2692,8 @@ export function PermissionCard({ item, cwd, onPermission }: {
   return (
     <div className="perm-card" tabIndex={0} ref={ref} onKeyDown={onKey}>
       <div>{t("agent 请求执行 {{tool}}", { tool: item.toolName })}</div>
-      <pre>{summarizeInput(item.toolName, item.input) || JSON.stringify(item.input)}</pre>
+      {item.input?.localProject && <strong>{item.input.description}</strong>}
+      <pre>{item.input?.localProject ? item.input.command : summarizeInput(item.toolName, item.input) || JSON.stringify(item.input)}</pre>
       {/* 被拦是因为路径在项目目录之外:此时加命令规则没用,必须放行目录 */}
       {item.blockedPath && (
         <div className="perm-blocked"><TriangleAlert size={13} /> {t("{{path}} 在项目目录之外 —— 只加命令规则挡不住这个,需放行目录", { path: item.blockedPath })}</div>

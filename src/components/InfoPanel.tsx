@@ -109,10 +109,18 @@ export function InfoPanel({ session, tab: requestedTab, setTab, memoryTarget, on
     toast(t("{{name}} 停掉后立刻又起来了 —— 有父进程或守护在拉它,要停得先停掉那个(如 nodemon / supervisor / docker 重启策略 / 浏览器主进程)", { name: back.join("、") }), "error");
   }, [git]);
 
-  const reportKills = (rs: PromiseSettledResult<unknown>[], noun: string) => {
+  const reportKills = (rs: PromiseSettledResult<unknown>[], kind: "process" | "port") => {
     const bad = rs.filter((r) => r.status === "rejected") as PromiseRejectedResult[];
-    if (!bad.length) toast(t("已停止 {{n}} 个{{noun}}", { n: rs.length, noun }));
-    else toast(t("{{n}} 个{{noun}}没停下:{{why}}", { n: bad.length, noun, why: [...new Set(bad.map((b) => String(b.reason)))].join("；") }), "error");
+    if (!bad.length) {
+      toast(kind === "process"
+        ? t("已停止 {{count}} 个进程", { count: rs.length })
+        : t("已释放 {{count}} 个端口", { count: rs.length }));
+    } else {
+      const details = { count: bad.length, why: [...new Set(bad.map((b) => String(b.reason)))].join("；") };
+      toast(kind === "process"
+        ? t("{{count}} 个进程未能停止：{{why}}", details)
+        : t("{{count}} 个端口未能释放：{{why}}", details), "error");
+    }
     refreshRuntime();
   };
   // 逐行的「停止」同理:失败要出声。这里等的是 Rust 的"确认真停了"才 resolve,所以刷新一次就够。
@@ -131,14 +139,14 @@ export function InfoPanel({ session, tab: requestedTab, setTab, memoryTarget, on
     const names = procs.map((p) => p.name);
     Promise.allSettled(procs.map(stopProc)).then((rs) => {
       markKilled(names.filter((_, i) => rs[i].status === "fulfilled")); // 只盯杀成功的:失败的已经有各自的报错
-      reportKills(rs, t("进程"));
+      reportKills(rs, "process");
     });
     setConfirmKill(null);
   };
   const stopAllPorts = () => {
     Promise.allSettled(allPorts.map((port) => invoke("kill_port", { port: String(port) }))).then((rs) => {
       markKilled(allPorts.filter((_, i) => rs[i].status === "fulfilled").map(String));
-      reportKills(rs, t("端口"));
+      reportKills(rs, "port");
     });
     setConfirmKill(null);
   };
