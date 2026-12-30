@@ -26,6 +26,11 @@
   `src-tauri/target/aarch64-apple-darwin/release/bundle/macos/ChatCode.app`。
 - 签名身份**不写进 `tauri.conf.json` / `package.json`**（会把开发者真名 + 证书 ID 提交进仓库）。
 
+## 分发隐私与用户隔离
+- 所有账号、订阅、API 密钥、SSH 主机及工作区只从当前用户的运行时配置读取。远程 Worker 默认关闭，仅在用户主动开启后使用执行端自己的账号。严禁内置开发者的私有配置、绝对目录、会话和记忆。
+- Tauri 构建前检查资源清单和输入，Rust 编译通过仓库的 Cargo 配置映射个人路径。执行上方签名命令后必须运行 `npm run check:privacy`，其他架构用 `node scripts/privacy-check.mjs app "<应用路径>"`。保留本次 Cargo 构建缓存以核对内嵌资源。
+- 检查失败或资源无法核对时不得交付、上传或公证。定位源头后修复并重新生成，禁止打印秘密或跳过检查。正常签名证书身份及公开服务地址可见，不得因此取消签名。
+
 ## 功能改动要过各家模型（重要）
 - 只管 ChatCode 本身（本仓库）的功能改动；用 ChatCode 开发别的项目时不适用。
 - ChatCode 每个功能改动，打包前都要用各厂商模型实测一遍：

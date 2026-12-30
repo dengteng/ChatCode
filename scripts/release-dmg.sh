@@ -34,7 +34,7 @@ VERSION="$(node -p "require('./package.json').version")"
 IDENT="$(security find-identity -v -p codesigning | awk -F'"' '/Developer ID Application/{print $2; exit}')"
 [ -n "$IDENT" ] || { echo "钥匙串里没有 Developer ID Application 证书。见本文件顶部前置步骤 1。"; exit 1; }
 export APPLE_SIGNING_IDENTITY="$IDENT"
-echo "==> 签名身份: $IDENT"
+echo "==> 已选择 Developer ID 签名证书"
 
 # --- 2. 公证凭据(先验,别等构建完 8 分钟才发现没配)------------------------
 PROFILE="${NOTARY_PROFILE:-chatcode-notary}"
@@ -49,6 +49,8 @@ fi
 
 rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null
 DMGS=""
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/chatcode-release.XXXXXXXX")"
+trap 'rm -rf "$STAGE"' EXIT
 
 for ARCH in $ARCHS; do
   # 三张表对齐:rust target / 内置 node 的架构名 / dmg 文件名后缀。
@@ -71,6 +73,7 @@ for ARCH in $ARCHS; do
   export NODE_ARCHS
   echo "==> 构建 $SUFFIX($TARGET,内置 node: $NODE_ARCHS)"
   npx tauri build --target "$TARGET"
+  node scripts/privacy-check.mjs app "$APP"
 
   # 公证要求 hardened runtime。tauri 默认带,但签错了这里就早死,别扔给公证服务猜。
   codesign -dvvv "$APP" 2>&1 | grep -q "Authority=Developer ID Application" \
@@ -88,19 +91,20 @@ for ARCH in $ARCHS; do
   # --- 4. 公证 .app,并把票据装订进去 --------------------------------------
   # 装订到 .app 上:用户把 app 拖出 dmg 后即使断网,Gatekeeper 也能就地验票。
   echo "==> 公证 .app($SUFFIX)"
-  ditto -c -k --keepParent "$APP" "/tmp/$APP_NAME-notarize.zip"
-  xcrun notarytool submit "/tmp/$APP_NAME-notarize.zip" $NOTARY_ARGS --wait
+  ditto -c -k --keepParent "$APP" "$STAGE/$SUFFIX.zip"
+  xcrun notarytool submit "$STAGE/$SUFFIX.zip" $NOTARY_ARGS --wait
   xcrun stapler staple "$APP"
 
   # --- 5. 出 dmg,再签、再公证、再装订 -------------------------------------
   # dmg 本身也要过 Gatekeeper —— 里面的 app 合法不代表这张盘合法。
   # hdiutil 而不是 tauri 的 dmg target:后者用 AppleScript 驱动 Finder 美化窗口,无 GUI 授权时 -1712 超时。
   echo "==> 出 dmg($SUFFIX)"
-  mkdir -p release "/tmp/$APP_NAME-dmg"
-  rm -rf "/tmp/$APP_NAME-dmg"/*
-  cp -R "$APP" "/tmp/$APP_NAME-dmg/"
-  ln -s /Applications "/tmp/$APP_NAME-dmg/Applications"   # 让用户能直接拖过去
-  hdiutil create -volname "$APP_NAME" -srcfolder "/tmp/$APP_NAME-dmg" -ov -format UDZO "$DMG"
+  DISK="$STAGE/$SUFFIX"
+  mkdir -p release "$DISK"
+  cp -R "$APP" "$DISK/"
+  node scripts/privacy-check.mjs app "$DISK/$APP_NAME.app"
+  ln -s /Applications "$DISK/Applications"
+  hdiutil create -volname "$APP_NAME" -srcfolder "$DISK" -ov -format UDZO "$DMG"
   codesign --force --sign "$IDENT" "$DMG"
   xcrun notarytool submit "$DMG" $NOTARY_ARGS --wait
   xcrun stapler staple "$DMG"

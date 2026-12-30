@@ -1,0 +1,4 @@
+[build]
+rustc-wrapper = "scripts/rustc-private.sh"
+# Invalidate dependencies built before path remapping was enabled.
+rustflags = ["--remap-path-prefix=/private/var/folders=/tmp/build"]

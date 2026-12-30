@@ -274,8 +274,9 @@ export async function readCodexRateLimits(opts) {
 // 设置页「大模型账号」里 ChatGPT 那一行。installed 只看找不找得到 codex,起不来也算装了(状态显示未登录)。
 const PLAN = { free: "Free", go: "Go", plus: "Plus", pro: "Pro", prolite: "Pro Lite", promax: "Pro Max", team: "Team", business: "Business", enterprise: "Enterprise", edu: "Edu" };
 export async function readCodexAccount(opts = {}) {
-  if (!(opts.codexBin || findCodex())) return { installed: false, loggedIn: false, method: "", version: "" };
-  const r = await codexRpc([["account/read"], ["model/list", {}]], { ...opts, stop: (i, res) => i === 0 && !res?.account });
+  const codexBin = opts.codexBin || findCodex();
+  if (!codexBin) return { installed: false, loggedIn: false, method: "", version: "" };
+  const r = await codexRpc([["account/read"], ["model/list", {}]], { ...opts, codexBin, stop: (i, res) => i === 0 && !res?.account });
   const acc = r?.results[0]?.account;
   const version = /\/(\d+\.\d+\.\d+)/.exec(r?.userAgent || "")?.[1] || "";
   if (!acc) return { installed: true, loggedIn: false, method: "", version };
@@ -345,6 +346,7 @@ export function codexQuery({ prompt, options = {} }) {
   const openText = new Set(); // 正在流式输出的 agentMessage
   let lastText = "", turnT0 = 0;
   let rateLimits = null; // 最近一份额度快照(滚动更新要合并进它)
+  let interruptPending = false;
   let inTurn = false; // 本轮的 result 已发过就不再发(压缩可能既报 thread/compacted 又报 turn/completed)
   let retryCount = 0; // 本轮无上限重连的计数(codex 断网文案不带 N/M)
   const sid = () => threadId || "";
@@ -564,6 +566,8 @@ export function codexQuery({ prompt, options = {} }) {
         approvalPolicy: m.approvalPolicy, sandboxPolicy: sandboxPolicy(m.sandbox),
       });
       turnId = r?.turn?.id ?? null;
+      if (interruptPending && turnId && inTurn) await request("turn/interrupt", { threadId, turnId });
+      interruptPending = false;
     }
     await done;
   }
@@ -594,6 +598,7 @@ export function codexQuery({ prompt, options = {} }) {
     const ver = /\/(\d+\.\d+)/.exec(init?.userAgent || "")?.[1];
     if (ver && ver !== CODEX_TESTED) options.stderr?.(`[codex] 版本 ${ver},ChatCode 按 ${CODEX_TESTED} 适配\n`);
     const acc = await request("account/read", {});
+    if (options.requireSubscription && acc?.account?.type !== "chatgpt") throw new Error("请在执行端用 ChatGPT 登录 Codex");
     if (!acc?.account && acc?.requiresOpenaiAuth) throw new Error("Codex 未登录。在终端运行 codex login 登录 ChatGPT 账号,然后重连。");
     if (options.onRateLimits) request("account/rateLimits/read", {}).then((r) => {
       if (r?.rateLimits) { rateLimits = r.rateLimits; options.onRateLimits(rateLimits); }
@@ -665,7 +670,10 @@ export function codexQuery({ prompt, options = {} }) {
         wake = null;
       }
     },
-    interrupt: async () => { if (threadId && turnId) await request("turn/interrupt", { threadId, turnId }); },
+    interrupt: async () => {
+      if (threadId && turnId) await request("turn/interrupt", { threadId, turnId });
+      else if (options.requireSubscription) interruptPending = true;
+    },
     setModel: async (m) => {
       if (model !== (m || null)) {
         lastInput = null;

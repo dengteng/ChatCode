@@ -1,3 +1,4 @@
+import { WorkerSetting } from "./RemoteAgent";
 import { Blocks, Bookmark, Brain, Bell, Cpu, GitFork, Info, Network, Palette, SquareTerminal, UserRound } from "lucide-react";
 import { isGlass } from "../glass";
 import { GlassCards, GlassAppearance, type GlassControls } from "./GlassAppearance";
@@ -689,6 +690,7 @@ function SshTab() {
   }
   return (
     <section className="settings-section">
+      <WorkerSetting />
       <div className="settings-section-head"><h4>{t("SSH 主机预设")}</h4><button className="primary" {...btnPress(() => setEditing({ host: "" }))}><Plus size={14} /> {t("新增")}</button></div>
       {state.sshHosts.length === 0 && !editing && <p className="muted">{t("暂无预设。新增后可在会话里快速复用。")}</p>}
       <div className="ssh-host-list">

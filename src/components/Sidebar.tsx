@@ -458,7 +458,7 @@ export function Sidebar({ onSearch, onOpenSettings, update, onShowUpdate }:
             </label>
             {!casual && (
               <label>{t("本地目录")}
-                <div className="workspace-path"><input autoFocus value={cwd} placeholder={t("例如 /Users/tou/MyProject")}
+                <div className="workspace-path"><input autoFocus value={cwd} placeholder={t("例如 /Projects/MyProject")}
                   onChange={(e) => setCwd(e.target.value)} onKeyDown={(e) => e.key === "Enter" && createWorkspaceSession()} />
                   <button onMouseDown={(e) => { if (e.button === 0) { e.preventDefault(); chooseFolder(); } }}>{t("选择…")}</button></div>
               </label>

@@ -22,7 +22,8 @@ if (process.argv[2] === "--fake") {
       if (m.id != null && !m.method) { waits.get(m.id)?.(m.result); continue; }
       if (m.method === "initialize") out({ id: m.id, result: { userAgent: "chatcode/0.177.4 (test)" } });
       else if (m.method === "account/read") out({ id: m.id, result: { account: { type: "chatgpt", email: "a@b.c", planType: "plus" }, requiresOpenaiAuth: true } });
-      else if (m.method === "thread/start") {
+      else if (m.method === "thread/start" || m.method === "thread/resume") {
+        if (m.method === "thread/resume") assert.equal(m.params.threadId, T);
         assert.equal(m.params.config?.model_context_window, 872000);
         out({ id: m.id, result: { thread: { id: T, model: "gpt-x" }, model: "gpt-x" } });
       }

@@ -3,6 +3,8 @@ import { FIXED_CHAT_ID, createFixedChatHistory, localDay } from "./fixed-chat.mj
 // 前端(浏览器/Tauri webview)连 ws://127.0.0.1:8975,每个 session 独立跑一个 SDK query,天然支持并行任务。
 import { runCompactBacklog } from "./compact-backlog.mjs";
 import { createWorktree, finishWorktree } from "./workspace.mjs";
+import { runtimeFor } from "./agent-runtime.mjs";
+import { createWorker, bridgeWorker } from "./remote-worker.mjs";
 import { WebSocketServer } from "ws";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { changeChannel, listChannels, probeChannel } from "./channels.mjs";
@@ -2810,7 +2812,8 @@ function spawnAgent(ws, sess, { id, resume }) {
   const fork = !!resume && aiToolsStale(idxEntry); // 见 aiToolsStale
   debugNote(debugFile, `起进程 resume=${resume || "-"}${fork ? " fork(连接器工具有更新)" : ""} cwd=${sess.agentCwd}`);
   // ChatGPT 订阅的模型换引擎:codex-agent.mjs 包出和 query() 同形的对象,下面的选项它只取用得上的
-  const q = (isCodex(savedModel) ? codexQuery : query)({
+  const runtime = runtimeFor(savedModel);
+  const q = runtime.start({
     prompt: queue,
     options: {
       cwd: sess.agentCwd,
@@ -2871,7 +2874,7 @@ function spawnAgent(ws, sess, { id, resume }) {
     },
   });
   sess.q = q;
-  sess.cliRuntime = isCodex(savedModel) ? "codex" : "claude";
+  sess.cliRuntime = runtime.id;
   sess.binReal = isCodex(savedModel) ? null : claudeBinReal(); // 见 deliverUserMessage:CLI 自更新后据此换进程
   sess.bgTasks = []; // 后台任务清单是 CLI 进程级的:换了进程就清零,等新进程自己再报
   sess.bgServices = []; sess.bgWatch = []; sess.bgServicesSig = "";
@@ -3184,7 +3187,7 @@ function deliverUserMessage(ws, m) {
   // per-message 注入只影响当前这条新消息,之前的历史前缀照样命中。
   // 斜杠命令(/compact、/code-review high …)整条会被 CLI 当命令行解析,命令名之后的内容就是参数 ——
   // 给 /compact 尾巴上挂一段 git 状态,就变成"照这段状态去压缩上下文"。这类消息一律原样发,不注入任何东西。
-  // 用 (\s|$) 收尾:绝对路径开头的普通消息("/Users/tou/x 这个文件…")不会被误判成命令。
+  // 用 (\s|$) 收尾:绝对路径开头的普通消息("/Users/example/x 这个文件…")不会被误判成命令。
   const body = Array.isArray(m.content) ? m.content : [{ type: "text", text: String(m.content ?? "") }];
   const isSlashCmd = body.length === 1 && body[0]?.type === "text"
     && /^\/[a-zA-Z][\w-]*(\s|$)/.test(String(body[0].text || "").trim());
@@ -3638,7 +3641,31 @@ async function channelAction({ action, draft }) {
   return { id };
 }
 
-wss.on("connection", (ws) => {
+const worker = createWorker(DATA_DIR, agentEnv());
+let workerError = "";
+async function configureWorker(enabled) {
+  try {
+    if (enabled) await worker.enable();
+    else worker.disable();
+    workerError = "";
+  } catch (error) { workerError = error.message; }
+}
+if (loadSettings().remoteWorker) void configureWorker(true);
+
+wss.on("connection", (ws, req) => {
+  if (req?.url?.startsWith("/worker?")) {
+    // Keep remote streams separate from local session broadcasts.
+    wss.clients.delete(ws);
+    ws.on("error", () => ws.terminate());
+    try {
+      const id = new URL(req.url, "ws://localhost").searchParams.get("host");
+      bridgeWorker(ws, loadSshHosts().find(host => host.id === id), safeEnv());
+    } catch (error) {
+      send(ws, { type: "error", error: error.message });
+      ws.close();
+    }
+    return;
+  }
   console.log(`[ws] 客户端接入(当前 ${wss.clients.size} 个)`);
   // 断连要留证据:以前这里只挂 message,客户端掉线 sidecar 一声不吭,事后查不出是谁先断的。
   // error 更要紧 —— ws 实例上没人听 'error',node 会把它抛成未捕获异常,一次就掀掉整个 sidecar。
@@ -3657,6 +3684,15 @@ wss.on("connection", (ws) => {
   ws.on("message", (raw) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
+    if (m.type === "worker_settings") {
+      const report = () => send(ws, { reqId: m.reqId, ok: true, enabled: worker.enabled, detail: workerError });
+      if (typeof m.enabled !== "boolean") report();
+      else configureWorker(m.enabled).then(() => {
+        if (!workerError) saveSettings({ ...loadSettings(), remoteWorker: worker.enabled });
+        report();
+      }).catch(error => send(ws, { reqId: m.reqId, ok: false, error: error.message }));
+      return;
+    }
     if (m.type === "channel_action") {
       channelAction(m).then(
         data => send(ws, { reqId: m.reqId, ok: true, ...data }),
