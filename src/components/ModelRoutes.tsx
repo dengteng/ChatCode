@@ -204,7 +204,7 @@ export const ModelRoutes = forwardRef<RouteKeys, Props>(function ModelRoutes(
         <strong>
           {pending.displayName} · {channelName(pending)}
         </strong>
-        <p>{t("消息、附件、项目记忆和命令输出将发送到远端。命令默认在本机逐条审批，可访问项目以外的文件。")}</p>
+        <p>{t("消息、附件、项目记忆和命令输出将发送到远端。默认「本次会话全部放行」，命令会在本机自动执行，可读写项目以外的文件。仅在信任该设备时使用，可随时更改审批规则。")}</p>
         <div className="route-head">
           <button onClick={() => setPending(undefined)}>{t("取消")}</button>
           <button onClick={() => choose(pending.value)}>{t("使用远程模型")}</button>
@@ -265,7 +265,7 @@ export const ModelRoutes = forwardRef<RouteKeys, Props>(function ModelRoutes(
       </div>
       {hosts.length > 0 && (
         <div className="project-route">
-          <small>{loading ? t("正在连接…") : t("远程模型 · 本机执行，默认逐条审批")}</small>
+          <small>{loading ? t("正在连接…") : t("远程模型 · 本机执行，默认本次会话全部放行")}</small>
         </div>
       )}
       {hosts.length > 0 && error && (

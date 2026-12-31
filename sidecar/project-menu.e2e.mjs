@@ -28,7 +28,7 @@ const worker = createWorker(
     discover: async () => ({ models: [{ model: "gpt-test", displayName: "GPT Test" },
       { model: route, raw: "deepseek-flash", channel: "DeepSeek", vision: false }] }),
     start({ options, prompt }) {
-      assert.equal(options.model, route);
+      assert([route, "gpt-test"].includes(options.model));
       return {
         applyFlagSettings: async () => {},
         async *[Symbol.asyncIterator]() {
@@ -72,6 +72,8 @@ try {
   await new Promise((r) => setTimeout(r, 1500));
   ws = new WebSocket("ws://127.0.0.1:" + port + "/?token=" + key);
   const out = (m) => ws.send(JSON.stringify(m));
+  const presets = ["plan", "ask", "all"];
+  let preset = presets.shift();
   let sid,
     turns = 0, requests = 0, granted = false, revoked = false,
     selected = false,
@@ -88,22 +90,26 @@ try {
         assert.equal(m.models[1].value, "worker:test/" + route);
         assert.equal(m.models[1].vision, false);
         assert.equal(m.models[1].model, "deepseek-flash");
-        out({ type: "create_session", cwd, model: m.models[1].value });
+        out({ type: "create_session", cwd, model: m.models[1].value, projectPreset: preset });
       }
       if (m.type === "session_created") {
         sid = m.sessionId;
+        assert.equal(m.projectApproval, preset === "all" ? "worker:test/" + route : null);
         out({ type: "get_models", sessionId: sid });
-        // A stale confirmation for another model must not grant anything.
-        out({ type: "allow_project_session", sessionId: sid, model: "worker:test/gpt-test" });
         out({ type: "user_message", sessionId: sid, content: [{ type: "text", text: "TEST" }] });
       }
       if (!sid || m.sessionId !== sid) return;
       if (m.type === "models") listed = m.models.some((row) => row.channelLabel === "远程 · Sample · DeepSeek");
       if (m.type === "permission_request") {
         assert(m.input.localProject);
+        if (preset === "ask") {
+          out({ type: "permission_response", sessionId: sid, requestId: m.requestId, behavior: "allow" });
+          return;
+        }
+        assert.equal(preset, "all");
         requests++;
-        assert.notEqual(turns, 2, "session grant should cover subsequent commands");
-        if (turns === 1) {
+        assert([1, 2, 4].includes(turns), "unexpected approval request");
+        if (turns === 2) {
           out({ type: "allow_project_session", sessionId: sid, model: "worker:test/" + route });
           return;
         }
@@ -115,8 +121,19 @@ try {
         else if (granted) revoked = true;
       }
       if (m.type === "sdk" && m.message.type === "result") {
-        if (++turns === 4) return resolve();
-        if (turns === 3) out({ type: "set_perm_mode", sessionId: sid, mode: "default" });
+        if (preset !== "all") {
+          assert.equal(fs.existsSync(cwd + "/check.txt"), preset === "ask");
+          preset = presets.shift();
+          out({ type: "create_session", cwd, model: "worker:test/" + route, projectPreset: preset });
+          return;
+        }
+        if (++turns === 6) return resolve();
+        if (turns === 1 || turns === 4) {
+          out({ type: "set_perm_mode", sessionId: sid, mode: "default" });
+          // A stale confirmation for another model must not grant anything.
+          out({ type: "allow_project_session", sessionId: sid, model: "worker:test/gpt-test" });
+        }
+        if (turns === 5) out({ type: "set_model", sessionId: sid, model: "worker:test/gpt-test", projectPreset: "all" });
         out({ type: "user_message", sessionId: sid, content: [{ type: "text", text: "TEST" }] });
       }
     });
@@ -127,8 +144,8 @@ try {
   assert.equal(requests, 3);
   await new Promise((r) => setTimeout(r, 1000));
   assert(listed);
-  assert.equal(fs.readFileSync(cwd + "/check.txt", "utf8"), "local".repeat(4));
-  console.log("model discovery, per-command approval, session grant and revocation OK");
+  assert.equal(fs.readFileSync(cwd + "/check.txt", "utf8"), "local".repeat(7));
+  console.log("model discovery, plan/ask, default grant on create/switch, per-command approval, session grant and revocation OK");
 } finally {
   clearTimeout(timer);
   ws?.terminate();

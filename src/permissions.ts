@@ -11,6 +11,7 @@ import type { PermissionSuggestion } from "./types";
 // (sidecar 在 canUseTool 里直接放行)。分开摆出来的结果是用户看不懂自己在哪档 —— 勾了自动同意、
 // 模式却还是 default,两个控件谁说了算并不显然。打包成一个选择器,一次写两个旋钮。
 // custom 是**推导**出来的:两旋钮的组合不在表里就显示它,但它不是可选项(能显示,不能选进去)。
+export type ProjectPreset = "all" | "ask" | "plan";
 export type PermissionMode = "default" | "acceptEdits" | "plan" | "bypassPermissions" | "dontAsk" | "auto";
 export const PERMISSION_PRESETS: { key: string; mode: PermissionMode; auto: boolean; label: string; desc: string }[] = [
   { key: "ask", mode: "default", auto: false, label: "逐条审批", desc: "每次工具调用都弹卡片等你确认" },

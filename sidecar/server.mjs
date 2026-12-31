@@ -1947,7 +1947,7 @@ async function discoverProjectModels(hostId) {
       provider: "worker:" + host.id, displayName: String(m.displayName || m.model),
       channelLabel: "远程 · " + (host.label || host.host) + (m.channel ? " · " + m.channel : ""),
       supportedEffortLevels: m.supportedEffortLevels, vision:m.vision ?? true,
-      description: "使用远端模型，本机命令默认逐条审批，命令输出会发送到远端",
+      description: "使用远端模型，本机命令默认本次会话全部放行，命令输出会发送到远端",
     }));
     if (!rows.length) throw Error("没有可用的远程模型");
     if (JSON.stringify(loadSshHosts().find(h=>h.id===hostId)) !== JSON.stringify(host))
@@ -2669,6 +2669,12 @@ function showNextPermission(ws, sess, id) {
 }
 
 // 远程命令授权只存在于当前运行中的会话，不能从 index.autoApprove 继承。
+function grantProjectDefault(ws, sess, id, model) {
+  if (!sess?.q || sess.projectModel !== model || !projectHost(model) || sess.permMode === "plan" || ws?.readyState !== 1) return;
+  sess.projectOwner = ws;
+  broadcast({ type: "project_approval", sessionId: id, model });
+}
+
 function revokeProjectApproval(id, sess) {
   if (!sess?.projectOwner) return;
   sess.projectOwner = null;
@@ -2945,7 +2951,7 @@ function spawnAgent(ws, sess, { id, resume }) {
       perTaskStopAffordance: true,
       // Claude 和兼容渠道共享提示，恢复旧会话时也应用当前版本。
       systemPrompt: hostId ? { append: [COMMIT_SUMMARY_INSTRUCTION, NEXT_STEPS_INSTRUCTION, PROGRESS_INSTRUCTION,
-        "项目位于用户本机，所有操作使用 project_shell，每次须用户批准。目录：" + sess.agentCwd].join("\n") }
+        "项目位于用户本机，所有操作使用 project_shell，由本机按当前会话的审批规则决定是否执行。目录：" + sess.agentCwd].join("\n") }
         : isCodex(savedModel)
         ? { type: "preset", preset: "claude_code", append: sysAppend }
         : { type: "custom", prompt: `${CHATCODE_AGENT_PROMPT}\n\n${sysAppend}`, snapshot: false },
@@ -3438,20 +3444,27 @@ function deliverUserMessage(ws, m) {
 // 跨目录 resume 会失败退出,所以迁移目录必然是新上下文(有历史时会丢 agent 记忆)。
 // keepRunning:调用方紧接着就 pushTurn(!cd 后发消息那条路),别把本轮标成结束,否则前端会闪一下空闲、
 // 把待发队列提前放出去。其余场景都要收尾。
-async function restartAgentCwd(ws, sess, id, newCwd, keepRunning = false) {
+async function restartAgentCwd(ws, sess, id, newCwd, keepRunning = false, grantModel = null) {
   const oldQ = sess.q;
   const oldQueue = sess.queue;
   const oldLoop = sess.loopDone;
   revokeProjectApproval(id, sess);
   sess.projectModel = null;
-  sess.generation++;            // 立即作废旧循环:不再转发消息、不做清理
+  const generation = ++sess.generation; // 立即作废旧循环:不再转发消息、不做清理
+  // 切换期间用户可撤销默认授权，旧请求不能覆盖后续选择。
+  const pending = sess.pendingProjectGrant = grantModel ? { model: grantModel } : null;
   sess.agentCwd = newCwd;
   sess.sdkSessionId = null;     // 全新会话,丢弃旧 session id
   oldQ?.interrupt?.()?.catch?.(() => {}); // 异步 reject(旧进程先关)不接住会掀翻 sidecar
   oldQueue?.end();
   await Promise.race([oldLoop, new Promise((r) => setTimeout(r, 5000))]); // 等旧进程退出
   oldQ?.close?.(); // 打断不杀后台子 agent(perTaskStopAffordance),不关掉旧进程它们会在看不见的地方接着改文件
+  if (sessions.get(id) !== sess || generation !== sess.generation) return;
   spawnAgent(ws, sess, { id, resume: undefined });
+  if (pending && sess.pendingProjectGrant === pending) {
+    sess.pendingProjectGrant = null;
+    grantProjectDefault(ws, sess, id, pending.model);
+  }
   if (!keepRunning) endTurn(id, sess);
 }
 
@@ -4083,6 +4096,8 @@ wss.on("connection", (ws, req) => {
         }
         const id = crypto.randomUUID();
         const isCasual = !!m.casual;
+        const projectPreset = projectHost(m.model) ? m.projectPreset : undefined;
+        const permMode = projectPreset === "plan" ? "plan" : "default";
 
         let cwd;
         if (isCasual) {
@@ -4111,12 +4126,16 @@ wss.on("connection", (ws, req) => {
           ...(m.model && m.model !== "default" ? { model: m.model } : {}), // 首页选的模型:spawnAgent 启动即按此(savedModel)
           ...(["low", "medium", "high", "xhigh", "max"].includes(m.effort) ? { effort: m.effort } : {}), // 设置里的默认 effort
           ...(isCasual ? { casual: true } : {}),
-          permMode: "default", autoApprove: true, // 新会话默认「全部放行」(不分模型)
+          permMode, autoApprove: true, // 本机模型的默认档位与远程授权独立
         });
         saveIndex(idx);
         startSession(ws, { id, cwd, resume: m.resume });
+        const created = sessions.get(id);
+        if (projectPreset === "all") grantProjectDefault(ws, created, id, m.model);
+        if (permMode === "plan") broadcast({ type: "perm_mode", sessionId: id, mode: permMode });
         broadcast({ type: "auto_approve", sessionId: id, on: true });
-        send(ws, { type: "session_created", sessionId: id, cwd, title, resume: m.resume ?? null, inheritFrom: m.inheritFrom ?? null, casual: isCasual || undefined });
+        send(ws, { type: "session_created", sessionId: id, cwd, title, model: m.model,
+          projectApproval: created?.projectOwner ? created.projectModel : null, resume: m.resume ?? null, inheritFrom: m.inheritFrom ?? null, casual: isCasual || undefined });
         break;
       }
       case "design_snapshot": {
@@ -4411,7 +4430,7 @@ wss.on("connection", (ws, req) => {
           if (m.sessionId !== FIXED_CHAT_ID) broadcast({ type: "system_note", sessionId: m.sessionId, text: tr("🔀 已切换到 {{label}}(换 provider 会开启全新对话)", { label }) });
           // 切换期间的消息先进入队列，等新渠道就绪后由 endTurn 发送。
           sess.running = true;
-          restartAgentCwd(ws, sess, m.sessionId, sess.agentCwd);
+          restartAgentCwd(ws, sess, m.sessionId, sess.agentCwd, false, m.projectPreset === "all" ? m.model : null);
         } else if (sess && (isChannel(providerOf(m.model)) || sess.modelRestart)) {
           // 渠道内换模型时一并更新后台模型和子任务别名。
           sess.modelRestart = true;
@@ -4545,7 +4564,10 @@ wss.on("connection", (ws, req) => {
             send(ws, { type: "system_note", sessionId: m.sessionId, text: tr("远程会话尚未就绪，请稍后重试") });
             break;
           }
-        } else revokeProjectApproval(m.sessionId, sess);
+        } else {
+          if (sess) sess.pendingProjectGrant = null;
+          revokeProjectApproval(m.sessionId, sess);
+        }
         const wasPlan = sess?.permMode === "plan";
         if (sess) sess.permMode = mode;
         const idx = loadIndex();

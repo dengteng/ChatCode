@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, ArrowUp, X, ChevronDown, Info, Folder, File, CornerLeftUp, Sparkles, History } from "lucide-react";
 import { BUILTIN_COMMANDS, modelName, homeModelRow } from "../types";
+import type { ProjectPreset } from "../permissions";
 import { ModelRoutes, type RouteKeys } from "./ModelRoutes";
 import { useStore } from "../store";
 import { openImageWindow } from "../popout";
@@ -59,6 +60,7 @@ export function EmptyComposer({onChannels}:{onChannels:()=>void}) {
   const [imgCount, setImgCount] = useState(0);
   const [hasContent, setHasContent] = useState(false);
   const [preview, setPreview] = useState<{ src: string; left: number; top: number } | null>(null);
+  const [projectPreset, setProjectPreset] = useState<ProjectPreset>("all");
   const [modelMenu, setModelMenu] = useState(false);
   const [histOpen, setHistOpen] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
@@ -105,6 +107,7 @@ export function EmptyComposer({onChannels}:{onChannels:()=>void}) {
     return () => document.removeEventListener("mousedown", onDown);
   }, [modelMenu, histOpen]);
   const curModel = homeModelRow(state.homeModels, state.homeModel);
+  const remote = (curModel?.value ?? state.homeModel).startsWith("worker:");
   const modelText = curModel ? modelName(state.homeModels, curModel)
     : (state.homeModel === "default" ? t("默认模型") : state.homeModel.startsWith("ch-") ? t("重新选择渠道") : state.homeModel);
 
@@ -302,7 +305,7 @@ export function EmptyComposer({onChannels}:{onChannels:()=>void}) {
     });
     walk(ed); flush();
     if (blocks.length === 0) return;
-    startSessionWithMessage(cwd, expandSkillTags(blocks, sDisk)); // cwd 为空 = 闲聊会话
+    startSessionWithMessage(cwd, expandSkillTags(blocks, sDisk), remote ? projectPreset : undefined); // cwd 为空 = 闲聊会话
     // 发出去了才清草稿正文;目录这里不清 —— 下次挂载时那个目录已经有会话了,上面那条会把它摘掉
     ed.innerHTML = ""; imgData.current.clear(); draft.html = "";
     setHasContent(false); setText(""); setImgCount(0); setPreview(null);
@@ -395,7 +398,7 @@ export function EmptyComposer({onChannels}:{onChannels:()=>void}) {
           </button>
           {modelMenu && (
             <div className="palette model-palette">
-              <ModelRoutes sessionTabs ref={routes} models={state.homeModels} current={curModel} choose={v=>{setHomeModel(v);setModelMenu(false)}}
+              <ModelRoutes sessionTabs ref={routes} models={state.homeModels} current={curModel} choose={v=>{setHomeModel(v);setModelMenu(false);if (v !== curModel?.value) setProjectPreset("all")}}
                 close={()=>setModelMenu(false)} manage={()=>{setModelMenu(false);onChannels()}}>
                 <RuntimeUpdates auth={state.auth} />
               </ModelRoutes>
@@ -403,6 +406,14 @@ export function EmptyComposer({onChannels}:{onChannels:()=>void}) {
             </div>
           )}
         </div>
+        {remote && (
+          <select className={`perm-picker${projectPreset === "all" ? " on" : ""}`} value={projectPreset}
+            onChange={e => setProjectPreset(e.target.value as ProjectPreset)}>
+            <option value="ask">{t("本机逐条审批")}</option>
+            <option value="plan">{t("规划 · 禁用命令")}</option>
+            <option value="all">{t("本次会话全部放行")}</option>
+          </select>
+        )}
       </div>
 
       {/* / 命令面板 */}

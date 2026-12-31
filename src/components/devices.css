@@ -10,8 +10,13 @@
 .devices .dev-tabs button{padding:6px 16px;border:0}
 .devices .dev-tabs button[aria-pressed=true]{box-shadow:0 2px 6px #10204014;color:var(--accent);font-weight:600}
 .devices .dev-tabs button[aria-pressed=false],.devices .dev-card .dev-flat,.devices .dev-card .dev-summary{background:transparent;border:0;padding:4px;color:inherit}
-.dev-card{border:1px solid var(--border);background:color-mix(in srgb,var(--panel) 80%,transparent);border-radius:16px;padding:0 16px;margin:12px 0;box-shadow:0 3px 10px #17308006}
+.dev-card{--dev-inset:16px;border:1px solid var(--border);background:color-mix(in srgb,var(--panel) 80%,transparent);border-radius:16px;padding:0 var(--dev-inset);margin:12px 0;box-shadow:0 3px 10px #17308006}
 .dev-line{padding:14px 0;flex-wrap:wrap}
+/* Extend the summary button across the header without covering its action buttons. */
+.dev-title{position:relative;isolation:isolate}
+.dev-title .dev-summary{position:static}
+.dev-title .dev-summary::after{content:"";position:absolute;inset:0 calc(-1 * var(--dev-inset));cursor:pointer}
+.dev-title>button:not(.dev-summary){position:relative;z-index:1}
 .dev-line:not(.dev-title){border-top:1px solid var(--border)}
 .dev-line:first-child{border-top:0}
 .dev-line>div,.dev-summary{flex:1;min-width:120px}
@@ -36,4 +41,4 @@
 .devices button.dev-switch[aria-checked=true]{background:var(--accent);justify-content:flex-end}
 .dev-bottom{font-size:13px;color:var(--accent);padding-bottom:10px}
 .dev-bottom summary{cursor:pointer}
-@media(max-width:780px){.dev-card{padding:0 10px}.dev-line>svg{margin:0}.dev-option,.dev-model{margin-left:0}.devices .dev-line{gap:7px}}
+@media(max-width:780px){.dev-card{--dev-inset:10px}.dev-line>svg{margin:0}.dev-option,.dev-model{margin-left:0}.devices .dev-line{gap:7px}}

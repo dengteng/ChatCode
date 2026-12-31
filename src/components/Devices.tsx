@@ -204,7 +204,7 @@ function Device({
           <div className="dev-option">
             <div>
               {t("在模型菜单中显示")}
-              <small>{t("只操作本机项目，命令默认在本机逐条审批。")}</small>
+              <small>{t("命令在本机执行，默认本次会话全部放行，可随时更改。")}</small>
             </div>
             <Toggle
               label={t("在模型菜单中显示")}
@@ -372,7 +372,10 @@ export function Devices({ edit }: { edit: Edit }) {
       <div className="dev-tools">
         <div className="dev-tabs">
           {[t("连接设备"), t("本机共享")].map((name, i) => (
-            <button aria-pressed={sharing === !!i} key={i} onClick={() => setSharing(!!i)}>
+            <button aria-pressed={sharing === !!i} key={i} onClick={() => {
+              if (i) setId(undefined);
+              setSharing(!!i);
+            }}>
               {name}
             </button>
           ))}
@@ -394,8 +397,8 @@ export function Devices({ edit }: { edit: Edit }) {
               key={JSON.stringify({ ...h, showModels: undefined })}
               host={h}
               edit={edit}
-              open={h.id === (id ?? state.sshHosts[0]?.id)}
-              toggle={() => setId(h.id === (id ?? state.sshHosts[0]?.id) ? "" : h.id)}
+              open={id !== undefined && h.id === id}
+              toggle={() => setId(current => current === h.id ? undefined : h.id)}
             />
           ))}
         </>

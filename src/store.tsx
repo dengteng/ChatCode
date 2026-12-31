@@ -8,7 +8,7 @@ import { sessionProvider, modelName, modelLabel, modelInList, homeModelRow, mode
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { toast, dismissToast } from "./components/Toast";
 import i18n, { getLang } from "./i18n";
-import { PERMISSION_PRESETS, type PermissionMode } from "./permissions";
+import { PERMISSION_PRESETS, type PermissionMode, type ProjectPreset } from "./permissions";
 import { COMMIT_HOLD_MS, FLOW_HOLD_MS } from "./lib/gitcmd";
 import { pickAutoModel } from "./lib/automodel";
 import { recheckOf } from "./lib/timeline";
@@ -807,9 +807,9 @@ function notify(title: string, body: string) {
 // 一旦有谁直接闭包捕获了 state,下面那个 useMemo([]) 就会把它冻在首帧的旧值上。要读实时状态走 stateRef。
 interface Api {
   dispatch: (a: Action) => void;
-  createSession: (cwd: string, resume?: string | null, title?: string, inheritFrom?: string | null, casual?: boolean, model?: string) => void;
+  createSession: (cwd: string, resume?: string | null, title?: string, inheritFrom?: string | null, casual?: boolean, model?: string, projectPreset?: ProjectPreset) => void;
   // 空态输入框:建会话并把首条消息暂存,等 session_created 回来自动发出。cwd 为空 = 闲聊会话。
-  startSessionWithMessage: (cwd: string, blocks: any[]) => void;
+  startSessionWithMessage: (cwd: string, blocks: any[], projectPreset?: ProjectPreset) => void;
   requestHomeModels: () => void;        // 首页拉取模型列表
   setHomeModel: (model: string) => void; // 首页选中模型(持久化,新会话以此启动)
   setHomeEffort: (effort: EffortLevel | null) => void; // 新会话默认 effort,null = 自动
@@ -830,7 +830,7 @@ interface Api {
   setAutoResume: (on: boolean) => void; // 额度恢复时自动接着跑(存 sidecar)
   respondPermission: (id: string, requestId: string, behavior: "allow" | "deny", message?: string, remember?: RememberChoice) => void;
   interrupt: (id: string) => void;
-  setModel: (id: string, model: string, label?: string) => void; // label:模型表还没到时(刚配好 key)由调用方给出显示名
+  setModel: (id: string, model: string, label?: string, projectPreset?: ProjectPreset) => void; // label:模型表还没到时(刚配好 key)由调用方给出显示名
   requestModels: (id: string) => void;
   loadOlderHistory: (id: string, untilTs?: number) => void; // 历史分页:向 sidecar 要更早一段;untilTs = 至少取到这一刻(搜索跳转)
   clearContext: (id: string) => void;
@@ -1189,7 +1189,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // 首页选的模型要立刻落进 info.model(同 reopenSession 的做法)。不落的话这里是空,
             // 随后 sdk_init 只回裸 id(deepseek-v4-flash),sdk_init 里那个"带斜杠才保留"的判断就守不住,
             // provider 归属丢失 → sessionProvider 兜底判成 claude → DeepSeek 会话也显示 5h/周用量条。
-            const homeModel = homeModelArg();
+            const homeModel = m.model ?? homeModelArg();
+            sess.projectApproval = m.projectApproval ?? null;
             if (homeModel) sess.info.model = homeModel;
             const fromEmpty = !!pendingFirst.current; // 这条会话来自空态输入框(有暂存的首条消息)
             // 空态 → 会话:让空态输入框"变形扩宽"成会话输入框。用浏览器原生 View Transition(合成器 morph,
@@ -1376,9 +1377,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // 也不让 state 溜进依赖 —— 要读实时状态一律走 stateRef.current。
   const api = useMemo<Api>(() => ({
     dispatch,
-    createSession(cwd, resume, title, inheritFrom, casual, model) {
+    createSession(cwd, resume, title, inheritFrom, casual, model, projectPreset) {
       // resume = 要接续的 SDK 会话(恢复上下文);inheritFrom = 母会话条目 id(仅用于列表树形归属)
-      const fire = () => send({ type: "create_session", cwd, resume, title, inheritFrom, casual, model, effort: stateRef.current.homeEffort ?? undefined });
+      const fire = () => send({ type: "create_session", cwd, resume, title, inheritFrom, casual, model, projectPreset, effort: stateRef.current.homeEffort ?? undefined });
       // 「开启子会话」(带 resume/inheritFrom)和闲聊(无目录)本就该新开,不拦;只拦"同目录再来一条平级新会话"
       const dup = cwd && !resume && !inheritFrom && !casual
         ? stateRef.current.index.filter((e) => e.cwd === cwd && !e.casual)
@@ -1386,10 +1387,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (dup.length) { setDupAsk({ existing: dup[0], count: dup.length, proceed: fire }); return; }
       fire();
     },
-    startSessionWithMessage(cwd, blocks) {
+    startSessionWithMessage(cwd, blocks, projectPreset) {
       const base = cwd.trim();
       pendingFirst.current = blocks;
-      api.createSession(base, null, undefined, null, !base, homeModelArg()); // 无目录 = 闲聊会话
+      api.createSession(base, null, undefined, null, !base, homeModelArg(), projectPreset); // 无目录 = 闲聊会话
     },
     // sidecar 要知道用户的默认模型:菜单里的「默认」标记、新会话的 default 都由它定。先告知再要列表,列表里的标记才是新的
     requestHomeModels() { send({ type: "set_default_model", model: stateRef.current.homeModel }); send({ type: "get_models", sessionId: HOME_MODELS_ID }); },
@@ -1526,14 +1527,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         dispatch({ type: "append", id, item: { kind: "system", text: i18n.t("⚠ 与后端断开,已就地停止 —— 正在重连,请稍后重发"), ts: nextTs(id) } });
       }
     },
-    setModel(id, model, labelHint) {
+    setModel(id, model, labelHint, projectPreset) {
       const sess = stateRef.current.sessions[id];
       const hit = sess?.models?.find((m) => m.value === model);
       const name = labelHint ?? (hit && sess ? modelName(sess.models, hit) : model);
       const label = hit?.channelLabel ? name + " · " + hit.channelLabel : name;
       dispatch({ type: "append", id, item: { kind: "system", text: i18n.t("⚙ 模型已切换为 {{label}}", { label }), ts: Date.now() } });
       if (sess) dispatch({ type: "patch", id, patch: { info: { ...sess.info, model } } });
-      send({ type: "set_model", sessionId: id, model });
+      send({ type: "set_model", sessionId: id, model, projectPreset });
       // 切到有订阅额度的 provider(Claude/Kimi):5h/周用量条这才显示,立刻探一次,别等下一轮广播才有数
       if (sess && ["claude", "kimi"].includes(sessionProvider({ ...sess, info: { ...sess.info, model } }))) send({ type: "usage_refresh" });
     },

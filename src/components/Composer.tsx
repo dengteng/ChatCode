@@ -963,6 +963,7 @@ export function Composer({ session,onChannels }: { session: Session; onChannels:
         if (matches.length > 1) { done(openModelMenu); return; }
         const hit = matches[0];
         if (!hit) { done(() => dispatch({ type: "append", id: session.id, item: { kind: "system", text: t("未知模型「{{name}}」。用 /model 打开菜单选择;第三方模型 id 形如 provider/model(如 kimi/k3),别用连字符。", { name: mm[1] }), ts: Date.now() } })); return; }
+        if (hit.value.startsWith("worker:") && hit.value !== session.info.model) { done(openModelMenu); return; }
         done(() => setModel(session.id, hit.value)); return;
       }
       // /effort 打开菜单(档位行在菜单顶部);/effort <档位|auto> 直接设
@@ -1476,7 +1477,10 @@ export function Composer({ session,onChannels }: { session: Session; onChannels:
       {modelMenu && (
         <div className="palette model-palette" ref={modelMenuRef}>
           <ModelRoutes sessionTabs ref={routes} models={session.models} current={sessionModel(session)}
-            choose={v=>{setModel(session.id,v);setModelMenu(false)}} close={()=>setModelMenu(false)}
+            choose={v => {
+              setModel(session.id, v, undefined, v.startsWith("worker:") && v !== session.info.model ? "all" : undefined);
+              setModelMenu(false);
+            }} close={()=>setModelMenu(false)}
             manage={()=>{setModelMenu(false);onChannels()}}>
             <RuntimeUpdates auth={state.auth} />
             {effortOpts.length > 0 && (
