@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { LimitUsage, Session, Spend, Wallet } from "../types";
-import { contextWindowOf, sessionProvider } from "../types";
+import { contextWindowOf, sessionModel, sessionProvider } from "../types";
 import { useStore, useApi, usageFor } from "../store";
 import { PERMISSION_PRESETS, presetOf, type PermissionMode } from "../permissions";
 import { ContextMeter } from "./ContextPanel";
@@ -12,7 +12,10 @@ import { ContextMeter } from "./ContextPanel";
 export function UsageBar({ session, auto, mode, onPreset, onCompact }:
   { session: Session; auto: boolean; mode: PermissionMode; onPreset: (key: string) => void; onCompact: () => void }) {
   const { t } = useTranslation();
-  const { state, refreshUsage } = useStore();
+  const { state, refreshUsage, allowProjectSession } = useStore();
+  const confirm = useRef<HTMLDialogElement>(null);
+  const model = session.info.model;
+  const granted = !!model && model === session.projectApproval && mode !== "plan";
   const ctxWindow = contextWindowOf(session);
   // 用量的第二格按 provider 的**声明**二选一(providers.mjs 的 subscriptionUsage):
   //   订阅制(Claude / Kimi 编程套餐)→ 5h + 周两个额度窗口;
@@ -41,10 +44,33 @@ export function UsageBar({ session, auto, mode, onPreset, onCompact }:
       {/* 挪出 usage-bar(它有 max-width 上限),靠 margin-left:auto 顶到输入框右缘。
           闲聊会话也能调工具(搜索/命令等)触发授权,权限档位一样适用。 */}
       {prov.startsWith("worker:") ?
-        <select className="perm-picker" value={mode === "plan" ? "plan" : "ask"} onChange={e=>onPreset(e.target.value)}>
-          <option value="ask">{t("本机逐条审批")}</option>
-          <option value="plan">{t("规划 · 禁用命令")}</option>
-        </select> : <PermPicker mode={mode} auto={auto} onPreset={onPreset} />}
+        <>
+          <select className={`perm-picker${granted ? " on" : ""}`} disabled={!state.connected}
+            value={mode === "plan" ? "plan" : granted ? "all" : "ask"}
+            onChange={e => {
+              if (e.target.value === "all") confirm.current?.showModal();
+              else onPreset(e.target.value);
+            }}>
+            <option value="ask">{t("本机逐条审批")}</option>
+            <option value="plan">{t("规划 · 禁用命令")}</option>
+            <option value="all">{t("本次会话全部放行")}</option>
+          </select>
+          {state.connected && model && !granted && (
+            <dialog key={session.id + model} ref={confirm} className="commit-modal cli-dialog project-confirm" aria-labelledby="remote-approval-title"
+              onKeyDown={e => e.stopPropagation()}>
+              <div className="commit-modal-title" id="remote-approval-title">{t("本次会话全部放行")}</div>
+              <div>{sessionModel(session)?.channelLabel || prov} · {sessionModel(session)?.displayName || model}</div>
+              <div>{t("当前待审批和后续命令都将在本机自动执行，可读写项目以外的文件，输出会发回远端。仅在信任该设备时放行。")}</div>
+              <div className="muted">{t("切换模型、断开连接或结束会话后失效。可随时切回逐条审批。")}</div>
+              <div className="commit-modal-actions">
+                <button onClick={() => confirm.current?.close()}>{t("取消")}</button>
+                <button className="hi" onClick={() => { confirm.current?.close(); allowProjectSession(session.id, model); }}>
+                  {t("确认放行")}
+                </button>
+              </div>
+            </dialog>
+          )}
+        </> : <PermPicker mode={mode} auto={auto} onPreset={onPreset} />}
     </>
   );
 }

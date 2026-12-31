@@ -55,7 +55,6 @@
 .ch-options button {min-height:42px;justify-content:flex-start}
 .ch-empty {padding:26px 12px;text-align:center;color:var(--muted);margin:auto}
 .route-head {padding:8px 10px;font-size:13px;border-bottom:1px solid var(--border)}
-.empty-model .empty-model-menu {width:min(480px,85vw)}
 .palette .route-item {width:100%;border:0;border-radius:0;min-height:36px;background:none;text-align:left;font-weight:400;color:var(--text)}
 .palette .route-item.sel,.palette .route-item:hover {background:color-mix(in srgb,var(--accent) 15%,var(--panel))}
 .route-label {margin-left:auto;max-width:42%}

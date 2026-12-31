@@ -874,6 +874,7 @@ interface Api {
   archiveSession: (id: string) => void; // 放进「归档」组顶部
   purgeSession: (id: string) => void; // 彻底删除:不进「最近历史」,本地文件全删
   renameSession: (id: string, title: string) => void;
+  allowProjectSession: (id: string, model: string) => void;
   setAutoAllow: (id: string, on: boolean) => void; // 会话级"自动同意"
   setPermissionPreset: (id: string, key: string) => void; // 权限档位:一次写「自动同意」+ SDK 权限模式两个旋钮
   moveSession: (sessionId: string, groupId: string | null, beforeId: string | null) => void; // 拖拽排序 / 进出分组
@@ -1283,6 +1284,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             alertUser(); // 会话待处理,dock 跳动 + 提示音
             break;
           }
+          case "project_approval":
+            dispatch({ type: "patch", id: m.sessionId, patch: { projectApproval: m.model } });
+            break;
           case "auto_approve": // sidecar 广播的开关状态(任一端切换都同步过来)
             dispatch({ type: "set_auto_allow", id: m.sessionId, on: !!m.on });
             break;
@@ -1488,6 +1492,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         dispatch({ type: "set_perm_mode", id, mode: modeSug.mode as PermissionMode });
         send({ type: "set_perm_mode", sessionId: id, mode: modeSug.mode });
       }
+    },
+    allowProjectSession(id, model) {
+      send({ type: "allow_project_session", sessionId: id, model });
     },
     setAutoAllow(id, on) {
       dispatch({ type: "set_auto_allow", id, on }); // 乐观更新;sidecar 会广播 auto_approve 回来对齐

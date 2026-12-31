@@ -394,10 +394,12 @@ export function EmptyComposer({onChannels}:{onChannels:()=>void}) {
             <strong>{modelText}</strong>{curModel?.channelLabel&&<span className="route-current">· {curModel.channelLabel}</span>}<ChevronDown size={12} />
           </button>
           {modelMenu && (
-            <div className="palette empty-model-menu">
-              <RuntimeUpdates auth={state.auth} />
-              <ModelRoutes ref={routes} models={state.homeModels} current={curModel} choose={v=>{setHomeModel(v);setModelMenu(false)}}
-                close={()=>setModelMenu(false)} manage={()=>{setModelMenu(false);onChannels()}}/>
+            <div className="palette model-palette">
+              <ModelRoutes sessionTabs ref={routes} models={state.homeModels} current={curModel} choose={v=>{setHomeModel(v);setModelMenu(false)}}
+                close={()=>setModelMenu(false)} manage={()=>{setModelMenu(false);onChannels()}}>
+                <RuntimeUpdates auth={state.auth} />
+              </ModelRoutes>
+              <div className="palette-hint">{t("点击选择 · esc 取消")}</div>
             </div>
           )}
         </div>

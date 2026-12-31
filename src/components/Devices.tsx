@@ -204,7 +204,7 @@ function Device({
           <div className="dev-option">
             <div>
               {t("在模型菜单中显示")}
-              <small>{t("只操作本机项目，命令在本机逐条审批。")}</small>
+              <small>{t("只操作本机项目，命令默认在本机逐条审批。")}</small>
             </div>
             <Toggle
               label={t("在模型菜单中显示")}

@@ -239,7 +239,7 @@ code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12.5px; }
 }
 /* 空态底部快捷输入:发消息即建会话;贴主区底,和真正的 .composer 位置一致 */
 .empty-composer { position: relative; padding: 10px 16px 16px; max-width: 760px; width: 100%; margin: 0 auto; }
-.empty-dir-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12px; }
+.empty-dir-row { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12px; }
 .empty-dir-pick { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); color: var(--text); cursor: pointer; font-size: 12px; }
 .empty-dir-pick:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .empty-dir-pick:disabled { opacity: .45; cursor: default; }
@@ -255,10 +255,10 @@ code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12.5px; }
    会夹在弹窗背景和 overflow:auto 滚动层之间 —— 弹窗底被 logo 压住、字却盖在 logo 上。
    z-index / 层级都管不住合成层的绘制顺序,干脆不画它;弹窗本来就把这块挡住了,看不出差别。 */
 .empty-wrap:has(.empty-hist-menu) .brand { visibility: hidden; }
-.empty-model { position: relative; margin-left: auto; }
+.empty-model { margin-left: auto; }
 .empty-model .model-switch { padding: 4px 8px; border-radius: 999px; }
 .empty-model .model-switch:hover { background: var(--panel); }
-.empty-model .empty-model-menu { left: auto; right: 0; width: min(320px, 80vw); }
+.empty-model .model-palette { inset-inline: 0; }
 .home-details-btn { position: fixed; top: 38px; right: 18px; z-index: 101; display: inline-flex; align-items: center; gap: 5px; padding: 5px 11px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); color: var(--text); cursor: pointer; font-size: 12px; }
 .home-details-btn:hover { border-color: var(--accent); color: var(--accent); }
 .empty-dir-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 60%; padding: 4px 6px 4px 10px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border)); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); color: var(--text); }

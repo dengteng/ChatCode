@@ -158,6 +158,7 @@ export type ResumeMode = "ask" | "summary" | "full";
 export interface PendingMsg { pid: string; blocks: ContentBlock[]; text: string; html?: string; imgs?: Record<string, { media_type: string; data: string }>; at?: number }
 
 export interface Session {
+  projectApproval?: string | null; // 仅当前远程模型，由 sidecar 确认，不落盘
   id: string;
   title: string;
   cwd: string;

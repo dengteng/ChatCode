@@ -38,7 +38,7 @@ const worker = createWorker(
               true,
             );
             yield { type: "system", subtype: "init", session_id: randomUUID(), model: "gpt-test", tools: [] };
-            const r = await options.projectTool("printf local > check.txt");
+            const r = await options.projectTool("printf local >> check.txt");
             yield {
               type: "result",
               subtype: "success",
@@ -73,7 +73,7 @@ try {
   ws = new WebSocket("ws://127.0.0.1:" + port + "/?token=" + key);
   const out = (m) => ws.send(JSON.stringify(m));
   let sid,
-    approved = false,
+    turns = 0, requests = 0, granted = false, revoked = false,
     selected = false,
     listed = false;
   const done = new Promise((resolve, reject) => {
@@ -93,26 +93,42 @@ try {
       if (m.type === "session_created") {
         sid = m.sessionId;
         out({ type: "get_models", sessionId: sid });
+        // A stale confirmation for another model must not grant anything.
+        out({ type: "allow_project_session", sessionId: sid, model: "worker:test/gpt-test" });
         out({ type: "user_message", sessionId: sid, content: [{ type: "text", text: "TEST" }] });
       }
       if (!sid || m.sessionId !== sid) return;
       if (m.type === "models") listed = m.models.some((row) => row.channelLabel === "远程 · Sample · DeepSeek");
       if (m.type === "permission_request") {
         assert(m.input.localProject);
-        approved = true;
+        requests++;
+        assert.notEqual(turns, 2, "session grant should cover subsequent commands");
+        if (turns === 1) {
+          out({ type: "allow_project_session", sessionId: sid, model: "worker:test/" + route });
+          return;
+        }
         out({ type: "permission_response", sessionId: sid, requestId: m.requestId, behavior: "allow" });
       }
       if (m.type === "sdk" && m.message.subtype === "init") selected = m.message.cwd === cwd;
-      if (m.type === "sdk" && m.message.type === "result") resolve();
+      if (m.type === "project_approval") {
+        if (m.model) granted = true;
+        else if (granted) revoked = true;
+      }
+      if (m.type === "sdk" && m.message.type === "result") {
+        if (++turns === 4) return resolve();
+        if (turns === 3) out({ type: "set_perm_mode", sessionId: sid, mode: "default" });
+        out({ type: "user_message", sessionId: sid, content: [{ type: "text", text: "TEST" }] });
+      }
     });
   });
   ws.on("open", () => out({ type: "project_models", reqId: "menu", hostId: "test" }));
   await done;
-  assert(approved && selected);
+  assert(granted && revoked && selected);
+  assert.equal(requests, 3);
   await new Promise((r) => setTimeout(r, 1000));
   assert(listed);
-  assert.equal(fs.readFileSync(cwd + "/check.txt", "utf8"), "local");
-  console.log("model discovery, local approval and execution OK");
+  assert.equal(fs.readFileSync(cwd + "/check.txt", "utf8"), "local".repeat(4));
+  console.log("model discovery, per-command approval, session grant and revocation OK");
 } finally {
   clearTimeout(timer);
   ws?.terminate();

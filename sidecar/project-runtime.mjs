@@ -80,7 +80,7 @@ export function serveProject(client, runtime, env, info, dir) {
 }
 
 // Cwd is the selected project, not a filesystem sandbox. Never implicitly
-// approve shell access, including in a session with auto-approve enabled.
+// inherit local auto-approve. Only the client can grant remote session approval.
 export async function executeLocal(command, options, signal) {
   if (
     typeof command !== "string" ||
@@ -180,6 +180,7 @@ export function projectQuery({ prompt, options }) {
     interrupted = false,
     closed = false;
   const stop = () => {
+    options.onDisconnect?.();
     controller?.abort();
     link?.close();
     link = null;
@@ -195,11 +196,12 @@ export function projectQuery({ prompt, options }) {
           try {
             let content = msg.message.content;
             if (!link || link.child.exitCode !== null || link.child.signalCode) {
+              if (link) options.onDisconnect?.();
               link = await openProject(options.connect, signal);
               if (signal.aborted || closed) throw Error("已取消");
               const thisChild = link.child;
               thisChild.once("close", () => {
-                if (link?.child === thisChild) controller?.abort();
+                if (link?.child === thisChild) stop();
               });
               const history = options.history?.();
               if (history && content?.[0]?.text !== "/compact")
