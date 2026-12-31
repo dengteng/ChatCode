@@ -46,6 +46,7 @@
       "resources/sidecar.mjs",
       "resources/device-proxy.cjs",
       "resources/gateway.py",
+      "resources/ssh_mux.py",
       "resources/node",
       "resources/npm"
     ]

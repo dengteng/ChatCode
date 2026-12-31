@@ -1,5 +1,7 @@
 """TT Center private TLS gateway. Python 3.11+, OpenSSL. Never bind a wildcard."""
 import argparse
+import base64
+import json
 import asyncio as aio
 import getpass
 import hashlib
@@ -37,16 +39,9 @@ def pair(root, address):
     return device, f'{address}:{PORT}:{fingerprint(root)}:{token}'
 
 
-def valid_target(host, port):
-    if port not in (80, 443) or not 1 <= len(host) <= 253:
-        return False
-    try:
-        ip = ipaddress.IPv4Address(host)
-        return ip.is_global and not ip.is_multicast and not ip.is_reserved
-    except ValueError:
-        labels = host.split('.')
-        return (len(labels) > 1 and labels[-1].isalpha() and labels[-1] not in ('local', 'localhost', 'internal')
-                and all(re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', s) for s in labels))
+# Isolated mode (-I) excludes the bundled script directory from sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ssh_mux import HELLO, Mux, valid_target
 
 
 async def upstream(password, host, port, socks_port=1080):
@@ -82,7 +77,8 @@ async def pump(reader, writer):
 
 
 class Gateway:
-    def __init__(self, root, password, socks_port=1080):
+    def __init__(self, root, password=None, socks_port=1080, *, mux=None):
+        self.mux = mux
         self.root, self.password, self.socks_port = root, password, socks_port
         self.active = {}
         self.network = None
@@ -101,7 +97,7 @@ class Gateway:
             writer.close()
             return
         self.active[task] = None
-        remote = None
+        channel = remote = None
         pumps = []
         try:
             async with aio.timeout(8):
@@ -120,10 +116,18 @@ class Gateway:
                 if not probe and not valid_target(host, port):
                     return
             async with aio.timeout(20):
-                incoming, remote = await upstream(self.password, '' if probe else host, port, self.socks_port)
+                if self.mux is not None:
+                    if self.mux.closed:
+                        return
+                    if not probe:
+                        channel = await self.mux.connect(host, port)
+                else:  # standalone CLI only
+                    incoming, remote = await upstream(self.password, '' if probe else host, port, self.socks_port)
                 writer.write(b'OK\n')
                 await writer.drain()
-            if not probe:
+            if channel:
+                await channel.bridge(reader, writer)
+            elif not probe:
                 pumps = [aio.create_task(pump(reader, remote)), aio.create_task(pump(incoming, writer))]
                 await aio.wait(pumps, return_when=aio.FIRST_COMPLETED)
         except (OSError, ValueError, EOFError, aio.LimitOverrunError):
@@ -133,6 +137,8 @@ class Gateway:
             for p in pumps:
                 p.cancel()
             writer.close()
+            if channel:
+                channel.close()
             if remote:
                 remote.close()
             await aio.gather(*pumps, return_exceptions=True)
@@ -154,35 +160,80 @@ class Gateway:
 
 
 async def managed(address):
-    # The parent supplies only a private interface. Never copy the upstream password into Node.
+    # SSH arguments come from the parent, never from a phone.
     interface = ipaddress.IPv4Interface(address)
     if not any(interface.network.subnet_of(ipaddress.ip_network(block)) for block in
                ('192.168.0.0/16', '172.16.0.0/12', '10.0.0.0/8')):
         return
     if sys.version_info < (3, 11):
         return
-    password = subprocess.check_output(['/usr/bin/security', 'find-generic-password', '-s',
-                                        'ChatCode VPN', '-a', 'proxy', '-w'], timeout=35).strip()
-    if not re.fullmatch(b'[0-9a-f]{48}', password):
-        return
     root = ROOT / 'chatcode'
     root.mkdir(mode=0o700, exist_ok=True)
     ensure_cert(root)
-    gateway = Gateway(root, password)
-    gateway.network = interface.network
     pipe = aio.StreamReader()
     await aio.get_running_loop().connect_read_pipe(lambda: aio.StreamReaderProtocol(pipe), sys.stdin.buffer)
-    async with await gateway.listen(str(interface.ip)):
-        print(fingerprint(root), flush=True)
-        # EOF also stops forwarding when ChatCode crashes or is killed.
+    args = json.loads(await pipe.readline())
+    # Only bundled source enters the remote command. Never interpolate a phone request.
+    source = base64.b64encode(Path(__file__).with_name('ssh_mux.py').read_bytes()).decode('ascii')
+    command = f"exec python3 -I -S -B -c 'import base64;exec(base64.b64decode(\"{source}\"))'"
+    proc = await aio.create_subprocess_exec('/usr/bin/ssh', *args, command, stdin=aio.subprocess.PIPE,
+                                            stdout=aio.subprocess.PIPE, stderr=aio.subprocess.PIPE)
+    errors = bytearray()
+
+    async def stderr():
+        while data := await proc.stderr.read(4096):
+            errors.extend(data[:max(0, 16384-len(errors))])
+
+    gateway = None
+
+    async def serve():
+        nonlocal gateway
+        line = await aio.wait_for(proc.stdout.readline(), 25)
+        if line != HELLO:
+            return
+        mux = Mux(proc.stdout, proc.stdin)
+        gateway = Gateway(root, mux=mux)
+        gateway.network = interface.network
+        async with await gateway.listen(str(interface.ip)):
+            print(fingerprint(root), flush=True)
+            await mux.run()
+
+    async def monitor():
         while True:
+            await aio.sleep(1)
+            if gateway:
+                gateway.mux.heartbeat()
+                print(json.dumps(dict(up=gateway.mux.up, down=gateway.mux.down, latency=gateway.mux.latency,
+                                      online=list(set(gateway.active.values()) - {None}))), flush=True)
+                for owner in set(gateway.active.values()):
+                    if owner and not (root / owner).exists():
+                        gateway.revoke(owner)
+
+    log = aio.create_task(stderr())
+    tasks = [aio.create_task(f) for f in (serve(), monitor(), pipe.read(1))]
+    try:
+        await aio.wait(tasks, return_when=aio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        results = await aio.gather(*tasks, return_exceptions=True)
+        proc.stdin.close()
+        if proc.returncode is None:
             try:
-                if not await aio.wait_for(pipe.read(1), 1):
-                    return
-            except TimeoutError:
-                for device in set(gateway.active.values()):
-                    if device and not (root / device).exists():
-                        gateway.revoke(device)
+                proc.terminate()
+            except ProcessLookupError:
+                pass
+        try:
+            await aio.wait_for(proc.wait(), 3)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+        await log
+    if any(t in errors.lower() for t in (b'host key', b'identification has changed', b'permission denied', b'bad permissions')):
+        sys.exit(41)
+    if b'python3' in errors or (isinstance(results[0], OSError) and not isinstance(results[0], (ConnectionError, TimeoutError))):
+        sys.exit(42)
+    sys.exit(43)
 
 
 def main():

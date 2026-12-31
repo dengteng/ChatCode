@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import cp from 'node:child_process';
@@ -13,21 +14,27 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-test-'));
 const ip = '192.168.0.10', cidr = `${ip}/24`;
 const pin = randomBytes(32).toString('hex');
 const digest = createHash('sha256').update(randomBytes(32)).digest('hex');
-let started = 0, approve = false, clock = Date.now();
+let processMock, network = "home", started = 0, approve = false, clock = Date.now();
 const saved = { spawn: cp.spawn, execFile: cp.execFile, home: os.homedir, net: os.networkInterfaces, now: Date.now };
 try {
   os.homedir = () => dir;
   os.networkInterfaces = () => ({en0: [{address: ip, cidr, family: 'IPv4'}]});
   cp.spawn = (cmd, args, options) => {
     assert.equal(cmd, 'python3'); assert.equal(args.at(-1), cidr);
-    assert.deepEqual(Object.keys(options.env).sort(), ['HOME', 'PATH']);
+    assert.ok(Object.keys(options.env).every(k => ['HOME','PATH','SSH_AUTH_SOCK'].includes(k)));
     started++;
-    const proc = Object.assign(new EventEmitter(), {stdin: new EventEmitter(), stdout: new EventEmitter(), kill() {}});
-    queueMicrotask(() => proc.stdout.emit('data', pin));
+    const proc = processMock = Object.assign(new EventEmitter(), {stdin:new PassThrough(), stdout:new PassThrough()});
+    proc.stdin.once('data', data => {
+      const args = JSON.parse(data);
+      assert.equal(args.at(-1), 'exit.invalid');
+      assert.ok(args.includes('StrictHostKeyChecking=yes') && args.includes('ClearAllForwardings=yes'));
+    });
+    queueMicrotask(() => proc.stdout.write(pin + '\n'));
     return proc;
   };
   cp.execFile = () => { throw Error('unexpected exec'); };
   cp.execFile[promisify.custom] = async (cmd, args) => {
+    if (cmd === '/usr/sbin/ipconfig') return {stdout:`NetworkID : ${network}\n`};
     assert.equal(cmd, '/usr/bin/osascript');
     const code = createHash('sha256').update(`${pin}:${digest}`).digest('hex').slice(0, 10).toUpperCase();
     assert.ok(args[1].includes(code) && !args[1].includes(digest));
@@ -37,14 +44,15 @@ try {
   Date.now = () => clock;
   Object.assign(process.env, { CHAT_CODE_RELAY_URL: 'wss://example.invalid', CHAT_CODE_HOST_TOKEN: 'test', CHAT_CODE_TOKEN: 'test' });
   const { manageGateway, gatewayRequest, startPhoneGateway } = await import('./phone-gateway.mjs');
-  if (process.platform !== 'darwin') assert.equal(manageGateway({}).available, false);
+  if (process.platform !== 'darwin') assert.equal((await manageGateway({})).available, false);
   else {
-    startPhoneGateway();
+    await startPhoneGateway(() => [{id:'saved',host:'exit.invalid'}]);
     assert.equal(started, 0);
     assert.equal(await gatewayRequest('discover', ip), null);
-    manageGateway({operation:'enable', value:'en0 0.0.0.0/0'});
+    await assert.rejects(manageGateway({operation:'enable', hostId:'saved', value:'en0 0.0.0.0/0'}));
+    await assert.rejects(manageGateway({operation:'enable', hostId:'unknown', value:`en0 ${cidr}`}));
     assert.equal(started, 0);
-    manageGateway({operation:'enable', value:`en0 ${cidr}`});
+    await manageGateway({operation:'enable', hostId:'saved', auto:true, value:`en0 ${cidr}`});
     await Promise.resolve();
     assert.equal(await gatewayRequest('discover', '127.0.0.1'), null);
     assert.deepEqual(await gatewayRequest('discover', ip), {ip, pin});
@@ -53,15 +61,23 @@ try {
     assert.equal(await gatewayRequest(digest, ip, () => true), null); // cooldown
     clock += 11000;
     assert.equal(await gatewayRequest(digest, ip, () => false), null); // disconnected
-    assert.deepEqual(manageGateway({}).devices, []);
+    assert.deepEqual((await manageGateway({})).devices, []);
     clock += 11000;
     const {id} = await gatewayRequest(digest, ip, () => true);
     const file = path.join(dir, '.tt-vpn', 'chatcode', id);
     assert.equal(fs.readFileSync(file, 'utf8'), digest);
     assert.equal(fs.statSync(file).mode & 0o077, 0);
-    assert.deepEqual(manageGateway({operation:'revoke', value:id}).devices, []);
-    manageGateway({operation:'disable'});
-    startPhoneGateway(); assert.equal(started, 1);
+    assert.deepEqual((await manageGateway({operation:'revoke', value:id})).devices, []);
+    processMock.emit('exit', 41);
+    assert.match((await manageGateway({})).error, /密钥/);
+    await startPhoneGateway(); assert.equal(started, 2);
+    processMock.emit('exit', 43);
+    assert.match((await manageGateway({})).error, /重试/);
+    network = 'away';
+    await manageGateway({operation:'reconnect'});
+    assert.equal(started, 2);
+    await manageGateway({operation:'disable'});
+    await startPhoneGateway(); assert.equal(started, 2);
     assert.equal(await gatewayRequest('discover', ip), null);
     console.log('gateway: default off, interface, deny, throttle, disconnect, consent, revoke and disable OK');
   }

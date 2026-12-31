@@ -1,4 +1,6 @@
 // Opt-in, per macOS user. No public discovery listener and no relay message handler.
+import { sshArgs } from './remote-worker.mjs';
+import { createInterface } from 'node:readline';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +9,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const root = path.join(os.homedir(), '.tt-vpn', 'chatcode');
-const flag = path.join(root, 'interface');
+const flag = path.join(root, 'ssh.json');
 const hex = /^[a-f0-9]{64}$/;
 const device = /^[a-f0-9]{16}$/;
 const available = process.platform === 'darwin' && !!process.env.CHAT_CODE_TOKEN &&
@@ -19,54 +21,111 @@ function interfaces() {
     rows.filter(r => r.family === 'IPv4' && r.cidr && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(r.address))
       .map(r => `${name} ${r.cidr}`) : []);
 }
-function stop() {
-  clearInterval(watch);
-  child?.kill(); child = pin = undefined;
+let loadHosts = () => [], config, retry, attempts = 0, stats;
+const digest = text => createHash('sha256').update(text).digest('hex');
+function destination(id) {
+  const host = loadHosts().find(h => h.id && h.id === id);
+  if (!host || host.host?.startsWith('-') || !host.host || host.username?.startsWith('-') || !/^[a-zA-Z0-9._:%-]+$/.test(host.host) || (host.username && !/^[\w.-]+$/.test(host.username))) return;
+  return ['-o', 'ClearAllForwardings=yes', '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no',
+    '-o', 'ControlPath=none', '-o', 'PermitLocalCommand=no', ...sshArgs(host)];
 }
-function launch() {
-  if (!interfaces().includes(selected)) { error = '原网络地址不可用，请关闭后重新选择'; return; }
+async function network(value) {
+  if (!interfaces().includes(value)) return;
+  try {
+    const { stdout } = await promisify(execFile)('/usr/sbin/ipconfig', ['getsummary', value.split(' ')[0]], {env, timeout: 1500});
+    const id = stdout.match(/^\s*NetworkID\s*:\s*(.+)$/m)?.[1] || stdout.match(/^\s*BSSID\s*:\s*(.+)$/m)?.[1];
+    // macOS may redact SSID/BSSID without Location permission. Bind to the
+    // DHCP profile and interface address too; this is a change detector, not authentication.
+    const profile = stdout.split('\n').filter(l => /^\s*(server_identifier|router|domain_name_server|domain_name) \(/.test(l));
+    const mac = os.networkInterfaces()[value.split(' ')[0]]?.find(r => r.family === 'IPv4')?.mac;
+    const visible = id && !id.includes('redacted') ? id.trim() : '';
+    if (visible || (mac && profile.length >= 2)) return digest(JSON.stringify([value, visible, mac, profile]));
+  } catch { /* unverified networks are never shared */ }
+}
+function stop() {
+  clearInterval(watch); clearTimeout(retry);
+  child?.stdin.end(); child = pin = stats = undefined;
+}
+async function launch() {
+  const current = config;
+  if (!current || child) return;
+  const identity = await network(selected);
+  if (config !== current || child) return;
+  const args = destination(current.hostId);
+  if (!identity || identity !== current.network || !args || digest(JSON.stringify(args)) !== current.target) {
+    error = '网络或 SSH 设备已改变，请关闭并重新选择'; return;
+  }
   error = '';
   const bundled = path.join(import.meta.dirname, 'gateway.py');
   const script = fs.existsSync(bundled) ? bundled : path.resolve(import.meta.dirname, '../scripts/tt-vpn/gateway.py');
   const proc = child = spawn('python3', ['-I', '-S', '-B', script, 'managed', selected.split(' ')[1]], {
-    cwd: '/', env: { ...env, PATH: process.env.PATH.split(':').filter(p => p.startsWith('/')).join(':') },
+    cwd: '/', env: { ...env, PATH: process.env.PATH.split(':').filter(p => p.startsWith('/')).join(':'),
+      ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}) },
     stdio: ['pipe', 'pipe', 'ignore'],
   });
-  const fail = () => {
+  proc.stdin.on('error', () => {});
+  proc.stdin.write(JSON.stringify(args) + '\n');
+  const fail = code => {
     if (child !== proc) return;
-    stop(); error = '启动失败，请检查钥匙串、Python ≥ 3.11、OpenSSL 和端口占用';
+    stop();
+    if (code === 43) {
+      const delay = Math.min(60, 2 ** Math.min(++attempts, 6));
+      error = `SSH 已断开，${delay} 秒后重试`;
+      retry = setTimeout(launch, delay * 1000);
+    } else error = code === 41 ? 'SSH 身份或主机密钥验证失败，已停止。请先核实远程设备。' :
+      '启动失败，请检查本机 Python ≥ 3.11、OpenSSL、端口及远端 Python ≥ 3.9';
   };
   proc.on('error', fail).on('exit', fail);
-  proc.stdin.on('error', fail);
-  proc.stdout.once('data', data => {
+  createInterface({input:proc.stdout}).on('line', line => {
     if (child !== proc) return;
-    const value = data.toString().trim();
-    if (!hex.test(value)) return fail();
-    pin = value;
+    if (!pin) {
+      if (!hex.test(line)) return fail();
+      pin = line; attempts = 0;
+    } else {
+      try { stats = JSON.parse(line); } catch { fail(); }
+    }
   });
-  watch = setInterval(() => {
-    if (!interfaces().includes(selected)) { stop(); error = '原网络地址已改变，已停止共享'; }
+  watch = setInterval(async () => {
+    const id = await network(selected);
+    if (child !== proc) return;
+    const fresh = destination(current.hostId);
+    if (id !== current.network || !fresh || digest(JSON.stringify(fresh)) !== current.target) {
+      stop(); error = '网络或 SSH 设备已改变，已停止共享';
+    }
   }, 3000);
 }
-export function startPhoneGateway() {
+export async function startPhoneGateway(hosts = loadHosts) {
+  loadHosts = hosts;
   if (!available || child) return;
-  try { selected = fs.readFileSync(flag, 'utf8'); launch(); } catch { /* not configured */ }
-}
-export function manageGateway({ operation, value }) {
-  if (!available) return { available: false };
   try {
-    if (operation === 'enable' && !selected && interfaces().includes(value)) {
-      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-      fs.writeFileSync(flag, value, { mode: 0o600, flag: 'wx' });
-      selected = value; launch();
-    } else if (operation === 'disable') {
-      stop(); fs.rmSync(flag, { force: true }); selected = error = undefined;
-    } else if (operation === 'revoke' && typeof value === 'string' && device.test(value)) {
-      fs.rmSync(path.join(root, value), { force: true });
-    }
-    const devices = fs.existsSync(root) ? fs.readdirSync(root).filter(d => device.test(d)) : [];
-    return { available: true, selected, interfaces: interfaces(), devices, error, running: !!pin };
-  } catch { throw Error('请检查本机网关配置目录权限'); }
+    const saved = JSON.parse(fs.readFileSync(flag, 'utf8'));
+    if (!saved?.auto) return;
+    config = saved; selected = saved.selected;
+    await launch();
+  } catch { /* not configured */ }
+}
+export async function manageGateway({ operation, value, hostId, auto }) {
+  if (!available) return { available: false };
+  if (operation === 'enable' && !selected) {
+    const args = destination(hostId);
+    const identity = await network(value);
+    if (!args) throw Error('请先选择已保存的 SSH 设备');
+    if (!identity) throw Error('无法确认网络身份，请选择可信的 DHCP 局域网');
+    if (selected) throw Error('网关已开启');
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    const settings = { selected:value, hostId, auto:!!auto, network:identity, target:digest(JSON.stringify(args)) };
+    fs.rmSync(path.join(root, 'interface'), {force:true}); // disable legacy auto-start, keep pairings
+    if (auto) fs.writeFileSync(flag, JSON.stringify(settings), { mode: 0o600, flag: 'wx' });
+    config = settings; selected = value; attempts = 0; await launch();
+  } else if (operation === 'disable') {
+    stop(); fs.rmSync(flag, { force: true }); config = selected = error = undefined;
+  } else if (operation === 'reconnect' && selected) {
+    stop(); attempts = 0; await launch();
+  } else if (operation === 'revoke' && typeof value === 'string' && device.test(value)) {
+    fs.rmSync(path.join(root, value), { force: true });
+  }
+  const devices = fs.existsSync(root) ? fs.readdirSync(root).filter(d => device.test(d)) : [];
+  return { available:true, selected, hostId:config?.hostId, auto:config?.auto, stats, interfaces:interfaces(), devices, error, running:!!pin };
 }
 
 // Only called after encrypted LAN bind. Phone retains the secret; we receive only its hash.

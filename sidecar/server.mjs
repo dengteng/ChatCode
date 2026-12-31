@@ -3841,7 +3841,7 @@ wss.on("error", (e) => {
 console.log(`[sidecar] ws://127.0.0.1:${PORT}`);
 
 import { manageGateway, startPhoneGateway } from './phone-gateway.mjs';
-startPhoneGateway();
+void startPhoneGateway(loadSshHosts);
 // 步骤C：可选的 relay 出站桥。配了 relay 地址 + host 密钥才启用，让手机经 relay 远程接入本机会话。
 // 桥把每个手机 cid 映射成一条本地 ws 客户端，现有会话 handler 无需改动。
 if (process.env.CHAT_CODE_RELAY_URL && process.env.CHAT_CODE_HOST_TOKEN) {

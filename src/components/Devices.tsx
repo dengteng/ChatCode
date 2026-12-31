@@ -362,42 +362,73 @@ function Sharing() {
     </>
   );
 }
-type PhoneStatus = { available: boolean; selected?: string; interfaces: string[]; running: boolean; devices: string[]; error?: string };
+type PhoneStatus = {
+  available: boolean; selected?: string; interfaces: string[]; running: boolean; devices: string[]; error?: string;
+  hostId?: string; auto?: boolean; stats?: { latency?: number; up: number; down: number; online: string[] };
+};
 function PhoneGateway() {
+  const { state: { sshHosts } } = useStore();
+  const hosts = sshHosts.filter(h => h.id);
   const [status, setStatus] = useState<PhoneStatus>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [confirm, setConfirm] = useState('');
-  async function update(operation = 'status', value = '') {
+  const [confirm, setConfirm] = useState(false);
+  const [choice, setChoice] = useState('');
+  const [network, setNetwork] = useState('');
+  const [auto, setAuto] = useState(true);
+  const hostId = status?.hostId || choice || (hosts.length === 1 ? hosts[0].id : '');
+  const host = hosts.find(h => h.id === hostId);
+  const value = network || (status?.interfaces.length === 1 ? status.interfaces[0] : '');
+  async function update(operation = 'status', target = '') {
     setBusy(true);
     try {
-      setStatus(await action('phone_gateway', {operation, value}));
-      setConfirm(''); setError('');
-    } catch { setError('无法读取或更新手机网关，请检查本机权限。'); }
+      setStatus(await action('phone_gateway', {operation, value:target, hostId, auto}));
+      setConfirm(false); setError('');
+    } catch (e) { setError(e instanceof Error ? e.message : '无法读取或更新手机网关'); }
     finally { setBusy(false); }
   }
   useEffect(() => { void update(); }, []);
   useEffect(() => {
-    if (!status?.selected || status.running || status.error || busy || error) return;
-    const timer = setTimeout(() => void update(), 1500);
+    if (!status?.selected || busy || error) return;
+    const timer = setTimeout(() => void update(), status.running ? 4000 : 1800);
     return () => clearTimeout(timer);
   }, [status, busy, error]);
   if (!status?.available) return error ? <p role="alert">{error}</p> : null;
+  const stats = status.stats;
   return <div className="dev-card">
     <div className="dev-line">
-      <div><b>手机网络网关</b><small>{status.selected ? `${status.selected} · ${status.running ? '监听中' : status.error ? '已停止' : '启动中'}` : '默认关闭 · 仅在可信局域网使用'}</small></div>
+      <div><b>手机网络网关</b><small>{status.selected ? `${host?.label || host?.host || '设备已移除'} · ${status.selected} · ${status.running ? 'SSH 已连接' : status.error ? '已断开' : '连接中'}${status.auto ? ' · 随应用启动' : ''}` : '默认关闭 · 仅在可信局域网使用'}</small></div>
       <button disabled={busy} onClick={() => update()}>刷新</button>
-      {status.selected && <button disabled={busy} onClick={() => update('disable')}>关闭并取消自启</button>}
+      {status.selected && <>
+        <button disabled={busy} onClick={() => update('reconnect')}>重新连接</button>
+        <button disabled={busy} onClick={() => update('disable')}>关闭网关</button>
+      </>}
     </div>
     {!status.selected && <>
-      <p>需要 Python 3.11+ 和本机已认证的 SOCKS5 端口映射。先在 macOS「钥匙串访问」中新建密码项目：名称 ChatCode VPN，账户 proxy，密码填上游代理密码。</p>
-      <div className="dev-line">{status.interfaces.length ? status.interfaces.map(ip => <button key={ip} disabled={busy} onClick={() => setConfirm(ip)}>选择 {ip}</button>) : '没有可用的私网接口'}</div>
-      {confirm && <div className="dev-confirm"><span>允许随 ChatCode 启动，在 {confirm} 监听 TCP 18443？只允许本人手机配对。不要在公共网络使用。</span>
-        <button onClick={() => setConfirm('')}>取消</button><button className="primary" disabled={busy} onClick={() => update('enable', confirm)}>确认开启</button></div>}
+      <p>使用已验证的 SSH 密钥连接，无需代理密码或端口映射。本机需 Python 3.11+，远端需 Python 3.9+。</p>
+      {!hosts.length && <p>请先在「连接设备」中添加并验证 SSH 设备。</p>}
+      <div className="dev-line">
+        <label>网络出口 <select value={hostId} onChange={e => { setChoice(e.target.value); setConfirm(false); }}>
+          <option value="">请选择 SSH 设备</option>
+          {hosts.map(h => <option key={h.id} value={h.id}>{h.label ? `${h.label} · ` : ''}{h.host}</option>)}
+        </select></label>
+        <label>本机网络 <select value={value} onChange={e => { setNetwork(e.target.value); setConfirm(false); }}>
+          <option value="">{status.interfaces.length ? '请选择私网接口' : '无可用私网接口'}</option>
+          {status.interfaces.map(ip => <option key={ip}>{ip}</option>)}
+        </select></label>
+      </div>
+      <div className="dev-line">
+        <div><label><input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} /> 随 ChatCode 启动自动连接</label></div>
+        <button className="primary" disabled={busy || !host || !status.interfaces.includes(value)} onClick={() => setConfirm(true)}>开启手机网关</button>
+      </div>
+      {confirm && host && <div className="dev-confirm"><span>在 {host.host} 通过 SSH 临时运行转发程序，并在 {value} 监听 TCP 18443。已授权手机也能使用此出口。请勿在公共网络开启。</span>
+        <button onClick={() => setConfirm(false)}>取消</button><button disabled={busy} className="primary" onClick={() => update('enable', value)}>确认开启</button></div>}
     </>}
-    {status.running && <p>在 TT Center → 网络加速 · VPN 请求配对，核对两端校验码。授权后刷新此处查看设备。</p>}
+    {status.running && <div className="dev-line"><div>在 TT Center → 网络加速 · VPN 请求配对，核对两端校验码。
+      {stats && <small>{stats.latency != null && `SSH 往返 ${stats.latency} ms · `}活跃手机 {stats.online.length} 台 · 本次连接上传 {(stats.up/1048576).toFixed(2)} MB · 下载 {(stats.down/1048576).toFixed(2)} MB</small>}
+    </div></div>}
     {(error || status.error) && <p role="alert">{error || status.error}</p>}
-    {status.devices.map(id => <div key={id} className="dev-line"><div>已授权手机 · {id}</div><button disabled={busy} onClick={() => update('revoke', id)}>撤销授权</button></div>)}
+    {status.devices.map(id => <div key={id} className="dev-line"><div>已授权手机 · {id}{stats?.online.includes(id) ? ' · 活跃' : ''}</div><button disabled={busy} onClick={() => update('revoke', id)}>撤销授权</button></div>)}
   </div>;
 }
 

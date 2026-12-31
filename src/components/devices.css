@@ -42,3 +42,4 @@
 .dev-bottom{font-size:13px;color:var(--accent);padding-bottom:10px}
 .dev-bottom summary{cursor:pointer}
 @media(max-width:780px){.dev-card{--dev-inset:10px}.dev-line>svg{margin:0}.dev-option,.dev-model{margin-left:0}.devices .dev-line{gap:7px}}
+.dev-line select{max-width:100%;padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--panel);color:var(--text);font:inherit}
