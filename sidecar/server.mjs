@@ -4,6 +4,7 @@ import { FIXED_CHAT_ID, createFixedChatHistory, localDay } from "./fixed-chat.mj
 // 前端(浏览器/Tauri webview)连 ws://127.0.0.1:8975,每个 session 独立跑一个 SDK query,天然支持并行任务。
 import { runCompactBacklog } from "./compact-backlog.mjs";
 import { createWorktree, finishWorktree } from "./workspace.mjs";
+import { gitProxyConfig, gitEnv, gitNetworkCommand } from "./git-network.mjs";
 import { runtimeFor, createProjectRuntime } from "./agent-runtime.mjs";
 import { openProject } from "./project-runtime.mjs";
 import { projectHost } from "./providers.mjs";
@@ -11,7 +12,7 @@ import { createWorker, workerTransport } from "./remote-worker.mjs";
 import { WebSocketServer } from "ws";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { changeChannel, listChannels, probeChannel } from "./channels.mjs";
-import { PROVIDERS, baseModelId, dedupeModels, isChannel, routeAvailable, providerOf, modelArg, envForModel, COLLAB, collabOn, collabOpts, extraModels, resolvedProvider, endpointsOf, variantsOf, setProxyPort, isCnMachine, sanitizeCatalogModels, sanitizeClaudeCatalog, applyClaudeCatalog, visibleCatalog, effectiveDefault, defaultArg, claudeBaseId, capModelFamilies, setCodexAvailable, setCodexModels, isCodex } from "./providers.mjs";
+import { PROVIDERS, projectMenuModels, baseModelId, dedupeModels, isChannel, routeAvailable, providerOf, modelArg, envForModel, COLLAB, collabOn, collabOpts, extraModels, resolvedProvider, endpointsOf, variantsOf, setProxyPort, isCnMachine, sanitizeCatalogModels, sanitizeClaudeCatalog, applyClaudeCatalog, visibleCatalog, effectiveDefault, defaultArg, claudeBaseId, capModelFamilies, setCodexAvailable, setCodexModels, isCodex } from "./providers.mjs";
 import { codexQuery, findCodex, readCodexRateLimits, readCodexAccount, readCodexExtensions, installCodexPlugin, ensureCodexTtCenter, toCodexUsage } from "./codex-agent.mjs";
 import { accumulate, emptySpend, priceTable, ledgerAdd, ledgerStats } from "./spend.mjs";
 import { startProxy } from "./openai-proxy.mjs";
@@ -111,6 +112,9 @@ const SENSITIVE_ENV = /KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL/i;
 function safeEnv(extra) {
   const out = {};
   for (const [k, v] of Object.entries(process.env)) if (!SENSITIVE_ENV.test(k)) out[k] = v;
+  // GIT_CONFIG_KEY_n is filtered above. Never forward its orphaned value.
+  delete out.GIT_CONFIG_COUNT;
+  for (const k of Object.keys(out)) if (/^GIT_CONFIG_VALUE_\d+$/.test(k)) delete out[k];
   for (const [k, v] of Object.entries(extra || {})) if (v != null) out[k] = v;
   return out;
 }
@@ -807,17 +811,28 @@ function execOut(bin, args, cwd, env, timeout = 12000) {
 // stdout 的写端,管道就永不 EOF —— 于是一条 0.2s 就跑完的 `git commit` 也得挂到 timeout 才回,
 // 用户干等 30s 还以为 git 慢。'exit' 只认进程本身退出,孙进程持 fd 与我无关。
 // exit 后 setImmediate 一拍再收尾:让内核缓冲区里已就绪、但还没派发的 data 事件先跑完。
-function runShell(script, cwd, timeout, cb, onData) {
+function runShell(script, cwd, timeout, cb, onData, signal) {
   const MAX = 4 << 20;
   let out = "", errOut = "", killed = false, done = false;
-  const p = spawn("bash", ["-lc", script], { cwd, env: safeEnv() });
+  if (signal?.aborted) return cb({code:130}, "", "");
+  const p = spawn("bash", ["-lc", script], { cwd, detached: !!signal, env: safeEnv(signal ? gitEnv(loadSettings().gitProxy, {}) : {}) });
+  const stop = () => {
+    if (!signal) return p.kill();
+    if (done || !p.pid) return;
+    try { process.kill(-p.pid, "SIGTERM"); } catch { p.kill(); }
+    setTimeout(() => {
+      if (!done) try { process.kill(-p.pid, "SIGKILL"); } catch {}
+    }, 1500).unref();
+  };
+  signal?.addEventListener("abort", stop, {once:true});
   p.stdout.on("data", (d) => { if (out.length < MAX) out += d; onData?.(d); });
   p.stderr.on("data", (d) => { if (errOut.length < MAX) errOut += d; onData?.(d); });
-  const timer = setTimeout(() => { killed = true; p.kill(); }, timeout);
+  const timer = setTimeout(() => { killed = true; stop(); }, timeout);
   const finish = (code, spawnErr) => {
     if (done) return;
     done = true;
     clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
     // 复刻 execFile 的错误形状:退出码非 0 或被超时杀掉时给 err,回调只读 .code / .killed
     const err = spawnErr || (killed || code !== 0
       ? Object.assign(new Error(killed ? "timeout" : `exit ${code}`), { code, killed }) : null);
@@ -830,9 +845,9 @@ function runShell(script, cwd, timeout, cb, onData) {
 // 完全看不出跑到哪一步了。150ms 攒一批再发 —— 一次构建刷几千行,逐条 send 会把 ws 打爆,
 // 而 150ms 的延迟人眼看不出来。script 尾部那段 \0PWD\0退出码 是给结果解析用的,
 // 流里遇到 \0 就截断,别让这堆内部标记露到界面上(完整输出仍以 terminal_result 为准)。
-function outStreamer(ws, sessionId, command) {
+function outStreamer(ws, sessionId, command, runId) {
   let buf = "", timer = null;
-  const flush = () => { timer = null; if (buf) { send(ws, { type: "terminal_chunk", sessionId, command, text: buf }); buf = ""; } };
+  const flush = () => { timer = null; if (buf) { send(ws, { type: "terminal_chunk", sessionId, command, runId, text: buf }); buf = ""; } };
   return (d) => {
     const s = String(d), i = s.indexOf("\0");
     buf += i >= 0 ? s.slice(0, i) : s;
@@ -859,7 +874,7 @@ function maybeFetch(repo) {
   lastFetch.set(repo, now);
   // --prune:远端已删的分支,本地 refs/remotes 会一直留着(git fetch 默认不删),
   // 分支页的"远程 N"就比 GitHub 上多出一堆早已删掉的分支。
-  const p = execOut("git", ["fetch", "--quiet", "--prune"], repo, { GIT_TERMINAL_PROMPT: "0" }).finally(() => fetching.delete(p));
+  const p = execOut("git", ["fetch", "--quiet", "--prune"], repo, { ...gitEnv(loadSettings().gitProxy, {}), GIT_TERMINAL_PROMPT: "0" }).finally(() => fetching.delete(p));
   fetching.add(p);
 }
 function trackCounts(track = "") {
@@ -1531,6 +1546,7 @@ const EN_DICT = {
   "SSH 连接失败: {{detail}}": "SSH connection failed: {{detail}}",
   "检查主机/密钥": "check host/key",
   "✅ 已连接 {{target}},后续 ! 命令在远端执行": "✅ Connected to {{target}}, subsequent ! commands run remotely",
+  "[已取消]": "[Cancelled]",
   "[命令超时,已终止]": "[command timed out, terminated]",
   "私钥权限过于开放{{perm}},运行 chmod 600 {{path}}": "Private key permissions too open{{perm}}, run chmod 600 {{path}}",
   "<私钥路径>": "<private key path>",
@@ -1925,7 +1941,7 @@ async function discoverProjectModels(hostId) {
   if (!host) throw Error("请选择已保存的 SSH 主机");
   const link = await openProject(() => workerTransport(host, safeEnv()));
   try {
-    const rows = link.info.models.filter(m => /^(?:[a-zA-Z0-9._-]+|~[a-zA-Z0-9_-]+)$/.test(m.model)).map(m => ({
+    const rows = projectMenuModels(link.info.models).filter(m => /^(?:[a-zA-Z0-9._-]+|~[a-zA-Z0-9_-]+)$/.test(m.model)).map(m => ({
       value: "worker:" + host.id + "/" + m.model, model:m.raw || m.model, contextWindow:m.contextWindow,
       provider: "worker:" + host.id, displayName: String(m.displayName || m.model),
       channelLabel: "远程 · " + (host.label || host.host) + (m.channel ? " · " + m.channel : ""),
@@ -2878,7 +2894,7 @@ function spawnAgent(ws, sess, { id, resume }) {
             throw Error("SSH 配置已更改，请重新选择主机");
           return workerTransport(host, safeEnv());
         },
-        localEnv: safeEnv(), history: localHistory,
+        localEnv: safeEnv(gitEnv(loadSettings().gitProxy, {})), history: localHistory,
       }),
       ...(isCodex(savedModel) && {
         autoTtCenter: hasClaudeTtCenter(),
@@ -2905,7 +2921,7 @@ function spawnAgent(ws, sess, { id, resume }) {
         : { type: "custom", prompt: `${CHATCODE_AGENT_PROMPT}\n\n${sysAppend}`, snapshot: false },
       ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}), // 打包版必须显式给
       ...(fixedChat ? { persistSession: false } : {}),
-      env: agentEnv({ ...provEnv, ...collab.env, ...(fixedChat ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {}) }), // 始终显式给:不给的话 SDK 用整份 process.env,ChatCode 自己的令牌就漏给 agent 了
+      env: agentEnv({ ...gitEnv(loadSettings().gitProxy), ...provEnv, ...collab.env, ...(fixedChat ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {}) }), // 始终显式给:不给的话 SDK 用整份 process.env,ChatCode 自己的令牌就漏给 agent 了
       ...(resume ? { resume, ...(fork ? { forkSession: true } : {}) } : {}),
       ...(fixedChat ? {} : { debugFile }), // 固定闲聊的历史只由 ChatCode 管理
       ...(browser.disallowed.length ? { disallowedTools: browser.disallowed } : {}), // 见 browserPolicy
@@ -3757,11 +3773,28 @@ wss.on("connection", (ws, req) => {
   send(ws, { type: "wallet", wallet: walletPayload() }); // 今日/本月来自落盘账本,新窗口开着就有
 
   // 同一事件的监听器按注册顺序同步跑:这条记起点,主处理之后那条量耗时(见下面 [slow] ws)
+  const gitRuns = new Map();
   let msgT0 = 0;
   ws.on("message", () => { msgT0 = Date.now(); });
   ws.on("message", (raw) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
+    if (m.type === "git_proxy") {
+      try {
+        const settings = loadSettings();
+        if (m.url !== undefined) {
+          settings.gitProxy = gitProxyConfig(m.url, m.ssh);
+          saveSettings(settings);
+          lastFetch.clear();
+        }
+        send(ws, {reqId:m.reqId, ok:true, url:settings.gitProxy?.url || "", ssh:settings.gitProxy?.ssh === true});
+      } catch { send(ws, {reqId:m.reqId, ok:false, error:"Git proxy"}); }
+      return;
+    }
+    if (m.type === "cancel_git") {
+      gitRuns.get(m.runId)?.abort();
+      return;
+    }
     if (m.type === "device_action") {
       (async () => {
         if (m.action === "shared") return await devices.shared();
@@ -4546,8 +4579,17 @@ wss.on("connection", (ws, req) => {
         // ponytail: 等的是所有仓库的后台 fetch,不分仓库;最坏多等一次 fetch 超时(12s),真碍事再按仓库分
         // 只有碰远端的(pull 抢 FETCH_HEAD、push 抢 packed-refs)才等;丢弃改动、commit 这类纯本地命令不陪等,
         // 网络慢时后台 fetch 要卡满 12s,「丢弃改动」就跟着转 17 秒(2026-12-19)
-        const ready = /\bgit\b[\s\S]*\b(pull|push|fetch)\b/.test(m.command) ? Promise.all(fetching) : Promise.resolve();
-        ready.then(() => runShell(script, cwd0, 30000, (err, stdout, stderr) => {
+        const network = gitNetworkCommand(m.command);
+        const control = network ? new AbortController() : null;
+        const runId = m.runId;
+        if (control && runId) {
+          gitRuns.set(runId, control);
+          send(ws, {type:"git_started", sessionId:m.sessionId, runId, command:m.command});
+        }
+        const ready = network ? Promise.race([Promise.all(fetching), new Promise(resolve =>
+          control.signal.addEventListener("abort", () => resolve(), {once:true}))]) : Promise.resolve();
+        ready.then(() => runShell(script, cwd0, network ? 120000 : 30000, (err, stdout, stderr) => {
+          if (control && runId) gitRuns.delete(runId);
           if (sess) sess.localCommands--;
           userCmdsRunning--;
           let output = stdout || "", newCwd = cwd0, ec = err?.code ?? 0;
@@ -4555,6 +4597,8 @@ wss.on("connection", (ws, req) => {
           if (parts.length >= 3) { output = parts[0]; newCwd = parts[1].trim() || cwd0; ec = Number(parts[2]) || 0; }
           if (stderr) output += stderr;
           if (err && err.killed) output += `\n${tr("[命令超时,已终止]")}`;
+          if (control?.signal.aborted) { ec = 130; output += "\n" + tr("[已取消]"); }
+          else if (err?.killed) ec = 124;
           if (sess) {
             const folder = loadIndex().find(x => x.id === m.sessionId)?.workspace?.folder;
             if (folder && newCwd !== folder && !newCwd.startsWith(folder + path.sep)) {
@@ -4570,8 +4614,8 @@ wss.on("connection", (ws, req) => {
             const wcwd = resolveCwd(m.sessionId); // 水位口径要和 buildCommitMessage 一致:同一个「本仓库」判断
             repoRoot(wcwd).then((root) => { const wm = loadCommitWm(); wm[m.sessionId] = collectRoundSummaries(m.sessionId, ownCommitIn(wcwd, root)).length; saveCommitWm(wm); });
           }
-          send(ws, { type: "terminal_result", sessionId: m.sessionId, command: m.command, cwd: newCwd, cwdChanged: newCwd !== cwd0, output, exitCode: ec });
-        }, outStreamer(ws, m.sessionId, m.command)));
+          send(ws, { type: "terminal_result", runId, sessionId: m.sessionId, command: m.command, cwd: newCwd, cwdChanged: newCwd !== cwd0, output, exitCode: ec });
+        }, outStreamer(ws, m.sessionId, m.command, runId), control?.signal));
         break;
       }
       case "ssh_reconnect": {

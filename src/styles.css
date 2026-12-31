@@ -2985,3 +2985,7 @@ dialog.cli-dialog:not([open]) { display: none; }
 .cli-steps { display: flex; gap: 5px; font-size: 12px; color: var(--muted); }
 .cli-steps span { flex: 1; border-top: 4px solid var(--border); padding-top: 6px; }
 .cli-steps .active { color: var(--accent); border-color: currentColor; }
+
+.git-ssh { display:flex; align-items:center; gap:6px; margin:12px 0; font-size:13px; }
+.git-cancel { margin:6px 0; padding:4px 10px; color:var(--text); background:var(--bg); border:1px solid var(--border); border-radius:7px; cursor:pointer; }
+.git-cancel:hover { border-color:currentColor; }

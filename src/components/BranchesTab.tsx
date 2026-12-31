@@ -60,7 +60,7 @@ const DISCARD_CMD = "git reset --hard HEAD && git clean -fd";
 // 写操作全走 runTerminal(输出进主窗口时间线,完事自动刷新 git_info + git_log);危险操作两步确认。
 export function BranchesTab({ session, onCommit, committing }: { session: Session; onCommit: () => void; committing?: boolean }) {
   const { t } = useTranslation();
-  const { state, runTerminal, requestGitLog, requestGitDiff, requestGitFileDiff, requestGitCommitDetail } = useStore();
+  const { state, cancelGit, runTerminal, requestGitLog, requestGitDiff, requestGitFileDiff, requestGitCommitDetail } = useStore();
   const git = state.git[session.id];
   const log = state.gitLog[session.id];
   const diff = state.gitDiff[session.id];
@@ -259,6 +259,8 @@ export function BranchesTab({ session, onCommit, committing }: { session: Sessio
 
   return (
     <div className="info-scroll branches-tab">
+      {Object.entries(state.gitRuns).filter(([,run]) => run.id === session.id).map(([id,run]) =>
+        <button key={id} className="git-cancel" onClick={() => cancelGit(id)}>{t("取消 Git 操作")} · {run.command.split(/\s+/).slice(0,2).join(" ")}</button>)}
       {commitView ? (
         <section className="branches-card branches-graph-card">
           <CommitView hash={commitView} detail={commitDetail} fileDiff={fileDiff}

@@ -642,3 +642,17 @@ export function collabOpts(savedModel, settings) {
     settings: /opus|fable/i.test(main) ? undefined : { advisorModel: COLLAB.advisor },
   };
 }
+
+// The worker still accepts older models for existing sessions. Only filter the
+// picker. Encoded routes have already been filtered per channel on the host.
+export function projectMenuModels(models) {
+  const native = models.filter(m => !m.model.startsWith("~"))
+    .map(m => ({ ...m, value: "codex/" + m.model }));
+  const visible = new Set(capModelFamilies(dedupeModels(native)).map(m => m.model));
+  const seen = new Set();
+  return models.filter(m => {
+    if (seen.has(m.model) || (!m.model.startsWith("~") && !visible.has(m.model))) return false;
+    seen.add(m.model);
+    return true;
+  });
+}

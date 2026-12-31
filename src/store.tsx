@@ -69,6 +69,7 @@ export const usageFor = (s: Pick<State, "usage" | "usageKimi" | "usageCodex">, p
   prov === "kimi" ? s.usageKimi : prov === "codex" ? s.usageCodex : s.usage;
 
 interface State {
+  gitRuns: Record<string, {id: string; command: string}>;
   connected: boolean;
   index: IndexEntry[];
   groups: SessionGroup[];
@@ -108,6 +109,7 @@ const HOME_MODEL_KEY = "cc-home-model";
 const HOME_EFFORT_KEY = "cc-home-effort";
 const emptyUsage: AccountUsage = { session: { usedPct: null, resetAt: null }, weekly: { usedPct: null, resetAt: null }, fetchedAt: null, stale: false };
 const initial: State = {
+  gitRuns: {},
   connected: false, index: [], groups: [], closed: [], sessions: {}, activeId: null,
   usage: emptyUsage, usageKimi: emptyUsage, usageCodex: emptyUsage,
   search: {}, git: {}, gitLog: {}, gitDiff: {}, gitCommitDetail: {}, gitFileDiff: {},
@@ -117,6 +119,7 @@ const initial: State = {
 };
 
 type Action =
+  | { type: "git_run"; runId: string; run?: {id:string; command:string} }
   | { type: "connected"; v: boolean }
   | { type: "index"; index: IndexEntry[]; groups?: SessionGroup[]; closed?: ClosedEntry[] }
   | { type: "groups"; groups: SessionGroup[] }
@@ -157,9 +160,9 @@ type Action =
   | { type: "git_file_diff"; id: string; data: { from: string; to: string; file: string; patch: string; clipped?: boolean; error?: string } }
   | { type: "rename"; id: string; title: string }
   | { type: "clear_timeline"; id: string }             // /clear:清空可见对话
-  | { type: "terminal_start"; id: string; command: string; cwd: string } // ! 命令乐观回显
-  | { type: "terminal_chunk"; id: string; command: string; text: string } // 跑着时的增量输出
-  | { type: "resolve_terminal"; id: string; command: string; cwd: string; cwdChanged: boolean; output: string; exitCode: number } // 结果回填
+  | { type: "terminal_start"; runId?: string; id: string; command: string; cwd: string } // ! 命令乐观回显
+  | { type: "terminal_chunk"; runId?: string; id: string; command: string; text: string } // 跑着时的增量输出
+  | { type: "resolve_terminal"; runId?: string; id: string; command: string; cwd: string; cwdChanged: boolean; output: string; exitCode: number } // 结果回填
   | { type: "compact_start"; id: string; auto?: boolean; ts?: number }  // 开始压缩上下文;ts:回放时用日志时间
   | { type: "compact_finish"; id: string; ts?: number; patch: Partial<Extract<TimelineItem, { kind: "compact" }>> } // 收尾并回填 token 数
   | { type: "compact_settle"; id: string }                 // 兜底:没等到结束信号就把进度条停下
@@ -214,6 +217,12 @@ function reducer(s: State, a: Action): State {
   const upd = (id: string, f: (sess: Session) => Session) =>
     s.sessions[id] ? { ...s, sessions: { ...s.sessions, [id]: f(s.sessions[id]) } } : s;
   switch (a.type) {
+    case "git_run": {
+      const gitRuns = { ...s.gitRuns };
+      if (a.run) gitRuns[a.runId] = a.run;
+      else delete gitRuns[a.runId];
+      return { ...s, gitRuns };
+    }
     case "connected": return { ...s, connected: a.v };
     case "index": return { ...s, index: a.index, ...(a.groups ? { groups: a.groups } : {}), ...(a.closed ? { closed: a.closed } : {}) };
     case "groups": return { ...s, groups: a.groups };
@@ -272,7 +281,7 @@ function reducer(s: State, a: Action): State {
     case "terminal_start":
       return upd(a.id, (x) => ({
         ...x,
-        timeline: [...x.timeline, { kind: "terminal", command: a.command, cwd: a.cwd, output: "", exitCode: 0, pending: true, ts: Date.now() }],
+        timeline: [...x.timeline, { kind: "terminal", runId:a.runId, command: a.command, cwd: a.cwd, output: "", exitCode: 0, pending: true, ts: Date.now() }],
       }));
     // 命令跑着时往待回填那条上追加输出。命令结束后 resolve_terminal 会用完整输出整条覆盖,
     // 所以这里丢包/截断都不会留下痕迹。
@@ -281,7 +290,7 @@ function reducer(s: State, a: Action): State {
         const tl = [...x.timeline];
         for (let i = tl.length - 1; i >= 0; i--) {
           const t = tl[i];
-          if (t.kind === "terminal" && t.pending && t.command === a.command) {
+          if (t.kind === "terminal" && t.pending && (!a.runId || t.runId === a.runId) && t.command === a.command) {
             tl[i] = { ...t, output: t.output + a.text };
             return { ...x, timeline: tl };
           }
@@ -293,13 +302,13 @@ function reducer(s: State, a: Action): State {
         const tl = [...x.timeline];
         for (let i = tl.length - 1; i >= 0; i--) {
           const t = tl[i];
-          if (t.kind === "terminal" && t.pending && t.command === a.command) {
+          if (t.kind === "terminal" && t.pending && (!a.runId || t.runId === a.runId) && t.command === a.command) {
             tl[i] = { ...t, cwd: a.cwd, cwdChanged: a.cwdChanged, output: a.output, exitCode: a.exitCode, pending: false };
             return { ...x, timeline: tl };
           }
         }
         // 没找到待回填项(异常):直接追加
-        return { ...x, timeline: [...tl, { kind: "terminal", command: a.command, cwd: a.cwd, cwdChanged: a.cwdChanged, output: a.output, exitCode: a.exitCode, ts: Date.now() }] };
+        return { ...x, timeline: [...tl, { kind: "terminal", runId:a.runId, command: a.command, cwd: a.cwd, cwdChanged: a.cwdChanged, output: a.output, exitCode: a.exitCode, ts: Date.now() }] };
       });
     case "compact_start":
       return upd(a.id, (x) => {
@@ -825,6 +834,7 @@ interface Api {
   requestModels: (id: string) => void;
   loadOlderHistory: (id: string, untilTs?: number) => void; // 历史分页:向 sidecar 要更早一段;untilTs = 至少取到这一刻(搜索跳转)
   clearContext: (id: string) => void;
+  cancelGit: (runId: string) => void;
   runTerminal: (id: string, command: string) => void;
   sshReconnect: (id: string) => void;
   sshClose: (id: string) => void;
@@ -1137,10 +1147,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           case "system_note":
             dispatch({ type: "append", id: m.sessionId, item: { kind: "system", text: m.text, ts: Date.now() } });
             break;
+          case "git_started":
+            dispatch({type:"git_run", runId:m.runId, run:{id:m.sessionId, command:m.command}});
+            break;
           case "terminal_chunk":
-            dispatch({ type: "terminal_chunk", id: m.sessionId, command: m.command, text: m.text });
+            dispatch({ type: "terminal_chunk", runId:m.runId, id: m.sessionId, command: m.command, text: m.text });
             break;
           case "terminal_result": {
+            if (m.runId) dispatch({type:"git_run", runId:m.runId});
             // git 写操作跑完给一句反馈。顶栏按钮、分支面板、节点菜单发的命令都汇到这条通路,
             // 一处覆盖所有入口(各按钮自己盯 busy 标志的老做法总有漏的,而且失败也会谎报成功)。
             const opRaw = gitOpLabel(m.command);
@@ -1161,7 +1175,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // 首页分支页(id 形如 home:<路径>)没有消息流可打印输出,失败会静默 —— 用 toast 兜一下
             else if (m.sessionId.startsWith("home:") && m.exitCode !== 0)
               toast(i18n.t("命令失败({{code}})：{{tail}}", { code: m.exitCode, tail }), "error");
-            dispatch({ type: "resolve_terminal", id: m.sessionId, command: m.command, cwd: m.cwd, cwdChanged: m.cwdChanged, output: m.output, exitCode: m.exitCode });
+            dispatch({ type: "resolve_terminal", runId:m.runId, id: m.sessionId, command: m.command, cwd: m.cwd, cwdChanged: m.cwdChanged, output: m.output, exitCode: m.exitCode });
             if (m.cwd) dispatch({ type: "patch", id: m.sessionId, patch: { termCwd: m.cwd } }); // 目录栏跟随 !cd
             send({ type: "git_info", sessionId: m.sessionId }); // 命令(commit/pull…)后立刻刷新,别等 15s 轮询
             send({ type: "git_log", sessionId: m.sessionId }); // 分支 Tab 的拓扑图同步刷新(merge/commit 会改变图)
@@ -1531,22 +1545,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       dispatch({ type: "clear_timeline", id }); // 清空可见对话,匹配 CLI /clear
       send({ type: "clear_context", sessionId: id });
     },
+    cancelGit(runId) { send({type:"cancel_git", runId}); },
     runTerminal(id, command) {
+      const runId = crypto.randomUUID();
       const cwd = stateRef.current.sessions[id]?.termCwd || stateRef.current.sessions[id]?.cwd || "";
-      dispatch({ type: "terminal_start", id, command, cwd }); // 乐观回显,不等 sidecar
+      dispatch({ type: "terminal_start", runId, id, command, cwd }); // 乐观回显,不等 sidecar
       // 分支图要在 commit/push/pull 期间点亮连线流光。命令从顶栏、分支面板、节点菜单三处发起,
       // 这里是唯一汇合点 —— 统一广播一次,免得每个入口各自设一遍状态(总有漏的)。
       window.dispatchEvent(new CustomEvent("cc-git-op", { detail: { id, command } }));
       opStart.set(`${id}\n${command}`, Date.now());
       // 气泡只等 terminal_result 收尾,而结果只回发命令的那条 ws:没发出去 / 等的时候断线重连,就永远「运行中」。
-      // sidecar 那边最多 42s(等后台 fetch 12s + 命令超时 30s)必回,60s 还没到 = 结果丢了。
-      // shortcut: 按命令文本认气泡,60s 内连发同一条命令时前一条的计时会提前收掉后一条;真碰到再改成按 ts 认
       const fail = (output: string) => {
-        if (stateRef.current.sessions[id]?.timeline.some((t) => t.kind === "terminal" && t.pending && t.command === command))
-          dispatch({ type: "resolve_terminal", id, command, cwd, cwdChanged: false, output, exitCode: -1 });
+        if (stateRef.current.gitRuns[runId]) dispatch({type:"git_run", runId});
+        dispatch({ type: "resolve_terminal", runId, id, command, cwd, cwdChanged: false, output, exitCode: -1 });
       };
-      if (!send({ type: "terminal_command", sessionId: id, command })) fail(i18n.t("⚠ 与后端断开,命令没有发出"));
-      else setTimeout(() => fail(i18n.t("⚠ 60 秒没收到结果,命令是否执行未知")), 60_000);
+      if (!send({ type: "terminal_command", runId, sessionId: id, command })) fail(i18n.t("⚠ 与后端断开,命令没有发出"));
+      else {
+        // Git can spend 12s waiting for a background fetch before its 120s runtime.
+        const check = (seconds: number) => {
+          const current = stateRef.current;
+          if (seconds === 60 && current.gitRuns[runId]) return setTimeout(() => check(150), 90_000);
+          if (current.gitRuns[runId] || current.sessions[id]?.timeline.some(t => t.kind === "terminal" && t.pending && t.runId === runId))
+            fail(i18n.t("⚠ {{n}} 秒没收到结果,命令是否执行未知", { n:seconds }));
+        };
+        setTimeout(() => check(60), 60_000);
+      }
     },
     sshReconnect(id) { send({ type: "ssh_reconnect", sessionId: id }); },
     sshClose(id) { send({ type: "ssh_close", sessionId: id }); },

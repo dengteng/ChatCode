@@ -21,7 +21,7 @@ export type TimelineItem =
   // {type:"fallback",from,to} 块)。CLI 随后把整个会话锁在 to 上,直到用户手动切回 —— 不显示的话,
   // 用户只看到底部模型名悄悄变了,以为是 App 擅自换模型。
   | { kind: "fallback"; from: string; to: string; ts: number }
-  | { kind: "terminal"; command: string; cwd: string; cwdChanged?: boolean; output: string; exitCode: number; pending?: boolean; ts: number } // ! 前缀的 shell 命令
+  | { kind: "terminal"; runId?: string; command: string; cwd: string; cwdChanged?: boolean; output: string; exitCode: number; pending?: boolean; ts: number } // ! 前缀的 shell 命令
   // /compact 压缩上下文。SDK 只给开始(system/status)与结束(system/compact_boundary),没有百分比,
   // 所以运行中是不定态动画;结束后用 pre/post token 数说明压掉了多少。
   | { kind: "compact"; running: boolean; auto?: boolean; preTokens?: number; postTokens?: number; durationMs?: number; error?: string; ts: number }

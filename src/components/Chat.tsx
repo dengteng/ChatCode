@@ -2266,6 +2266,13 @@ function SessionStats({ session }: { session: Session }) {
 }
 
 // 终端一条 = 两个气泡:① 用户发的 shell 命令(用户头像 + ! 前缀)② 电脑回的日志(本地/SSH 电脑头像)
+function CancelGit({runId}: {runId?: string}) {
+  const {state, cancelGit} = useStore();
+  const {t} = useTranslation();
+  if (!runId || !state.gitRuns[runId]) return null;
+  return <button className="git-cancel" onClick={() => cancelGit(runId)}>{t("取消 Git 操作")}</button>;
+}
+
 function TermRows({ item, cwd }: { item: Extract<TimelineItem, { kind: "terminal" }>; cwd: string }) {
   const { t } = useTranslation();
   // item.cwd 兜底成会话当前目录:sidecar 曾在 SSH 断开后发出不带 cwd 的 terminal_result
@@ -2299,7 +2306,7 @@ function TermRows({ item, cwd }: { item: Extract<TimelineItem, { kind: "terminal
             <BubbleActs text={item.command + (hasOut ? "\n" + item.output : "")} />
             {item.pending ? <>
               {hasOut && <TermOut text={item.output} cwd={cwd} live plain={ssh} />}
-              <TermRunning since={item.ts} />
+              <TermRunning since={item.ts} /><CancelGit runId={item.runId} />
             </> : <>
               {hasOut && <TermOut text={item.output} cwd={cwd} plain={ssh} />}
               {item.cwdChanged && <div className="term-cwd-line"><Folder size={13} /> {t("现在在 {{dir}}", { dir: shortCwd })}</div>}
@@ -2475,7 +2482,7 @@ function Item({ item, cwd, onPermission, onAgentClick, agentLabel }: { item: Tim
             <div className="term-cmd" title={item.cwd}>{item.command}{item.exitCode !== 0 && <span className="term-ec"> <X size={11} />{item.exitCode}</span>}</div>
             {item.pending ? <>
               {hasOut && <TermOut text={item.output} cwd={cwd} live plain={ssh} />}
-              <TermRunning since={item.ts} />
+              <TermRunning since={item.ts} /><CancelGit runId={item.runId} />
             </> : <>
               {hasOut && <TermOut text={item.output} cwd={cwd} plain={ssh} />}
               {item.cwdChanged && <div className="term-cwd-line"><Folder size={13} /> {t("现在在 {{dir}}", { dir: shortCwd })}</div>}

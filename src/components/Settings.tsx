@@ -1,3 +1,4 @@
+import { remoteCall } from "../lib/remote";
 import { Devices } from "./Devices";
 import { Blocks, Bookmark, Brain, Bell, Cpu, GitFork, Info, Network, Palette, SquareTerminal, UserRound } from "lucide-react";
 import { isGlass } from "../glass";
@@ -642,6 +643,43 @@ function ProviderEditPage({ id, mode, onDone }: { id: string; mode: "key" | "con
 }
 
 // GitHub:gh CLI 登录
+function GitProxySettings() {
+  const { t } = useTranslation();
+  const [url,setUrl] = useState("");
+  const [ssh,setSsh] = useState(false);
+  const [busy,setBusy] = useState(true);
+  const [status,setStatus] = useState("");
+  const [loaded,setLoaded] = useState(false);
+  async function update(data: {url:string; ssh:boolean} | null) {
+    setBusy(true);
+    try {
+      const result = await remoteCall<{url:string; ssh:boolean}>({type:"git_proxy", ...data});
+      setUrl(result.url);
+      setSsh(result.ssh);
+      setLoaded(true);
+      setStatus(data ? t("已保存") : "");
+    } catch {
+      setStatus(t("无法读取或保存 Git 代理，请检查连接和代理地址。"));
+    } finally { setBusy(false); }
+  }
+  useEffect(() => { void update(null); }, []);
+  return <>
+    <h4>{t("Git 网络代理")}</h4>
+    <label className="provider-config-field">
+      <span>{t("本机代理地址（留空使用 Git 原有设置）")}</span>
+      <input disabled={!loaded || busy} placeholder="http://127.0.0.1:7897" value={url}
+        onChange={e => {setUrl(e.target.value); setStatus("");}} />
+    </label>
+    <p className="settings-note">{t("使用 Clash 的 HTTP 或 SOCKS5 端口，仅支持 127.0.0.1 或 localhost。仅对 ChatCode 生效，已有 Agent 会话请重开。")}</p>
+    <label className="git-ssh"><input type="checkbox" disabled={busy || !url.trim()} checked={!!url.trim() && ssh}
+      onChange={e => {setSsh(e.target.checked); setStatus("");}} />{t("SSH 仓库也使用此代理（覆盖 Git 的 core.sshCommand）")}</label>
+    <div className="provider-actions">
+      <span role="status">{status}</span>
+      <button className="primary" disabled={busy} onClick={() => update(loaded ? {url,ssh} : null)}>{loaded ? t("保存") : t("重试")}</button>
+    </div>
+  </>;
+}
+
 function GithubTab() {
   const { t } = useTranslation();
   const { state, authAction } = useStore();
@@ -668,6 +706,7 @@ function GithubTab() {
       {g?.detail && <pre className="settings-detail">{g.detail}</pre>}
       {/* 只在未登录时给操作说明 —— 登录后这句就是废话,还占一行 */}
       {!g?.loggedIn && <p className="settings-note">{t("登录会在系统终端运行")} <code>gh auth login --web</code>{t(",按提示在浏览器授权即可。")}</p>}
+      <GitProxySettings />
     </section>
   );
 }

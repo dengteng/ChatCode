@@ -32,3 +32,8 @@ for (const row of routes) {
 }
 for (const secret of [...Object.values(settings.providerKeys), "example.invalid"]) assert(!JSON.stringify(models).includes(secret));
 console.log("Worker channel routing and isolation OK");
+
+const { projectMenuModels } = await import("./providers.mjs");
+const ids = ["gpt-6-astra","gpt-6.3-astra","gpt-6.3-astra","gpt-6.2-sol","gpt-6-sol","~a","~b","~a"];
+assert.deepEqual(projectMenuModels(ids.map(model => ({model}))).map(m=>m.model),
+  ["gpt-6.3-astra","gpt-6.2-sol","~a","~b"]);
