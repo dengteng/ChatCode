@@ -84,8 +84,10 @@ try {
     ws.on("message", (raw) => {
       const m = JSON.parse(raw);
       if (m.type === "session_error") reject(Error(m.error));
-      if (m.reqId === "menu") {
-        if (!m.ok) return reject(Error(m.error));
+      if (m.type === "mobile_project_models") {
+        assert.equal(m.requestId, "menu");
+        assert.equal(m.failed, 0);
+        assert.equal(m.models[1].channelLabel, "远程 · Sample · DeepSeek");
         assert.equal(m.models[0].value, "worker:test/gpt-test");
         assert.equal(m.models[1].value, "worker:test/" + route);
         assert.equal(m.models[1].vision, false);
@@ -138,7 +140,7 @@ try {
       }
     });
   });
-  ws.on("open", () => out({ type: "project_models", reqId: "menu", hostId: "test" }));
+  ws.on("open", () => out({ type: "get_models", sessionId: "__home__", remoteRequest: "menu" }));
   await done;
   assert(granted && revoked && selected);
   assert.equal(requests, 3);

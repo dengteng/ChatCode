@@ -62,6 +62,7 @@ export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, 
 
   function toLocal(cid, data) {
     if (["cli_update","device_action","worker_settings","project_models","allow_project_session"].includes(data?.type)) return; // 全局 CLI 更新只允许在本机界面发起。
+    if (data?.type === "set_model") data.fromRelay = true;
     if (data?.projectPreset !== undefined) delete data.projectPreset; // 仅桌面可在创建或切换模型时授权
     const entry = locals.get(cid);
     if (!entry) return; // app_msg 早于 app_open：正常情况下 relay 保证顺序，忽略即可

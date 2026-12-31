@@ -1937,6 +1937,24 @@ async function recordAiTools(sess, q, gen, logFile, id, fresh) {
 // Only probe a saved host on explicit selection. Never use a remote model as
 // the implicit default on a different machine or in a local subscription.
 const projectCatalog = new Map();
+// 手机只能枚举电脑已勾选的设备，不接受手机指定的 SSH 目标。并发打开菜单复用探测。
+const menuProbes = new Map();
+async function mobileProjectModels(ws, sessionId, requestId) {
+  const hosts = loadSshHosts().filter(h => h.id && h.showModels);
+  const results = await Promise.allSettled(hosts.map(({ id }) => {
+    if (!menuProbes.has(id)) {
+      const previous = projectCatalog.get(id);
+      menuProbes.set(id, discoverProjectModels(id).catch(error => {
+        if (projectCatalog.get(id) === previous) projectCatalog.delete(id);
+        throw error;
+      }).finally(() => menuProbes.delete(id)));
+    }
+    return menuProbes.get(id);
+  }));
+  const models = results.flatMap((r, i) => r.status === "fulfilled" && projectCatalog.get(hosts[i].id) === r.value ? r.value : []);
+  send(ws, { type: "mobile_project_models", sessionId, requestId, models,
+    failed: results.filter(r => r.status === "rejected").length });
+}
 async function discoverProjectModels(hostId) {
   const host = loadSshHosts().find(h => h.id && h.id === hostId);
   if (!host) throw Error("请选择已保存的 SSH 主机");
@@ -4382,6 +4400,7 @@ wss.on("connection", (ws, req) => {
         break;
       }
       case "get_models": {
+        if (typeof m.remoteRequest === "string") mobileProjectModels(ws, m.sessionId, m.remoteRequest);
         reportModels(ws, m.sessionId, sessions.get(m.sessionId)?.q);
         // 顺手看一眼远程清单。打开模型菜单是唯一能确定「用户此刻正在挑模型」的时机,
         // 而原先只在 sidecar 启动后拉一次 —— 长期不退出的客户端永远等不到新模型。
@@ -4404,7 +4423,8 @@ wss.on("connection", (ws, req) => {
         break;
       }
       case "set_model": {
-        if (projectHost(m.model) && !routeAvailable(m.model,loadSettings())) {
+        if (projectHost(m.model) && (!routeAvailable(m.model,loadSettings()) ||
+            (m.fromRelay && !projectCatalog.get(projectHost(m.model))?.some(row => row.value === m.model)))) {
           send(ws,{type:"system_note",sessionId:m.sessionId,text:"SSH 主机不可用，请重新选择"});
           break;
         }
@@ -4419,6 +4439,7 @@ wss.on("connection", (ws, req) => {
           entry.model = m.model;
           if (changeRuntime) entry.sdkSessionId = null;
           saveIndex(idx);
+          broadcastIndex();
         }
         const sess = sessions.get(m.sessionId);
         // 换 provider(如 Claude ↔ DeepSeek)必须带新 env 重启 query —— setModel 只能在同一 provider 内切模型,
