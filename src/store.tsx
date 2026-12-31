@@ -1,3 +1,4 @@
+import { requestCommit, type CommitOptions, type CommitWaiters } from "./lib/commitSuggestion";
 import { openUrl } from "./native";
 import type { InstallRuntimePlugin, DiscoverExtensions, ExtensionEntry } from "./extensionAdapters";
 import { createContext, useContext, useEffect, useMemo, useReducer, useRef, useState, type MutableRefObject, type ReactNode } from "react";
@@ -866,7 +867,7 @@ interface Api {
   requestGitFileDiff: (id: string, from: string, to: string, file: string, tree?: boolean) => void; // tree:from/to 是每轮改动卡片的快照 tree,不是提交
   contextUsage: (id: string, preview: boolean) => Promise<ContextUsage>;
   compareBranches: (id: string, base: string, head: string) => void;
-  suggestCommit: (id: string, force?: boolean, ai?: boolean, hints?: string) => Promise<{ message: string; merge?: boolean }>; // commit 弹窗:总结待提交改动;无新对话复用缓存,force 强制重跑;ai = 让模型读 diff 重写;hints = 给 AI 参考的小结初稿
+  suggestCommit: (id: string, options: CommitOptions) => Promise<void>;
   discoverExtensions: DiscoverExtensions;
   installRuntimePlugin: InstallRuntimePlugin;
   extUsage: () => Promise<string[][] | null>; // 近30天每轮用到的 skill / MCP / agent 键(设置页「近30天使用N次」);拿不到回 null
@@ -952,7 +953,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
   stateRef.current = state;
   // commit 自动总结的待响应 promise(按 sessionId 存,一个会话同时最多一个弹窗)
-  const commitWaiters = useRef(new Map<string, { resolve: (r: { message: string; merge?: boolean }) => void; reject: (e: Error) => void }>());
+  const commitWaiters = useRef<CommitWaiters>(new Map());
   const favWaiters = useRef(new Map<string, (ok: boolean) => void>());
   const pluginInstallWaiters = useRef(new Map<string, (authorized: boolean | null) => void>());
   const extensionWaiters = useRef(new Map<string, (items: ExtensionEntry[] | null) => void>());
@@ -996,6 +997,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ws.onclose = (ev) => {
         console.warn(`[ws] 断开 code=${ev.code} reason=${ev.reason || "(空)"} wasClean=${ev.wasClean}`);
         dispatch({ type: "connected", v: false });
+        for (const w of commitWaiters.current.values()) w.disconnect();
         interruptAcks.clear(); // 回执随连接一起丢了,别把队列永远按住
         prefetched.current = false;
         olderInflight.clear(); // 要更早历史的请求跟着断线丢了,不清的话往上翻永远停在"加载中"
@@ -1095,8 +1097,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           case "git_log": dispatch({ type: "git_log", id: m.sessionId, data: { commits: m.commits, heads: m.heads } }); break;
           case "git_diff": dispatch({ type: "git_diff", id: m.sessionId, data: { from: m.from, to: m.to, ahead: m.ahead, behind: m.behind, files: m.files, error: m.error } }); break;
           case "commit_suggest": {
-            const w = commitWaiters.current.get(m.sessionId);
-            if (w) { commitWaiters.current.delete(m.sessionId); m.ok ? w.resolve({ message: m.message, merge: m.merge }) : w.reject(new Error(m.error || i18n.t("生成失败"))); }
+            commitWaiters.current.get(m.rid)?.receive(m);
             break;
           }
           case "context_usage": {
@@ -1634,11 +1635,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       });
     },
     compareBranches(id, base, head) { send({ type: "git_compare", sessionId: id, base, head }); },
-    suggestCommit(id, force, ai, hints) {
-      return new Promise<{ message: string; merge?: boolean }>((resolve, reject) => {
-        commitWaiters.current.get(id)?.reject(new Error(i18n.t("已被新的请求取代"))); // 旧的未决请求作废
-        commitWaiters.current.set(id, { resolve, reject });
-        send({ type: "commit_suggest", sessionId: id, force: !!force, ai: !!ai, hints });
+    suggestCommit(id, options) {
+      return requestCommit(commitWaiters.current, send, id, options, {
+        offline: i18n.t("未连接"), failed: i18n.t("生成失败"), timeout: i18n.t("生成超时，可直接编辑或重试"),
       });
     },
     installRuntimePlugin(runtime, target) {

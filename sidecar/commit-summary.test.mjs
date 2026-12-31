@@ -79,7 +79,24 @@ put("x.ts", "base content line\nconst value = computeOther();\n"); const t2 = sn
 const snapRound = (file, summary, from, to, ts) => [...round(path.join(repoD, file), summary, ts), { type: "result", timestamp: iso(ts), changes: { root: repoD, from, to, files: [{ file, add: 1, del: 0 }] } }];
 fs.writeFileSync(path.join(DATA, "sessions", "s3.jsonl"), log([...snapRound("x.ts", "加了计算", t0, t1, OLD), ...snapRound("x.ts", "改了计算", t3, t2, OLD + 1000)]));
 fs.writeFileSync(path.join(DATA, "sessions", "s4.jsonl"), log([...snapRound("x.ts", "加了计算", t0, t1, OLD), ...snapRound("y.ts", "加了别的", t1, t3, OLD + 1000)]));
-fs.writeFileSync(path.join(DATA, "index.json"), JSON.stringify([{ id: SID, cwd: repoA }, { id: "s2", cwd: repoC }, { id: "s3", cwd: repoD }, { id: "s4", cwd: repoD }]));
+// A 会话跨仓库写 mobile,快照只覆盖 A。之后在 A 提交不能清掉 mobile 的小结。
+const mobile = path.join(tmp, "mobile");
+fs.mkdirSync(mobile); execFileSync("git", ["init", "-q"], { cwd: mobile });
+for (const file of ["session.tsx", "ctx.test.ts"]) fs.writeFileSync(path.join(mobile, file), "y");
+fs.writeFileSync(path.join(DATA, "sessions", "source.jsonl"), log([
+  ...bashRound(`cd ../mobile && python3 - <<'PY'
+from pathlib import Path
+p=Path('session.tsx'); s=p.read_text()
+p.write_text(s)
+PY`, "跨仓库修改界面", NOW), result([], NOW),
+  ...bashRound(`cd '../mobile' && cat >> ctx.test.ts <<'EOF'\ntest\nEOF`, "追加用例", NOW), result([], NOW),
+  ...bashRound("git commit -m local", "提交来源项目", NOW),
+  ...round("session.tsx", "来源项目同名文件", NOW),
+  ...bashRound("cd ../mobile && cat session.tsx", "只读不收", NOW),
+  ...bashRound("cd ../mobile && cat > session.tsx", "旧写入不收", OLD),
+  ...bashRound("cd ../mobile && cat > clean.ts", "文件不匹配", NOW),
+]));
+fs.writeFileSync(path.join(DATA, "index.json"), JSON.stringify([{ id: SID, cwd: repoA }, { id: "s2", cwd: repoC }, { id: "s3", cwd: repoD }, { id: "s4", cwd: repoD }, { id: "source", cwd: repoA }, { id: "mobile", cwd: mobile }]));
 
 // 清掉握手令牌和 relay:继承外面的 env 会让本地连接被 verifyClient 拒掉,还会顺手连上真 relay
 const env = { ...process.env, CHAT_CODE_PORT: String(PORT), CHAT_CODE_DATA_DIR: DATA };
@@ -91,15 +108,25 @@ setTimeout(() => { console.error("超时:sidecar 没回包"); done(1); }, 20000)
 const want = new Map([
   [SID, "- 改了A项目\n- 中文文件名也要认\n- 又改了A项目\n- 粗体标签也要认\n- Bash 改的也要认\n- heredoc 里的字样不算提交\n- 快照说改了就收"],
   ["s2", "修改 f.ts"],
+  ["mobile", "- 跨仓库修改界面\n- 追加用例"],
   ["s3", "- 加了计算\n- 改了计算"],
   ["s4", "- 加了计算\n- 加了别的"],
 ]);
 // 只有后面的轮次改了前面轮次写的行,才让前端再交 AI 去重。SID 各轮文件互不相交(快照是假 tree,退到按文件比)
 const wantMerge = new Set(["s3"]);
+const drafts = new Set();
 const onMsg = (raw) => {
   const m = JSON.parse(String(raw));
   if (m.type !== "commit_suggest") return;
   try {
+    assert.strictEqual(m.rid, `test-${m.sessionId}`);
+    if (m.draft) {
+      assert.ok(m.message.startsWith("修改 "));
+      drafts.add(m.sessionId);
+      return;
+    }
+    assert.ok(drafts.has(m.sessionId));
+    assert.strictEqual(!!m.fallback, m.sessionId === "s2");
     assert.strictEqual(m.message, want.get(m.sessionId));
     assert.strictEqual(!!m.merge, wantMerge.has(m.sessionId), `merge 判错:${m.sessionId}`);
     console.log("PASS:", m.sessionId, JSON.stringify(m.message));
@@ -110,7 +137,7 @@ const onMsg = (raw) => {
 const tryConnect = (n = 0) => { // sidecar 起来要一两秒,连不上就重试
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}`);
   ws.on("error", () => { if (n < 40) setTimeout(() => tryConnect(n + 1), 300); else { console.error("连不上 sidecar"); done(1); } });
-  ws.on("open", () => { for (const sessionId of want.keys()) ws.send(JSON.stringify({ type: "commit_suggest", sessionId, force: true })); });
+  ws.on("open", () => { for (const sessionId of want.keys()) ws.send(JSON.stringify({ type: "commit_suggest", sessionId, rid: `test-${sessionId}`, force: true })); });
   ws.on("message", onMsg);
 };
 tryConnect();

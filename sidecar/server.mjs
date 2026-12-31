@@ -456,8 +456,27 @@ function commitDir(cmd) {
   const d = (c?.[1] ?? cds.at(-1)?.[1])?.replace(/\0(\d+)\0/g, (_, i) => strs[i].slice(1, -1));
   return d ? d.replace(/^~(?=\/|$)/, os.homedir()) : null;
 }
+// 仓库外的 Bash 写入不在本轮快照内。只认静态路径,不执行日志、不展开变量。
+// 限定常见的 cd + 重定向 / Python heredoc,不能把 grep、读文件或单纯 cd 算成写入。
+function shellWrites(command, cwd) {
+  const writes = [];
+  const cd = command.match(/^\s*cd\s+(?:'([^']+)'|"([^"]+)"|([^\s;&|]+))\s*(?:&&|;|\n)\s*/);
+  const dir = cd ? path.resolve(cwd, cd[1] || cd[2] || cd[3]) : cwd;
+  const script = command.slice(cd?.[0].length || 0);
+  const add = (file) => { if (!/[$`]/.test(file)) writes.push(path.resolve(dir, file)); };
+  const redirect = script.split("\n", 1)[0].match(/^cat\s*(?:<<-?\s*['"]?\w+['"]?\s*)?>>?\s*(?:'([^']+)'|"([^"]+)"|([^\s;&|<>]+))/);
+  if (redirect) add(redirect[1] || redirect[2] || redirect[3]);
+  if (/^python3?\s+(?:-\s+)?<</.test(script)) {
+    const paths = new Map();
+    for (const m of script.matchAll(/(?:^|[;\n])\s*(?:(\w+)\s*=\s*(?:pathlib\.)?Path\(\s*(['"])([^'"\n]+)\2\s*\)|(\w+)\.write_(?:text|bytes)\s*\()/g)) {
+      if (m[1]) paths.set(m[1], m[3]);
+      else if (paths.has(m[4])) add(paths.get(m[4]));
+    }
+  }
+  return writes;
+}
 // ownCommit(dir):这次提交是不是提交进了「本仓库」(dir=null 即会话目录)。默认都算,调用方按仓库根细分
-function collectRoundSummaries(id, ownCommit = () => true) {
+function collectRoundSummaries(id, ownCommit = () => true, sourceCwd) {
   const out = [];
   let roundChanged = false; // 当前这一轮(自上条真人消息起)有没有改过文件
   let roundCommitted = false; // 这一轮 agent 自己提交过:本轮随后的小结也已进仓库,不收
@@ -495,7 +514,10 @@ function collectRoundSummaries(id, ownCommit = () => true) {
       }
       // 用 Bash 改文件(sed -i / python 脚本 / 重定向)也是改文件,只是拿不到路径。先算改过,
       // 终判看这一轮期间有没有待提交文件的 mtime 落进来(buildCommitMessage)
-      else if (b?.type === "tool_use" && b.name === "Bash") roundChanged = true;
+      else if (b?.type === "tool_use" && b.name === "Bash") {
+        roundChanged = true;
+        if (sourceCwd) (round.writes ??= []).push(...shellWrites(String(b.input?.command ?? ""), sourceCwd));
+      }
     }
     if (!roundChanged || roundCommitted) continue; // 本轮还没动过文件 / 已提交过 → 这条里的小结先不收
     const text = msg.message.content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
@@ -1172,15 +1194,19 @@ function underRoot(file, cwd, root) {
 }
 // commit 信息 = 汇总各轮 AI 已写好的「本轮小结」(距上次提交的部分)。纯文本处理,不再跑一次 LLM。
 // 只收改动还在待提交文件里的轮次:启动服务、查数据、改仓库外文件的小结都不该进 commit。
-// force=true 时忽略水位,汇总本会话全部小结。都对不上时让 AI 读 diff 写,再不行退到文件清单。
+// force=true 时忽略水位,汇总本会话全部小结。先回文件清单,都对不上时由弹窗发起 AI 请求。
 // 提交是否落在 root 这个仓库里(null = 会话目录,当作本仓库)
 const ownCommitIn = (cwd, root) => (d) => !d || underRoot(d, cwd, root);
-async function buildCommitMessage(cwd, id, force) {
+async function buildCommitMessage(cwd, id, force, onDraft) {
   const root = await repoRoot(cwd);
   const own = ownCommitIn(cwd, root);
-  const all = collectRoundSummaries(id, own);
   const dirty = await dirtyFiles(root);
-  const hit = (f) => { const rel = path.relative(root, realpath(path.resolve(cwd, f))); return dirty.some((d) => rel === d || (d.endsWith("/") && rel.startsWith(d))); };
+  const names = dirty.map((d) => path.basename(d.replace(/\/$/, "")));
+  const draft = names.length ? `修改 ${names.slice(0, 3).join("、")}${names.length > 3 ? ` 等 ${names.length} 个文件` : ""}` : "";
+  if (!draft) return { message: "" };
+  onDraft(draft);
+  const all = collectRoundSummaries(id, own);
+  const hit = (f, base = cwd) => { const rel = path.relative(root, realpath(path.resolve(base, f))); return dirty.some((d) => rel === d || (d.endsWith("/") && rel.startsWith(d))); };
   const mtimes = dirty.map((d) => { try { return fs.statSync(path.join(root, d)).mtimeMs; } catch { return Infinity; } });
   // 有快照的轮次(result.changes)文件清单是准的,只看 hit。没快照的老日志:Bash 改的文件日志里没路径,
   // 看这一轮期间有没有待提交文件被改过。前后留 2 秒:落盘和记日志时间有先后。
@@ -1190,7 +1216,7 @@ async function buildCommitMessage(cwd, id, force) {
   // (过滤放在 slice 之后:水位存的是「全部小结」里的位置,先过滤会让下标对不上)
   const wm = loadCommitWm()[id] || 0;
   const from = force || wm > all.length ? 0 : wm;
-  const pending = all.slice(from).filter((e) => e.round.files.some(hit) || touched(e));
+  const pending = all.slice(from).filter((e) => e.round.files.some((f) => hit(f)) || touched(e));
   const join = (a) => (a.length === 1 ? a[0].text : a.map((e) => `- ${e.text}`).join("\n"));
   // merge:后面的轮次改过前面轮次写的代码,直接拼的小结会重复/前后打架,前端再让 AI 对照 diff 收一遍(见 CommitDialog)
   if (pending.length) return { message: join(pending), merge: await roundsOverlap(pending) };
@@ -1202,16 +1228,35 @@ async function buildCommitMessage(cwd, id, force) {
     for (const e of loadIndex()) {
       if (e.id === id) continue;
       try { if (fs.statSync(path.join(SESS_DIR, `${e.id}.jsonl`)).mtimeMs < minM) continue; } catch { continue; } // 日志比最老的脏文件还旧 = 不可能改过它们
-      for (const s of collectRoundSummaries(e.id, own)) if (s.round.files.some(hit) && !others.some((o) => o.text === s.text)) others.push(s);
+      // 其他会话的相对路径和无 -C 的 git commit 都相对其自己的 cwd,不能借用目标仓库。
+      const base = e.cwd;
+      if (!base || !path.isAbsolute(base)) continue;
+      const owns = (d) => underRoot(d || ".", base, root);
+      for (const s of collectRoundSummaries(e.id, owns, base)) {
+        if (others.some((o) => o.text === s.text)) continue;
+        if (s.round.files.some((f) => hit(f, base))) { others.push(s); continue; }
+        // 目标仓库有快照时以快照为准。跨仓库推断还须同一文件的 mtime 落在本轮内。
+        if (!s.round.writes?.length || s.round.ch.some((c) => realpath(c.root) === root)) continue;
+        const matched = s.round.writes.filter((file) => {
+          if (!hit(file)) return false;
+          try {
+            const t = fs.statSync(file).mtimeMs;
+            return t >= Date.parse(s.from) - 2000 && t <= Date.parse(s.to) + 2000;
+          } catch { return false; }
+        });
+        if (matched.length) {
+          // 来源快照不覆盖目标文件,重叠判定退到按文件比较。
+          s.round.snap = false;
+          s.round.files.push(...matched);
+          others.push(s);
+        }
+      }
     }
     others.sort((a, b) => Date.parse(a.from) - Date.parse(b.from)); // 多个会话交错改的,按时间排,roundsOverlap 认先后
     if (others.length) return { message: join(others), merge: await roundsOverlap(others) };
   }
-  // 没有对得上的小结(改动来自别的会话还没跑完的一轮 / 手动改的):直接让 AI 读 diff 写,
-  // 文件清单只说「改了哪些文件」不说「改了什么」。AI 不可用时才退到文件清单。
-  if (dirty.length) { try { return { message: await aiCommitMessage(cwd, undefined, sessionModel(id)) }; } catch {} }
-  const names = dirty.map((d) => path.basename(d.replace(/\/$/, "")));
-  return { message: names.length ? `修改 ${names.slice(0, 3).join("、")}${names.length > 3 ? ` 等 ${names.length} 个文件` : ""}` : "" };
+  // 由弹窗决定是否还需 AI,避免已编辑或超时后再发模型请求。
+  return { message: draft, fallback: true };
 }
 // 后面的轮次删改了前面轮次写下的行 = 同一处逻辑前后改过,拼出来的小结会重复或前后打架,这时才值得让 AI 收一遍。
 // 按行内容比,不按行号:中间轮次插删行会让行号错位。太短的行(括号、空行)撞上不说明什么,不算。
@@ -4076,16 +4121,19 @@ wss.on("connection", (ws, req) => {
         gitCommit(cwd, m.hash).then((data) => send(ws, { type: "git_commit_detail", sessionId: m.sessionId, ...data }));
         break;
       }
-      case "commit_suggest": { // commit 弹窗打开时:汇总各轮 AI 已写的「本轮小结」回填输入框(不再二次调 AI,秒回)
-        const cwd = resolveCwd(m.sessionId);
-        if (m.ai) { // 「重新AI生成」:读真实 diff 调模型,慢但准
-          aiCommitMessage(cwd, typeof m.hints === "string" ? m.hints : undefined, sessionModel(m.sessionId)).then(
-            (message) => send(ws, { type: "commit_suggest", sessionId: m.sessionId, ok: true, message }),
-            (e) => send(ws, { type: "commit_suggest", sessionId: m.sessionId, ok: false, error: String(e?.message || e) }));
-          break;
-        }
-        buildCommitMessage(cwd, m.sessionId, !!m.force).then(({ message, merge }) =>
-          send(ws, { type: "commit_suggest", sessionId: m.sessionId, ok: !!message, message, merge, error: message ? undefined : tr("暂无可汇总的改动小结") }));
+      case "commit_suggest": {
+        const reply = (data) => send(ws, { type: "commit_suggest", sessionId: m.sessionId, rid: m.rid, ...data });
+        (async () => {
+          const cwd = resolveCwd(m.sessionId);
+          if (m.ai) {
+            const message = await aiCommitMessage(cwd, typeof m.hints === "string" ? m.hints : undefined, sessionModel(m.sessionId));
+            return reply({ ok: true, message });
+          }
+          const result = await buildCommitMessage(cwd, m.sessionId, !!m.force, (message) => {
+            if (m.rid) reply({ draft: true, message });
+          });
+          reply({ ...result, ok: !!result.message, error: result.message ? undefined : tr("暂无可汇总的改动小结") });
+        })().catch((e) => reply({ ok: false, error: String(e?.message || e) }));
         break;
       }
       case "git_file_diff": {

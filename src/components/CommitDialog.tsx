@@ -21,8 +21,11 @@ export function CommitDialog({ scope, sessionId, onSubmit, onCancel }: { scope: 
   const { t } = useTranslation();
   const { suggestCommit } = useApi();
   const [value, setValue] = useState("");
-  const [suggesting, setSuggesting] = useState(true);   // 打开即自动总结,先转圈
-  const touched = useRef(false);                         // 用户一旦手动改过输入框,就别再被自动总结覆盖
+  const active = useRef<AbortController | null>(null);
+  const [phase, setPhase] = useState<"summary" | "ai" | "idle">("summary");
+  const [elapsed, setElapsed] = useState(0);
+  const [error, setError] = useState("");
+  const aiBusy = phase === "ai";
   const [history] = useState(() => {
     // 一次性迁移:老版本把所有项目的提交描述混存在全局键里,首次在某项目打开且该项目桶为空时,
     // 把旧的全局记录搬进当前项目桶(用户当下多半就在这个仓库里提交),之后清掉全局键。
@@ -35,32 +38,36 @@ export function CommitDialog({ scope, sessionId, onSubmit, onCancel }: { scope: 
   });
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { ref.current?.focus(); }, []);
-  // 打开时(及点「重新生成」时)让 sidecar 总结待提交改动,回填输入框。用户已手动改过则不覆盖。
-  const runSuggest = (force = false) => {
-    setSuggesting(true);
-    let alive = true;
-    suggestCommit(sessionId, force)
-      .then(({ message: msg, merge }) => {
-        if (!alive || touched.current) return;
-        setValue(msg);
-        // 多轮小结直接拼的初稿会有重复、过时(后一轮改了前一轮)、非代码条目:自动让 AI 对照 diff 收一遍。
-        // 失败就留着初稿;用户这期间动过输入框就不覆盖
-        if (merge) runAi(msg);
-      })
-      .catch(() => {})   // 汇总失败就留空,用户手写
-      .finally(() => { if (alive) setSuggesting(false); });
-    return () => { alive = false; };
+  const run = (manual: boolean) => {
+    active.current?.abort();
+    const controller = new AbortController();
+    active.current = controller;
+    const { signal } = controller;
+    const started = Date.now();
+    setElapsed(0);
+    setError("");
+    setPhase(manual ? "ai" : "summary");
+    const tick = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    suggestCommit(sessionId, { manual, signal, update(message, ai) {
+      setValue(message);
+      if (ai) setPhase("ai");
+    } }).catch((e) => {
+      if (!signal.aborted) setError(String(e?.message || e));
+    }).finally(() => {
+      clearInterval(tick);
+      if (!signal.aborted) setPhase("idle");
+    });
   };
-  useEffect(() => runSuggest(false), []); // eslint-disable-line react-hooks/exhaustive-deps
-  // 「重新AI生成」:小结拼出来不对时,让模型读上次提交至今的真实 diff 重写。用户主动点的,直接覆盖输入框。
-  const [aiBusy, setAiBusy] = useState(false);
-  const [aiErr, setAiErr] = useState("");
-  const runAi = (hints?: string) => {
-    setAiBusy(true); setAiErr("");
-    suggestCommit(sessionId, true, true, hints)
-      .then(({ message: msg }) => { if (hints && touched.current) return; touched.current = false; setValue(msg); })
-      .catch((e) => { if (!hints) setAiErr(String(e?.message || e)); })
-      .finally(() => setAiBusy(false));
+  useEffect(() => {
+    setValue("");
+    run(false);
+    return () => active.current?.abort();
+  }, [sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const edit = (text: string) => {
+    active.current?.abort();
+    setPhase("idle");
+    setError("");
+    setValue(text);
   };
   const done = () => { const m = value.trim(); if (!m) return; remember(scope, m); onSubmit(m); };
   return (
@@ -69,20 +76,22 @@ export function CommitDialog({ scope, sessionId, onSubmit, onCancel }: { scope: 
           onInteractOutside 拦掉:点弹窗外部(遮罩/别处)不关闭,避免误触丢掉正在写的提交说明 —— 只能点 取消/×/提交 */}
       <DialogContent className="w-[min(480px,92vw)] max-w-none" onInteractOutside={(e) => e.preventDefault()}>
         <DialogHeader><DialogTitle>{t("提交改动")}</DialogTitle></DialogHeader>
-        <textarea ref={ref} className="commit-modal-input" placeholder={suggesting ? t("正在汇总各轮小结…") : t("请输入")} value={value}
-          onChange={(e) => { touched.current = true; setValue(e.target.value); }}
+        <textarea ref={ref} className="commit-modal-input" placeholder={t("请输入")} value={value}
+          onChange={(e) => edit(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); done(); }
           }} />
-        {/* 输入框正下方一行:左=最近提交标签,右=取消/提交。历史条目列在这行下方。 */}
+        {error && <div role="status" className="commit-suggest-hint err break-all">{error}</div>}
         <div className="commit-actions-row">
-          {aiErr ? <div className="commit-suggest-hint err" title={aiErr}>{aiErr}</div>
-            : <div className="commit-history-title">{history.length > 0 ? t("最近提交") : ""}</div>}
+          <div className="commit-history-title">
+            {phase !== "summary" ? (history.length > 0 ? t("最近提交") : "") :
+              <>{t("正在汇总各轮小结…")} {elapsed}s</>}
+          </div>
           <div className="commit-actions-btns">
             <Button variant="outline" disabled={aiBusy} title={t("让 AI 读上次提交至今的改动，重写提交说明")}
-              onMouseDown={(e) => { e.preventDefault(); if (!aiBusy) runAi(); }}>
+              onMouseDown={(e) => { e.preventDefault(); if (!aiBusy) run(true); }}>
               {aiBusy ? <LoaderCircle className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
-              {aiBusy ? t("AI 生成中…") : t("重新AI生成")}
+              {aiBusy ? <>{t("AI 生成中…")} {elapsed}s</> : t("重新AI生成")}
             </Button>
             {/* mousedown:避开 WKWebView 首击只聚焦不触发的坑 */}
             <Button variant="ghost" onMouseDown={(e) => { e.preventDefault(); onCancel(); }}>{t("取消")}</Button>
@@ -94,7 +103,7 @@ export function CommitDialog({ scope, sessionId, onSubmit, onCancel }: { scope: 
             {history.map((m) => (
               // mousedown 而非 click:WKWebView 里 textarea 聚焦时首次点击只挪焦点、不派发 click,要点两次
               <button key={m} type="button" className="commit-history-item" title={m}
-                onMouseDown={(e) => { e.preventDefault(); setValue(m); ref.current?.focus(); }}>{m.split("\n")[0]}</button>
+                onMouseDown={(e) => { e.preventDefault(); edit(m); ref.current?.focus(); }}>{m.split("\n")[0]}</button>
             ))}
           </div>
         )}
