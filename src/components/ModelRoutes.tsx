@@ -96,7 +96,7 @@ export const ModelRoutes = forwardRef<RouteKeys, Props>(function ModelRoutes(
 ) {
   const { t } = useTranslation();
   const { state, listSshHosts } = useStore();
-  const [pending, setPending] = useState<ModelInfo>();
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -171,20 +171,12 @@ export const ModelRoutes = forwardRef<RouteKeys, Props>(function ModelRoutes(
     selected.current?.scrollIntoView({ block: "nearest" });
   }, [idx, expanded, active, filter]);
   function activate(item: Item, i: number) {
-    if (item.model.value.startsWith("worker:") && current?.value !== item.model.value) {
-      setPending(item.model);
-      return;
-    }
     if (!item.children) return choose(item.model.value);
     const id = key(item.model);
     setExpanded(id === expanded ? "" : id);
     setCursor(rows.slice(0, i).filter((r) => !r.child).length);
   }
   function handle(k: string) {
-    if (pending) {
-      if (k === "Escape") setPending(undefined);
-      return true;
-    }
     if (k === "Escape") {
       close();
       return true;
@@ -198,19 +190,6 @@ export const ModelRoutes = forwardRef<RouteKeys, Props>(function ModelRoutes(
     return true;
   }
   useImperativeHandle(ref, () => ({ handle }));
-  if (pending)
-    return (
-      <div className="project-confirm">
-        <strong>
-          {pending.displayName} · {channelName(pending)}
-        </strong>
-        <p>{t("消息、附件、项目记忆和命令输出将发送到远端。默认「本次会话全部放行」，命令会在本机自动执行，可读写项目以外的文件。仅在信任该设备时使用，可随时更改审批规则。")}</p>
-        <div className="route-head">
-          <button onClick={() => setPending(undefined)}>{t("取消")}</button>
-          <button onClick={() => choose(pending.value)}>{t("使用远程模型")}</button>
-        </div>
-      </div>
-    );
   return (
     <>
       {sessionTabs && tabs.size > 1 && (

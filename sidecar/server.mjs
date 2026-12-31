@@ -2679,7 +2679,7 @@ setInterval(() => {
   }
 }, 60_000).unref();
 function reapSession(id, s) {
-  revokeProjectApproval(id, s);
+  setProjectActive(id, s, false);
   sessions.delete(id); // 先摘掉:queue.end 到进程退出之间来的消息走 resume,不会塞进已关的队列
   s.generation++;    // 旧循环当作被取代:不广播 session_closed,也不去删同 id 的新会话
   reaped.set(id, s.termCwd);
@@ -2731,17 +2731,37 @@ function showNextPermission(ws, sess, id) {
   pushOverlay(tr("需要审批"), tr("{{title}}：Agent 请求执行 {{tool}}", { title, tool: next.toolName }), true); // 手机全屏通知(前台由 App 自行忽略)
 }
 
-// 远程命令授权只存在于当前运行中的会话，不能从 index.autoApprove 继承。
-function grantProjectDefault(ws, sess, id, model) {
-  if (!sess?.q || sess.projectModel !== model || !projectHost(model) || sess.permMode === "plan" || ws?.readyState !== 1) return;
-  sess.projectOwner = ws;
-  broadcast({ type: "project_approval", sessionId: id, model });
+// 仅本机保存，不随会话索引同步、复制或从普通 autoApprove 继承。
+const approvalFile = path.join(DATA_DIR, "project-approvals.json");
+let projectPolicies = new Map();
+try {
+  projectPolicies = new Map(JSON.parse(fs.readFileSync(approvalFile, "utf8")));
+} catch (error) {
+  if (error.code !== "ENOENT") {
+    console.error("远程审批记录无法读取，已回退逐条审批");
+    for (const entry of loadIndex()) projectPolicies.set(entry.id, null);
+  }
 }
-
+function saveProjectPolicy(id, policy) {
+  if (policy === undefined) projectPolicies.delete(id);
+  else projectPolicies.set(id, policy);
+  const tmp = approvalFile + "." + crypto.randomUUID();
+  fs.writeFileSync(tmp, JSON.stringify([...projectPolicies]), { mode: 0o600, flag: "wx" });
+  fs.renameSync(tmp, approvalFile);
+}
+function setProjectActive(id, sess, active) {
+  if (!sess || !!sess.projectGranted === active) return;
+  sess.projectGranted = active;
+  broadcast({ type: "project_approval", sessionId: id, model: active ? sess.projectModel : null });
+}
+function grantProjectDefault(ws, sess, id, model) {
+  if (!sess?.q || sess.projectModel !== model || !sess.projectScope || sess.permMode === "plan" || ws?.readyState !== 1) return;
+  saveProjectPolicy(id, { scope: sess.projectScope, peer: sess.projectPeer });
+  setProjectActive(id, sess, true);
+}
 function revokeProjectApproval(id, sess) {
-  if (!sess?.projectOwner) return;
-  sess.projectOwner = null;
-  broadcast({ type: "project_approval", sessionId: id, model: null });
+  setProjectActive(id, sess, false);
+  saveProjectPolicy(id, null); // 记住手动降权，换模型不能用默认档覆盖
 }
 
 function approvePending(ws, sess, id, project) {
@@ -2912,7 +2932,7 @@ function spawnAgent(ws, sess, { id, resume }) {
   // 换了 query = 上下文重来(切模型/切目录/清空/重连都走这),之前发过的 note 在新上下文里不存在,
   // 去重记录必须清掉重发全文。seed "off":重启时若没连 SSH,首轮不该冒出一句"连接已断开"。
   sess.notes = new Map([["ssh", "off"]]);
-  revokeProjectApproval(id, sess);
+  setProjectActive(id, sess, false);
   sess.projectModel = null;
   const gen = ++sess.generation;
   let stderrBuf = ""; // 捕获 CLI stderr:退出码 1 时的真实原因(如 "No conversation found")
@@ -2973,7 +2993,11 @@ function spawnAgent(ws, sess, { id, resume }) {
     } catch { return null; }
   };
   const initialProject = hostId && projectIdentity();
-  let firstPeer, connectedOnce = false;
+  sess.projectScope = host && initialProject ? JSON.stringify([initialProject, hostId, host.host, host.port, host.username, host.keyPath]) : null;
+  const policy = projectPolicies.get(id);
+  if (hostId && policy && policy.scope !== sess.projectScope) revokeProjectApproval(id, sess);
+  sess.projectPeer = hostId ? projectPolicies.get(id)?.peer : undefined;
+  let connectedOnce = false;
   const revokeCurrent = () => {
     if (gen === sess.generation && sessions.get(id) === sess) revokeProjectApproval(id, sess);
   };
@@ -2997,16 +3021,16 @@ function spawnAgent(ws, sess, { id, resume }) {
     options: {
       cwd: sess.agentCwd,
       ...(hostId && {
-        onInterrupt: revokeCurrent,
         verifyPeer: (key) => {
-          if (!connectedOnce) {
-            firstPeer = key;
-            connectedOnce = true;
-            return;
+          if (gen !== sess.generation || sessions.get(id) !== sess) throw Error("远程会话已切换");
+          if (sess.projectPeer && key && key !== sess.projectPeer) {
+            revokeCurrent();
+            throw Error("SSH 主机身份已更改，请重新选择主机");
           }
-          // No fingerprint (e.g. multiplexed SSH): never carry a grant across links.
-          if (!firstPeer || !key || key !== firstPeer) revokeCurrent();
-          if (firstPeer && key && key !== firstPeer) throw Error("SSH 主机身份已更改，请重新选择主机");
+          if (sess.projectGranted && (!key || (connectedOnce && !sess.projectPeer))) revokeCurrent();
+          if (sess.projectGranted && !sess.projectPeer && key) saveProjectPolicy(id, { scope: sess.projectScope, peer: key });
+          sess.projectPeer = key;
+          connectedOnce = true;
         },
         connect: () => {
           try {
@@ -3077,7 +3101,7 @@ function spawnAgent(ws, sess, { id, resume }) {
           if (localProject) {
             if (signal.aborted || gen !== sess.generation || sessions.get(id) !== sess || sess.permMode === "plan")
               return resolve({ behavior: "deny" });
-            if (toolName === "Bash" && sess.projectOwner?.readyState === 1 && sess.projectModel === savedModel)
+            if (toolName === "Bash" && sess.projectGranted && sess.projectModel === savedModel)
               return resolve({ behavior: "allow", updatedInput: input });
             input = { ...input, localProject: true };
             const cancel = () => {
@@ -3101,7 +3125,11 @@ function spawnAgent(ws, sess, { id, resume }) {
     },
   });
   sess.q = q;
-  if (hostId) sess.projectModel = savedModel;
+  if (hostId) {
+    sess.projectModel = savedModel;
+    if (sess.projectScope && projectPolicies.get(id)?.scope === sess.projectScope && sess.permMode !== "plan")
+      setProjectActive(id, sess, true);
+  }
   sess.cliRuntime = runtime.id;
   sess.binReal = isCodex(savedModel) ? null : claudeBinReal(); // 见 deliverUserMessage:CLI 自更新后据此换进程
   sess.bgTasks = []; // 后台任务清单是 CLI 进程级的:换了进程就清零,等新进程自己再报
@@ -3258,7 +3286,7 @@ function spawnAgent(ws, sess, { id, resume }) {
       broadcast({ type: "session_error", sessionId: id, error: stripVTControlCharacters(detail ? `${e} — ${detail}` : String(e)) });
     }
     if (gen === sess.generation) { // 非重启导致的自然结束才清理
-      revokeProjectApproval(id, sess);
+      setProjectActive(id, sess, false);
       broadcast({ type: "session_closed", sessionId: id });
       const timed = timedItems(sess.msgQueue); // 进程自己死了:定时待发留着,到点照样把会话拉起来送
       if (timed.length) timedOrphans.set(id, timed);
@@ -3538,11 +3566,12 @@ async function restartAgentCwd(ws, sess, id, newCwd, keepRunning = false, grantM
   const oldQ = sess.q;
   const oldQueue = sess.queue;
   const oldLoop = sess.loopDone;
-  revokeProjectApproval(id, sess);
+  setProjectActive(id, sess, false);
   sess.projectModel = null;
   const generation = ++sess.generation; // 立即作废旧循环:不再转发消息、不做清理
   // 切换期间用户可撤销默认授权，旧请求不能覆盖后续选择。
   const pending = sess.pendingProjectGrant = grantModel ? { model: grantModel } : null;
+  if (sess.agentCwd !== newCwd && projectPolicies.has(id)) revokeProjectApproval(id, sess);
   sess.agentCwd = newCwd;
   sess.sdkSessionId = null;     // 全新会话,丢弃旧 session id
   oldQ?.interrupt?.()?.catch?.(() => {}); // 异步 reject(旧进程先关)不接住会掀翻 sidecar
@@ -3553,7 +3582,7 @@ async function restartAgentCwd(ws, sess, id, newCwd, keepRunning = false, grantM
   spawnAgent(ws, sess, { id, resume: undefined });
   if (pending && sess.pendingProjectGrant === pending) {
     sess.pendingProjectGrant = null;
-    grantProjectDefault(ws, sess, id, pending.model);
+    if (!projectPolicies.has(id)) grantProjectDefault(ws, sess, id, pending.model);
   }
   if (!keepRunning) endTurn(id, sess);
 }
@@ -3565,7 +3594,7 @@ async function restartAgent(ws, sess, id, keepRunning = false) {
   const oldQueue = sess.queue;
   const oldLoop = sess.loopDone;
   const resume = sess.sdkSessionId ?? undefined;
-  revokeProjectApproval(id, sess);
+  setProjectActive(id, sess, false);
   sess.projectModel = null;
   sess.generation++;            // 立即作废旧循环
   oldQ?.interrupt?.()?.catch?.(() => {}); // 异步 reject(旧进程先关)不接住会掀翻 sidecar
@@ -3905,9 +3934,6 @@ wss.on("connection", (ws, req) => {
   console.log(`[ws] 客户端接入(当前 ${wss.clients.size} 个)`);
   // 断连要留证据:以前这里只挂 message,客户端掉线 sidecar 一声不吭,事后查不出是谁先断的。
   // error 更要紧 —— ws 实例上没人听 'error',node 会把它抛成未捕获异常,一次就掀掉整个 sidecar。
-  ws.on("close", () => {
-    for (const [id, sess] of sessions) if (sess.projectOwner === ws) revokeProjectApproval(id, sess);
-  });
   ws.on("close", (code, reason) => console.log(`[ws] 客户端断开 code=${code} reason=${reason?.toString() || "(空)"}`));
   ws.on("error", (e) => console.error("[ws] 客户端出错:", e.message));
 
@@ -4225,10 +4251,11 @@ wss.on("connection", (ws, req) => {
         startSession(ws, { id, cwd, resume: m.resume });
         const created = sessions.get(id);
         if (projectPreset === "all") grantProjectDefault(ws, created, id, m.model);
+        else if (projectHost(m.model)) revokeProjectApproval(id, created);
         if (permMode === "plan") broadcast({ type: "perm_mode", sessionId: id, mode: permMode });
         broadcast({ type: "auto_approve", sessionId: id, on: true });
         send(ws, { type: "session_created", sessionId: id, cwd, title, model: m.model,
-          projectApproval: created?.projectOwner ? created.projectModel : null, resume: m.resume ?? null, inheritFrom: m.inheritFrom ?? null, casual: isCasual || undefined });
+          projectApproval: created?.projectGranted ? created.projectModel : null, resume: m.resume ?? null, inheritFrom: m.inheritFrom ?? null, casual: isCasual || undefined });
         break;
       }
       case "design_snapshot": {
@@ -4342,7 +4369,7 @@ wss.on("connection", (ws, req) => {
         }
         const s = sessions.get(entry.id);
         // 回显当前"自动同意"开关(内存优先,未启动则读持久化的 index),让重连端同步显示
-        send(ws, { type: "project_approval", sessionId: entry.id, model: s?.projectOwner ? s.projectModel : null });
+        send(ws, { type: "project_approval", sessionId: entry.id, model: s?.projectGranted ? s.projectModel : null });
         send(ws, { type: "auto_approve", sessionId: entry.id, on: s ? !!s.autoApprove : !!entry.autoApprove });
         send(ws, { type: "msg_queue", sessionId: entry.id, items: (s?.msgQueue || timedOrphans.get(entry.id) || []).map((x) => ({ pid: x.pid, text: x.text, at: x.at })) }); // 重连要看到还压着的待发(含定时)
         // 别端(电脑前端本地队列)的镜像只补给手机:m.limit 是手机端的标记(见上面 buildMobileHistory)。
@@ -4662,7 +4689,8 @@ wss.on("connection", (ws, req) => {
           }
         } else {
           if (sess) sess.pendingProjectGrant = null;
-          revokeProjectApproval(m.sessionId, sess);
+          if (sess?.projectModel || projectPolicies.has(m.sessionId) || projectHost(loadIndex().find(e => e.id === m.sessionId)?.model))
+            revokeProjectApproval(m.sessionId, sess);
         }
         const wasPlan = sess?.permMode === "plan";
         if (sess) sess.permMode = mode;
@@ -4675,9 +4703,8 @@ wss.on("connection", (ws, req) => {
         }, () => {});
         broadcast({ type: "perm_mode", sessionId: m.sessionId, mode });
         if (grant) {
-          sess.projectOwner = ws;
-          broadcast({ type: "project_approval", sessionId: m.sessionId, model: sess.projectModel });
-          approvePending(ws, sess, m.sessionId, true);
+          grantProjectDefault(ws, sess, m.sessionId, m.model);
+          if (sess.projectGranted) approvePending(ws, sess, m.sessionId, true);
         }
         break;
       }
@@ -5011,6 +5038,7 @@ wss.on("connection", (ws, req) => {
         break;
       }
       case "delete_session": {
+        if (projectPolicies.has(m.sessionId)) saveProjectPolicy(m.sessionId, undefined);
         // 关闭并从列表移除:结束运行 + 删索引。项目会话进回收站(留 jsonl,可从「最近历史」恢复),
         // 闲聊会话仍是彻底删除 —— 它的临时目录跟着一起清掉,留个空壳没意义。
         sessions.get(m.sessionId)?.queue.end();

@@ -24,6 +24,7 @@ fs.writeFileSync(
 const route = "~" + Buffer.from("deepseek/deepseek-flash").toString("base64url");
 const presets = ["plan", "ask", "all"];
 let preset = presets.shift(), turns = 0;
+let stopNext, stopped = false, asked = false;
 const worker = createWorker(
   root,
   {},
@@ -41,6 +42,11 @@ const worker = createWorker(
               true,
             );
             yield { type: "system", subtype: "init", session_id: randomUUID(), model: "gpt-test", tools: [] };
+            if (stopNext) {
+              stopNext();
+              stopNext = null;
+              return;
+            }
             const r = await options.projectTool("printf local >> check.txt");
             // Lose the result after a real side effect. Never replay this turn.
             if (preset === "all" && (turns === 3 || turns === 5)) {
@@ -62,7 +68,7 @@ const worker = createWorker(
   },
 );
 await worker.enable();
-const server = spawn(process.execPath, ["sidecar/server.mjs"], {
+const launch = () => spawn(process.execPath, ["sidecar/server.mjs"], {
   env: {
     ...process.env,
     HOME: root,
@@ -74,7 +80,7 @@ const server = spawn(process.execPath, ["sidecar/server.mjs"], {
   },
   stdio: ["ignore", "ignore", "inherit"],
 });
-let ws;
+let server = launch(), ws;
 const timer = setTimeout(() => ws?.terminate(), 25000);
 try {
   await new Promise((r) => setTimeout(r, 1500));
@@ -85,9 +91,12 @@ try {
     selected = false,
     listed = false;
   const done = new Promise((resolve, reject) => {
-    ws.on("error", reject);
-    ws.on("close", () => reject(Error("socket closed")));
-    ws.on("message", async (raw) => {
+    function listen() {
+      ws.on("error", reject);
+      ws.on("close", () => reject(Error("socket closed")));
+      ws.on("message", receive);
+    }
+    async function receive(raw) {
       const m = JSON.parse(raw);
       if (m.type === "session_error") reject(Error(m.error));
       if (m.type === "mobile_project_models") {
@@ -104,20 +113,25 @@ try {
         sid = m.sessionId;
         assert.equal(m.projectApproval, preset === "all" ? "worker:test/" + route : null);
         out({ type: "get_models", sessionId: sid });
+        if (preset === "ask") {
+          // Desktop supplies the default preset when changing routes; explicit ask wins.
+          out({ type: "set_model", sessionId: sid, model: "worker:test/gpt-test", projectPreset: "all" });
+        }
         out({ type: "user_message", sessionId: sid, content: [{ type: "text", text: "TEST" }] });
       }
       if (!sid || m.sessionId !== sid) return;
-      if (m.type === "models") listed = m.models.some((row) => row.channelLabel === "远程 · Sample · DeepSeek");
+      if (m.type === "models") listed ||= m.models.some((row) => row.channelLabel === "远程 · Sample · DeepSeek");
       if (m.type === "permission_request") {
         assert(m.input.localProject);
         if (preset === "ask") {
+          asked = true;
           out({ type: "permission_response", sessionId: sid, requestId: m.requestId, behavior: "allow" });
           return;
         }
         assert.equal(preset, "all");
         requests++;
         assert([1, 2, 4].includes(turns), "unexpected approval request");
-        if (turns === 2) {
+        if (turns === 2 || turns === 4) {
           out({ type: "allow_project_session", sessionId: sid, model: "worker:test/" + route });
           return;
         }
@@ -135,7 +149,14 @@ try {
           out({ type: "create_session", cwd, model: "worker:test/" + route, projectPreset: preset });
           return;
         }
+        if (m.message.aborted) {
+          assert(!revoked, "stopping a turn must preserve session approval");
+          stopped = true;
+          out({ type: "user_message", sessionId: sid, content: [{ type: "text", text: "TEST" }] });
+          return;
+        }
         turns++;
+        if (turns === 3) stopNext = () => out({ type: "interrupt", sessionId: sid });
         if (turns === 4 || turns === 6) {
           assert(m.message.is_error);
           assert(!revoked, "transport loss should not revoke approval");
@@ -151,19 +172,32 @@ try {
           // A stale confirmation for another model must not grant anything.
           out({ type: "allow_project_session", sessionId: sid, model: "worker:test/gpt-test" });
         }
-        if (turns === 5) out({ type: "set_model", sessionId: sid, model: "worker:test/gpt-test", projectPreset: "all" });
+        if (turns === 5) {
+          ws.removeAllListeners("close");
+          ws.terminate();
+          server.kill();
+          await once(server, "exit");
+          server = launch();
+          await new Promise(r => setTimeout(r, 1500));
+          ws = new WebSocket("ws://127.0.0.1:" + port + "/?token=" + key);
+          listen();
+          await once(ws, "open");
+          out({ type: "reopen_session", sessionId: sid, choice: "full" });
+          out({ type: "set_model", sessionId: sid, model: "worker:test/gpt-test" });
+        }
         out({ type: "user_message", sessionId: sid, content: [{ type: "text", text: "TEST" }] });
       }
-    });
+    }
+    listen();
   });
   ws.on("open", () => out({ type: "get_models", sessionId: "__home__", remoteRequest: "menu" }));
   await done;
-  assert(granted && revoked && selected);
+  assert(granted && revoked && selected && stopped && asked);
   assert.equal(requests, 3);
   await new Promise((r) => setTimeout(r, 1000));
   assert(listed);
   assert.equal(fs.readFileSync(cwd + "/check.txt", "utf8"), "local".repeat(7));
-  console.log("model discovery, plan/ask, default grant on create/switch, per-command approval, session grant and verified reconnect / changed peer revocation OK");
+  console.log("model discovery, plan/ask, session approval across sidecar restart and model change, per-command approval, session grant and verified reconnect / changed peer revocation OK");
 } finally {
   clearTimeout(timer);
   ws?.terminate();

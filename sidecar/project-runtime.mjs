@@ -272,7 +272,6 @@ export function projectQuery({ prompt, options }) {
     },
     getContextUsage: async () => usage,
     interrupt: async () => {
-      options.onInterrupt?.();
       interrupted = true;
       stop();
     },

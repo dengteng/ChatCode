@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { LimitUsage, Session, Spend, Wallet } from "../types";
-import { contextWindowOf, sessionModel, sessionProvider } from "../types";
+import { contextWindowOf, sessionProvider } from "../types";
 import { useStore, useApi, usageFor } from "../store";
 import { PERMISSION_PRESETS, presetOf, type PermissionMode } from "../permissions";
 import { ContextMeter } from "./ContextPanel";
@@ -13,7 +13,6 @@ export function UsageBar({ session, auto, mode, onPreset, onCompact }:
   { session: Session; auto: boolean; mode: PermissionMode; onPreset: (key: string) => void; onCompact: () => void }) {
   const { t } = useTranslation();
   const { state, refreshUsage, allowProjectSession } = useStore();
-  const confirm = useRef<HTMLDialogElement>(null);
   const model = session.info.model;
   const granted = !!model && model === session.projectApproval && mode !== "plan";
   const ctxWindow = contextWindowOf(session);
@@ -45,31 +44,17 @@ export function UsageBar({ session, auto, mode, onPreset, onCompact }:
           闲聊会话也能调工具(搜索/命令等)触发授权,权限档位一样适用。 */}
       {prov.startsWith("worker:") ?
         <>
-          <select className={`perm-picker${granted ? " on" : ""}`} disabled={!state.connected}
+          <select className={`perm-picker${granted ? " on" : ""}`} disabled={!state.connected || !model}
+            title={t("全部放行后，远程命令将在本机自动执行，停止任务、切换模型和重启后仍有效。")}
             value={mode === "plan" ? "plan" : granted ? "all" : "ask"}
             onChange={e => {
-              if (e.target.value === "all") confirm.current?.showModal();
+              if (e.target.value === "all" && model) allowProjectSession(session.id, model);
               else onPreset(e.target.value);
             }}>
             <option value="ask">{t("本机逐条审批")}</option>
             <option value="plan">{t("规划 · 禁用命令")}</option>
             <option value="all">{t("本次会话全部放行")}</option>
           </select>
-          {state.connected && model && !granted && (
-            <dialog key={session.id + model} ref={confirm} className="commit-modal cli-dialog project-confirm" aria-labelledby="remote-approval-title"
-              onKeyDown={e => e.stopPropagation()}>
-              <div className="commit-modal-title" id="remote-approval-title">{t("本次会话全部放行")}</div>
-              <div>{sessionModel(session)?.channelLabel || prov} · {sessionModel(session)?.displayName || model}</div>
-              <div>{t("当前待审批和后续命令都将在本机自动执行，可读写项目以外的文件，输出会发回远端。仅在信任该设备时放行。")}</div>
-              <div className="muted">{t("同一项目、模型和 SSH 主机验证通过后，远程断线重连保留放行。主动停止、切换模型、本地客户端断开或结束会话后失效。")}</div>
-              <div className="commit-modal-actions">
-                <button onClick={() => confirm.current?.close()}>{t("取消")}</button>
-                <button className="hi" onClick={() => { confirm.current?.close(); allowProjectSession(session.id, model); }}>
-                  {t("确认放行")}
-                </button>
-              </div>
-            </dialog>
-          )}
         </> : <PermPicker mode={mode} auto={auto} onPreset={onPreset} />}
     </>
   );
