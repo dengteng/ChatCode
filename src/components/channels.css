@@ -89,3 +89,8 @@
 .project-confirm p {margin:6px 0;color:var(--muted)}
 .project-confirm .route-head {justify-content:flex-end;padding:6px 0 0;border:0}
 .project-confirm .route-head button:last-child {background:var(--accent);color:white}
+.composer > .model-palette {inset-inline:var(--gutter,16px)}
+.route-tabs {display:flex;flex:none;gap:12px;padding:0 12px;overflow-x:auto;border-bottom:1px solid var(--border)}
+.route-tabs button {flex:none;font-size:13px;padding:9px 4px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--muted)}
+.route-tabs button:hover {color:var(--text)}
+.route-tabs button[aria-selected=true] {color:var(--accent);border-color:currentColor;font-weight:600}

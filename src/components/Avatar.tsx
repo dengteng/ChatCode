@@ -23,18 +23,24 @@ export function ComputerAvatar({ ssh }: { ssh?: boolean }) {
 
 // model id → 品牌 logo 图(有官方图的返回,没有的返回 null,退回 SVG/字母标记)。
 // 侧栏"Agent服务"、会话头像、设置账号列表都复用这一份,保证同一个 logo。
-export function modelLogo(model?: string): string | null {
+const logos = { claude: claudeLogo, deepseek: deepseekLogo, codex: codexLogo, gemini: geminiLogo, kimi: kimiLogo, glm: glmLogo, qwen: qwenLogo, grok: grokLogo, minimax: minimaxLogo };
+export function modelBrandId(model?: string): keyof typeof logos | null {
   const m = (model || "").toLowerCase();
-  if (/claude|anthropic|opus|sonnet|haiku|fable/.test(m)) return claudeLogo;
-  if (/deepseek/.test(m)) return deepseekLogo;
-  if (/gpt|openai|codex|\bo1\b|\bo3\b|\bo4\b/.test(m)) return codexLogo;
-  if (/gemini|google|palm|bard/.test(m)) return geminiLogo;
-  if (/kimi|moonshot/.test(m)) return kimiLogo;
-  if (/\bglm\b|zhipu|bigmodel/.test(m)) return glmLogo;
-  if (/qwen|tongyi/.test(m)) return qwenLogo;
-  if (/grok|xai/.test(m)) return grokLogo;
-  if (/minimax/.test(m)) return minimaxLogo;
+  if (/claude|anthropic|opus|sonnet|haiku|fable/.test(m)) return "claude";
+  if (/deepseek/.test(m)) return "deepseek";
+  if (/gpt|openai|codex|\bo1\b|\bo3\b|\bo4\b/.test(m)) return "codex";
+  if (/gemini|google|palm|bard/.test(m)) return "gemini";
+  if (/kimi|moonshot/.test(m)) return "kimi";
+  if (/\bglm\b|zhipu|bigmodel/.test(m)) return "glm";
+  if (/qwen|tongyi/.test(m)) return "qwen";
+  if (/grok|xai/.test(m)) return "grok";
+  if (/minimax/.test(m)) return "minimax";
   return null;
+}
+
+export function modelLogo(model?: string): string | null {
+  const brand = modelBrandId(model);
+  return brand ? logos[brand] : null;
 }
 
 // 模型菜单行首的小 logo。和设置页那颗共用 .provider-logo 的配色,只是缩到跟一行文字齐平。

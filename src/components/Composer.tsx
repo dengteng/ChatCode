@@ -1474,23 +1474,24 @@ export function Composer({ session,onChannels }: { session: Session; onChannels:
         </div>
       )}
       {modelMenu && (
-        <div className="palette" ref={modelMenuRef}>
-          <RuntimeUpdates auth={state.auth} />
-          {effortOpts.length > 0 && (
-            <div className="effort-row">
-              <span className="muted">effort</span>
-              {effortOpts.map((l) => (
-                <button key={l ?? "auto"} className={`effort-opt ${l === effortSel ? "sel" : ""}`}
-                  title={l === null ? t("自动:模型按难度自己决定想多少;plan 模式下提到 xhigh") : l === "max" ? t("最深思考,很费额度;只对当前会话有效") : undefined}
-                  onMouseDown={(e) => { e.preventDefault(); setEffort(session.id, l); setModelMenu(false); }}>
-                  {l ?? t("自动")}
-                </button>
-              ))}
-            </div>
-          )}
-          <ModelRoutes ref={routes} models={session.models} current={sessionModel(session)}
+        <div className="palette model-palette" ref={modelMenuRef}>
+          <ModelRoutes sessionTabs ref={routes} models={session.models} current={sessionModel(session)}
             choose={v=>{setModel(session.id,v);setModelMenu(false)}} close={()=>setModelMenu(false)}
-            manage={()=>{setModelMenu(false);onChannels()}}/>
+            manage={()=>{setModelMenu(false);onChannels()}}>
+            <RuntimeUpdates auth={state.auth} />
+            {effortOpts.length > 0 && (
+              <div className="effort-row">
+                <span className="muted">effort</span>
+                {effortOpts.map((l) => (
+                  <button key={l ?? "auto"} className={`effort-opt ${l === effortSel ? "sel" : ""}`}
+                    title={l === null ? t("自动:模型按难度自己决定想多少;plan 模式下提到 xhigh") : l === "max" ? t("最深思考,很费额度;只对当前会话有效") : undefined}
+                    onMouseDown={(e) => { e.preventDefault(); setEffort(session.id, l); setModelMenu(false); }}>
+                    {l ?? t("自动")}
+                  </button>
+                ))}
+              </div>
+            )}
+          </ModelRoutes>
           <div className="palette-hint">{effortOpts.length ? t("点击选择 · ←→ 切 effort · esc 取消") : t("点击选择 · esc 取消")}</div>
         </div>
       )}

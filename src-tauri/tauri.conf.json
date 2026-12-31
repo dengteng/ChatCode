@@ -8,7 +8,7 @@
     "devUrl": "http://localhost:5173",
     "frontendDist": "../dist",
     "beforeDevCommand": "npm run dev",
-    "beforeBuildCommand": "node scripts/privacy-check.mjs pre && npm run build && npm run build:sidecar && npm run fetch:node && node scripts/privacy-check.mjs inputs",
+    "beforeBuildCommand": "node scripts/privacy-check.mjs pre && node scripts/check-sdk.mjs && npm run build && npm run build:sidecar && npm run fetch:node && node scripts/privacy-check.mjs inputs",
     "beforeBundleCommand": "node scripts/privacy-check.mjs binary"
   },
   "app": {

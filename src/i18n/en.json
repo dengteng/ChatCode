@@ -158,6 +158,8 @@
   "输入单价": "Input price",
   "输出单价": "Output price",
   "移除模型": "Remove model",
+  "本机": "Local",
+  "远程 · {{host}}": "Remote · {{host}}",
   "搜索模型或渠道": "Search models or channels",
   "管理渠道": "Manage channels",
   "输入 / 输出单价，每百万 tokens": "Input / output price per million tokens",

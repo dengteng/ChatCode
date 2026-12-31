@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { checkBundledSdk } from "./check-sdk.mjs";
 import path from "node:path";
 import { brotliDecompressSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
@@ -78,6 +79,7 @@ function check(stage, app) {
     scan("index.html");
     scan("src-tauri/tauri.conf.json");
   } else if (stage === "inputs") {
+    checkBundledSdk("src-tauri/resources/sidecar.mjs");
     scan("dist");
     scan("src-tauri/resources");
   } else if (stage === "binary") {
@@ -86,6 +88,7 @@ function check(stage, app) {
     scan(binary);
     embedded(binary);
   } else if (stage === "app" && app) {
+    checkBundledSdk(path.join(app, "Contents/Resources/resources/sidecar.mjs"));
     scan(app);
     embedded(path.join(app, "Contents/MacOS/ChatCode"));
   } else throw new Error("privacy-check.mjs pre | inputs | binary | app <ChatCode.app>");
