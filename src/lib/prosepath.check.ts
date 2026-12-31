@@ -1,9 +1,9 @@
 // prosePaths 自检。跑法(零新依赖):
 //   npx esbuild src/lib/prosepath.check.ts --bundle --format=esm | node --input-type=module
-import { decodeMarkdownPath, fileReferencePath, prosePaths } from "./prosepath";
+import { decodeMarkdownPath, fileReferencePath, prosePaths, spacedPath } from "./prosepath";
 
 // 和 Chat.tsx 的 proseOk 同形:绝对路径看首段,相对路径看扩展名
-const ok = (raw: string) => /^~\//.test(raw) || (raw.startsWith("/") ? /^\/(Users|tmp)\//.test(raw) : /\.(ts|tsx|md|dmg)$/.test(raw));
+const ok = (raw: string) => /^~\//.test(raw) || (raw.startsWith("/") ? /^\/(Users|tmp)\//.test(raw) : /\.(ts|tsx|md|dmg|app)$/.test(raw));
 const eq = (text: string, want: unknown, name: string) => {
   const [g, w] = [JSON.stringify(prosePaths(text, ok)), JSON.stringify(want)];
   if (g !== w) throw new Error(`✗ ${name}\n  got : ${g}\n  want: ${w}`);
@@ -35,3 +35,15 @@ for (const value of [ref, ref + ":11", ref + ":11:3"]) {
     throw new Error("File reference lost its full filename");
   }
 }
+
+const bundle = "bench/out/DT Docs.app";
+eq(`新版：${bundle}。`, ["新版：", P(bundle), "。"], "相对路径中的空格和 app 后缀");
+eq(`${bundle}\n${bundle}\n`, [P(bundle), "\n", P(bundle), "\n"], "逐行处理并保留尾换行");
+eq("/tmp/My  Cool File.md", [P("/tmp/My  Cool File.md")], "连续空格不折叠");
+eq("~/Obsidian Vault/关于我.md", [P("~/Obsidian Vault/关于我.md")], "带空格的目录");
+eq("/tmp/a.md /tmp/b.md", [P("/tmp/a.md"), " ", P("/tmp/b.md")], "相邻绝对路径不合并");
+eq("src/a.ts docs/b.md", [P("src/a.ts"), " ", P("docs/b.md")], "相邻相对路径不合并");
+for (const [text, head, want] of [[bundle + "\n", "bench/out/DT", bundle], ["/bin/ls -la", "/bin/ls", "/bin/ls"], ["/tmp/foo /tmp/bar", "/tmp/foo", "/tmp/foo"]]) {
+  if (spacedPath(text, 0, head, ok) !== want) throw Error(text);
+}
+eq("bench/My Folder/DT Docs.app", [P("bench/My Folder/DT Docs.app")], "多层带空格的路径");

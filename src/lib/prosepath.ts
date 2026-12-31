@@ -8,6 +8,30 @@
 // 前缀用捕获组而不是 (?<!…):老 WKWebView(macOS 13.3 以前)不认 lookbehind,正则字面量直接是语法错误。
 const RE = /(^|[^\w\/.~:\-@])(~?\/[^\s<>"'`()　-〿＀-￯]+|[\w.\-@]+(?:\/[\w.\-@]+)+)/g;
 
+// 延长已有路径，而不是让通用正则跨空白贪吃。保留原始空格，不跨行、参数或另一条独立路径。
+export function spacedPath(text: string, start: number, head: string, ok: (raw: string) => boolean): string {
+  const end = start + head.length;
+  if (text[end] !== ' ' || !head.includes('/') || /\/$|\.[\w-]+$/.test(head)) return head;
+  if (/^\/(?:usr\/)?s?bin\//.test(head)) return head; // 可执行文件与参数分开
+  const word = / +([\w@\u3400-\u9fff][\w.@\u3400-\u9fff-]*(?:\/[\w.@\u3400-\u9fff-]+)*)/y;
+  word.lastIndex = end;
+  // 上限避免长日志中的大量候选反复扫描整行。
+  let directory = head;
+  for (let i = 0; i < 12; i++) {
+    const m = word.exec(text);
+    if (!m || /^(?:and|or|to|和|或|与|及)$/i.test(m[1])) break;
+    const part = m[1].replace(/\.+$/, '');
+    const raw = text.slice(start, word.lastIndex - m[1].length + part.length);
+    if (/\.[a-z][\w-]*$/i.test(part)) {
+      const next = text[start + raw.length];
+      if ((!next || /[\s.,:;!?"'`()，。；：、）]/.test(next)) && ok(raw)) return raw;
+      break;
+    }
+    if (part.includes('/') && ok(raw)) directory = raw;
+  }
+  return directory;
+}
+
 export type Piece = string | { path: string };
 
 export function prosePaths(text: string, ok: (raw: string) => boolean): Piece[] {
@@ -18,8 +42,10 @@ export function prosePaths(text: string, ok: (raw: string) => boolean): Piece[] 
     // "/Users/x/Luna.dmg已生成":扩展名后面直接跟的中文是正文
     const cut = raw.match(/^(.*\.[A-Za-z]\w{0,7})[⺀-鿿]+$/);
     if (cut) raw = cut[1];
-    if (!raw || !ok(raw)) continue;
     const start = m.index! + m[1].length;
+    if (start < last) continue;
+    raw = spacedPath(text, start, raw, ok);
+    if (!raw || !ok(raw)) continue;
     if (start > last) out.push(text.slice(last, start));
     out.push({ path: raw });
     last = start + raw.length;
