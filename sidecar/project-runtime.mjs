@@ -147,8 +147,12 @@ export async function openProject(connect, signal) {
   child.on("error", (e) => {
     detail = e.message;
   });
-  child.stderr.on("data", (chunk) => {
-    detail = (detail + chunk).slice(-500);
+  let hostKey;
+  createInterface({ input: child.stderr }).on("line", (line) => {
+    // First key only: remote stderr after authentication must not overwrite it.
+    const key = /^debug1: Server host (?:key|certificate): \S+ (SHA256:[A-Za-z0-9+/=]+)/.exec(line);
+    if (key) hostKey ??= key[1];
+    if (!/^(debug\d?:|OpenSSH_|Authenticated to |Transferred:|Bytes per second:)/.test(line)) detail = (detail + line + "\n").slice(-500);
   });
   child.stdin.on("error", close);
   signal?.addEventListener("abort", close, { once: true });
@@ -163,7 +167,7 @@ export async function openProject(connect, signal) {
     const info = await next();
     if (info.type !== "ready" || !info.capabilities?.includes(capability))
       throw Error("请更新远端 ChatCode 并开启 Worker");
-    return { info, next, send: (m) => send(child.stdin, m), close, child };
+    return { info, hostKey, next, send: (m) => send(child.stdin, m), close, child };
   } catch (e) {
     close();
     throw e;
@@ -180,7 +184,6 @@ export function projectQuery({ prompt, options }) {
     interrupted = false,
     closed = false;
   const stop = () => {
-    options.onDisconnect?.();
     controller?.abort();
     link?.close();
     link = null;
@@ -196,9 +199,11 @@ export function projectQuery({ prompt, options }) {
           try {
             let content = msg.message.content;
             if (!link || link.child.exitCode !== null || link.child.signalCode) {
-              if (link) options.onDisconnect?.();
+              // A late close from the dead child must not abort the next turn.
+              link = null;
               link = await openProject(options.connect, signal);
               if (signal.aborted || closed) throw Error("已取消");
+              options.verifyPeer?.(link.hostKey);
               const thisChild = link.child;
               thisChild.once("close", () => {
                 if (link?.child === thisChild) stop();
@@ -267,6 +272,7 @@ export function projectQuery({ prompt, options }) {
     },
     getContextUsage: async () => usage,
     interrupt: async () => {
+      options.onInterrupt?.();
       interrupted = true;
       stop();
     },

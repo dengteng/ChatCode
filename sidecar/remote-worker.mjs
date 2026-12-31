@@ -104,8 +104,10 @@ export function sshArgs(host) {
   if (host.keyPath) args.push("-i", host.keyPath.replace(/^~/, os.homedir()), "-o", "IdentitiesOnly=yes");
   return [...args, "--", target];
 }
-export function workerTransport(host, env) {
+export function workerTransport(host, env, reportHostKey = false) {
   const args = sshArgs(host);
+  // Only session transports need the negotiated key. Never forward debug output.
+  if (reportHostKey) args.unshift("-v", "-o", "FingerprintHash=sha256");
   args.push('exec /usr/bin/nc -U "$HOME/.ChatCode/worker/agent.sock"');
   return spawn("ssh", args, { env });
 }

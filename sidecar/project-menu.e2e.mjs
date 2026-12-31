@@ -13,7 +13,8 @@ fs.mkdirSync(cwd);
 const key = randomUUID();
 const port = 20000 + Math.floor(Math.random() * 20000);
 fs.mkdirSync(root + "/bin");
-fs.writeFileSync(root + "/bin/ssh", '#!/bin/sh\nexec /usr/bin/nc -U "' + root + '/worker/agent.sock"\n', {
+fs.writeFileSync(root + "/peer", "AAAA");
+fs.writeFileSync(root + "/bin/ssh", '#!/bin/sh\necho "debug1: Server host key: ssh-ed25519 SHA256:$(cat ' + root + '/peer)" >&2\nexec /usr/bin/nc -U "' + root + '/worker/agent.sock"\n', {
   mode: 0o700,
 });
 fs.writeFileSync(
@@ -21,6 +22,8 @@ fs.writeFileSync(
   JSON.stringify({ sshHosts: [{ id: "test", label: "Sample", showModels: true, host: "test" }] }),
 );
 const route = "~" + Buffer.from("deepseek/deepseek-flash").toString("base64url");
+const presets = ["plan", "ask", "all"];
+let preset = presets.shift(), turns = 0;
 const worker = createWorker(
   root,
   {},
@@ -39,6 +42,11 @@ const worker = createWorker(
             );
             yield { type: "system", subtype: "init", session_id: randomUUID(), model: "gpt-test", tools: [] };
             const r = await options.projectTool("printf local >> check.txt");
+            // Lose the result after a real side effect. Never replay this turn.
+            if (preset === "all" && (turns === 3 || turns === 5)) {
+              worker.disable(true);
+              return;
+            }
             yield {
               type: "result",
               subtype: "success",
@@ -72,16 +80,14 @@ try {
   await new Promise((r) => setTimeout(r, 1500));
   ws = new WebSocket("ws://127.0.0.1:" + port + "/?token=" + key);
   const out = (m) => ws.send(JSON.stringify(m));
-  const presets = ["plan", "ask", "all"];
-  let preset = presets.shift();
   let sid,
-    turns = 0, requests = 0, granted = false, revoked = false,
+    requests = 0, granted = false, revoked = false,
     selected = false,
     listed = false;
   const done = new Promise((resolve, reject) => {
     ws.on("error", reject);
     ws.on("close", () => reject(Error("socket closed")));
-    ws.on("message", (raw) => {
+    ws.on("message", async (raw) => {
       const m = JSON.parse(raw);
       if (m.type === "session_error") reject(Error(m.error));
       if (m.type === "mobile_project_models") {
@@ -119,7 +125,7 @@ try {
       }
       if (m.type === "sdk" && m.message.subtype === "init") selected = m.message.cwd === cwd;
       if (m.type === "project_approval") {
-        if (m.model) granted = true;
+        if (m.model) { granted = true; revoked = false; }
         else if (granted) revoked = true;
       }
       if (m.type === "sdk" && m.message.type === "result") {
@@ -129,7 +135,17 @@ try {
           out({ type: "create_session", cwd, model: "worker:test/" + route, projectPreset: preset });
           return;
         }
-        if (++turns === 6) return resolve();
+        turns++;
+        if (turns === 4 || turns === 6) {
+          assert(m.message.is_error);
+          assert(!revoked, "transport loss should not revoke approval");
+          if (turns === 6) fs.writeFileSync(root + "/peer", "BBBB");
+          await worker.enable();
+        }
+        if (turns === 7) {
+          assert(m.message.is_error && revoked, "changed peer must revoke before sending");
+          return resolve();
+        }
         if (turns === 1 || turns === 4) {
           out({ type: "set_perm_mode", sessionId: sid, mode: "default" });
           // A stale confirmation for another model must not grant anything.
@@ -147,7 +163,7 @@ try {
   await new Promise((r) => setTimeout(r, 1000));
   assert(listed);
   assert.equal(fs.readFileSync(cwd + "/check.txt", "utf8"), "local".repeat(7));
-  console.log("model discovery, plan/ask, default grant on create/switch, per-command approval, session grant and revocation OK");
+  console.log("model discovery, plan/ask, default grant on create/switch, per-command approval, session grant and verified reconnect / changed peer revocation OK");
 } finally {
   clearTimeout(timer);
   ws?.terminate();

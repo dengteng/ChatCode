@@ -61,7 +61,7 @@ export function UsageBar({ session, auto, mode, onPreset, onCompact }:
               <div className="commit-modal-title" id="remote-approval-title">{t("本次会话全部放行")}</div>
               <div>{sessionModel(session)?.channelLabel || prov} · {sessionModel(session)?.displayName || model}</div>
               <div>{t("当前待审批和后续命令都将在本机自动执行，可读写项目以外的文件，输出会发回远端。仅在信任该设备时放行。")}</div>
-              <div className="muted">{t("切换模型、断开连接或结束会话后失效。可随时切回逐条审批。")}</div>
+              <div className="muted">{t("同一项目、模型和 SSH 主机验证通过后，远程断线重连保留放行。主动停止、切换模型、本地客户端断开或结束会话后失效。")}</div>
               <div className="commit-modal-actions">
                 <button onClick={() => confirm.current?.close()}>{t("取消")}</button>
                 <button className="hi" onClick={() => { confirm.current?.close(); allowProjectSession(session.id, model); }}>

@@ -2964,6 +2964,19 @@ function spawnAgent(ws, sess, { id, resume }) {
   const runtime = runtimeFor(savedModel);
   const hostId = projectHost(savedModel);
   const host = hostId && loadSshHosts().find(h => h.id === hostId);
+  // Pin the project and SSH peer to this query, not to each short-lived SSH process.
+  const projectIdentity = () => {
+    try {
+      const dir = fs.realpathSync(sess.agentCwd);
+      const { dev, ino } = fs.statSync(dir, { bigint: true });
+      return `${dev}:${ino}:${dir}`;
+    } catch { return null; }
+  };
+  const initialProject = hostId && projectIdentity();
+  let firstPeer, connectedOnce = false;
+  const revokeCurrent = () => {
+    if (gen === sess.generation && sessions.get(id) === sess) revokeProjectApproval(id, sess);
+  };
   // Only recover text from this local session and this specific Worker.
   // A fresh context, directory switch or provider switch gets no prior text.
   const contextId = hostId && (resume || crypto.randomUUID());
@@ -2984,14 +2997,28 @@ function spawnAgent(ws, sess, { id, resume }) {
     options: {
       cwd: sess.agentCwd,
       ...(hostId && {
-        onDisconnect: () => {
-          if (gen === sess.generation && sessions.get(id) === sess) revokeProjectApproval(id, sess);
+        onInterrupt: revokeCurrent,
+        verifyPeer: (key) => {
+          if (!connectedOnce) {
+            firstPeer = key;
+            connectedOnce = true;
+            return;
+          }
+          // No fingerprint (e.g. multiplexed SSH): never carry a grant across links.
+          if (!firstPeer || !key || key !== firstPeer) revokeCurrent();
+          if (firstPeer && key && key !== firstPeer) throw Error("SSH 主机身份已更改，请重新选择主机");
         },
         connect: () => {
-          const current = loadSshHosts().find(h => h.id === hostId);
-          if (!current || ["host","port","username","keyPath"].some(k=>current[k]!==host[k]))
-            throw Error("SSH 配置已更改，请重新选择主机");
-          return workerTransport(host, safeEnv());
+          try {
+            const current = loadSshHosts().find(h => h.id === hostId);
+            if (!current || !host || ["host","port","username","keyPath"].some(k=>current[k]!==host[k]))
+              throw Error("SSH 配置已更改，请重新选择主机");
+            if (!initialProject || projectIdentity() !== initialProject) throw Error("项目目录已更改，请重新选择项目");
+            return workerTransport(host, safeEnv(), true);
+          } catch (error) {
+            revokeCurrent();
+            throw error;
+          }
         },
         localEnv: () => safeEnv(gitEnv(loadSettings().gitProxy, {})), history: localHistory,
       }),

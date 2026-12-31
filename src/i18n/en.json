@@ -82,7 +82,7 @@
   "本次会话全部放行": "Allow all for this session",
   "确认放行": "Allow all",
   "当前待审批和后续命令都将在本机自动执行，可读写项目以外的文件，输出会发回远端。仅在信任该设备时放行。": "Pending and future commands will run automatically on this computer. They can read and modify files outside the project. Output goes to the remote host. Only allow this if you trust the device.",
-  "切换模型、断开连接或结束会话后失效。可随时切回逐条审批。": "Approval expires when you switch models, disconnect or end the session. You can switch back to individual approval at any time.",
+  "同一项目、模型和 SSH 主机验证通过后，远程断线重连保留放行。主动停止、切换模型、本地客户端断开或结束会话后失效。": "Approval survives a remote reconnect after verification of the same project, model and SSH host. Stopping, switching models, disconnecting the local client or ending the session revokes it.",
   "本机逐条审批": "Approve local commands",
   "规划 · 禁用命令": "Plan \u00b7 Commands disabled",
   "使用远程模型": "Use remote model",
