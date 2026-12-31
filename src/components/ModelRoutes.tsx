@@ -219,6 +219,8 @@ export const ModelRoutes = forwardRef<RouteKeys, Props>(function ModelRoutes(
               onMouseDown={(e) => {
                 if (e.button === 0) {
                   e.preventDefault();
+                  // 远程确认会卸载当前按钮，冒泡到 document 时 contains(target) 已为假。
+                  e.stopPropagation();
                   activate(r, i);
                 }
               }}

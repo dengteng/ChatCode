@@ -1935,7 +1935,7 @@ code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12.5px; }
 .provider-row-wrap { margin-bottom: 10px; }
 .provider-row-wrap .provider-row { margin-bottom: 0; }
 .provider-config-field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
-.provider-config-field input, .provider-config-models { width: 100%; box-sizing: border-box; padding: 6px 9px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); outline: none; }
+.provider-config-field input, .provider-config-field select, .provider-config-models { width: 100%; box-sizing: border-box; padding: 6px 9px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); outline: none; }
 .provider-config-models { min-height: 120px; resize: vertical; font-family: Menlo, monospace; line-height: 1.5; }
 .provider-config-hint { font-size: 11px; word-break: break-all; }
 .provider-config-err { font-size: 12px; color: #e5484d; }

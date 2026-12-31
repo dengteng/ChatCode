@@ -103,7 +103,7 @@ export async function executeLocal(command, options, signal) {
   return new Promise((resolve) => {
     const child = spawn("/bin/sh", ["-c", command], {
       cwd,
-      env: options.localEnv,
+      env: typeof options.localEnv === "function" ? options.localEnv() : options.localEnv,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });

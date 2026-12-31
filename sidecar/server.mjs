@@ -4,7 +4,7 @@ import { FIXED_CHAT_ID, createFixedChatHistory, localDay } from "./fixed-chat.mj
 // 前端(浏览器/Tauri webview)连 ws://127.0.0.1:8975,每个 session 独立跑一个 SDK query,天然支持并行任务。
 import { runCompactBacklog } from "./compact-backlog.mjs";
 import { createWorktree, finishWorktree } from "./workspace.mjs";
-import { gitProxyConfig, gitEnv, gitNetworkCommand } from "./git-network.mjs";
+import { gitProxySettings, systemGitProxy, gitEnv, gitNetworkCommand } from "./git-network.mjs";
 import { runtimeFor, createProjectRuntime } from "./agent-runtime.mjs";
 import { openProject } from "./project-runtime.mjs";
 import { projectHost } from "./providers.mjs";
@@ -2894,7 +2894,7 @@ function spawnAgent(ws, sess, { id, resume }) {
             throw Error("SSH 配置已更改，请重新选择主机");
           return workerTransport(host, safeEnv());
         },
-        localEnv: safeEnv(gitEnv(loadSettings().gitProxy, {})), history: localHistory,
+        localEnv: () => safeEnv(gitEnv(loadSettings().gitProxy, {})), history: localHistory,
       }),
       ...(isCodex(savedModel) && {
         autoTtCenter: hasClaudeTtCenter(),
@@ -3782,12 +3782,12 @@ wss.on("connection", (ws, req) => {
     if (m.type === "git_proxy") {
       try {
         const settings = loadSettings();
-        if (m.url !== undefined) {
-          settings.gitProxy = gitProxyConfig(m.url, m.ssh);
+        if (m.url !== undefined || m.mode !== undefined) {
+          settings.gitProxy = gitProxySettings(m);
           saveSettings(settings);
           lastFetch.clear();
         }
-        send(ws, {reqId:m.reqId, ok:true, url:settings.gitProxy?.url || "", ssh:settings.gitProxy?.ssh === true});
+        send(ws, {reqId:m.reqId, ok:true, ...gitProxySettings(settings.gitProxy ?? {}), detected:systemGitProxy()});
       } catch { send(ws, {reqId:m.reqId, ok:false, error:"Git proxy"}); }
       return;
     }

@@ -643,39 +643,62 @@ function ProviderEditPage({ id, mode, onDone }: { id: string; mode: "key" | "con
 }
 
 // GitHub:gh CLI 登录
+type GitProxy = { mode: "system" | "manual" | "off"; url: string; ssh: boolean };
 function GitProxySettings() {
   const { t } = useTranslation();
-  const [url,setUrl] = useState("");
-  const [ssh,setSsh] = useState(false);
+  const [config, setConfig] = useState<GitProxy>({mode:"system", url:"", ssh:false});
+  const [detected, setDetected] = useState("");
   const [busy,setBusy] = useState(true);
   const [status,setStatus] = useState("");
   const [loaded,setLoaded] = useState(false);
-  async function update(data: {url:string; ssh:boolean} | null) {
+  const { mode, url, ssh } = config;
+  function edit(change: Partial<GitProxy>) {
+    setConfig(old => ({...old, ...change}));
+    setStatus("");
+  }
+  async function update(action: "read" | "save" | "detect") {
     setBusy(true);
     try {
-      const result = await remoteCall<{url:string; ssh:boolean}>({type:"git_proxy", ...data});
-      setUrl(result.url);
-      setSsh(result.ssh);
-      setLoaded(true);
-      setStatus(data ? t("已保存") : "");
+      const data = action === "save" ? {...config, url: mode === "manual" ? url : savedUrl} : {};
+      const result = await remoteCall<GitProxy & {detected:string}>({type:"git_proxy", ...data});
+      setDetected(result.detected);
+      if (action !== "detect") {
+        setConfig({mode:result.mode, url:result.url, ssh:result.ssh});
+        setSavedUrl(result.url);
+        setLoaded(true);
+      }
+      setStatus(action === "save" ? t("已保存") : "");
     } catch {
       setStatus(t("无法读取或保存 Git 代理，请检查连接和代理地址。"));
     } finally { setBusy(false); }
   }
-  useEffect(() => { void update(null); }, []);
+  const [savedUrl, setSavedUrl] = useState("");
+  useEffect(() => { void update("read"); }, []);
   return <>
     <h4>{t("Git 网络代理")}</h4>
     <label className="provider-config-field">
-      <span>{t("本机代理地址（留空使用 Git 原有设置）")}</span>
-      <input disabled={!loaded || busy} placeholder="http://127.0.0.1:7897" value={url}
-        onChange={e => {setUrl(e.target.value); setStatus("");}} />
+      <span>{t("Git 代理模式")}</span>
+      <select disabled={!loaded || busy} value={mode} onChange={e=>edit({mode:e.target.value as GitProxy["mode"]})}>
+        <option value="system">{t("跟随系统代理")}</option>
+        <option value="manual">{t("手动指定代理")}</option>
+        <option value="off">{t("不使用代理")}</option>
+      </select>
     </label>
-    <p className="settings-note">{t("使用 Clash 的 HTTP 或 SOCKS5 端口，仅支持 127.0.0.1 或 localhost。仅对 ChatCode 生效，已有 Agent 会话请重开。")}</p>
-    <label className="git-ssh"><input type="checkbox" disabled={busy || !url.trim()} checked={!!url.trim() && ssh}
-      onChange={e => {setSsh(e.target.checked); setStatus("");}} />{t("SSH 仓库也使用此代理（覆盖 Git 的 core.sshCommand）")}</label>
+    {loaded && mode === "system" && <div className="provider-actions">
+      <span className="settings-note">{detected ? t("检测到系统代理 {{url}}", {url:detected}) : t("未检测到支持的本机代理，沿用 Git 原有设置。")}</span>
+      <button disabled={busy} onClick={()=>update("detect")}>{t("重新检测")}</button>
+    </div>}
+    {mode === "manual" && <label className="provider-config-field">
+      <span>{t("本机代理地址")}</span>
+      <input disabled={busy} placeholder="http://127.0.0.1:7897" value={url}
+        onChange={e => edit({url:e.target.value})} />
+    </label>}
+    <p className="settings-note">{mode === "off" ? t("对 Git HTTP(S) 禁用代理，保留 SSH 自身配置。") : t("仅支持 127.0.0.1 或 localhost 上的 HTTP 和 SOCKS5 代理。跟随系统时，Git 操作前自动检测。已有本地 Agent 会话请重开。")}</p>
+    {mode !== "off" && <label className="git-ssh"><input type="checkbox" disabled={!loaded || busy} checked={ssh}
+      onChange={e => edit({ssh:e.target.checked})} />{t("SSH 仓库也使用此代理（覆盖 Git 的 core.sshCommand）")}</label>}
     <div className="provider-actions">
       <span role="status">{status}</span>
-      <button className="primary" disabled={busy} onClick={() => update(loaded ? {url,ssh} : null)}>{loaded ? t("保存") : t("重试")}</button>
+      <button className="primary" disabled={busy || (mode==="manual" && !url.trim())} onClick={() => update(loaded ? "save" : "read")}>{loaded ? t("保存") : t("重试")}</button>
     </div>
   </>;
 }

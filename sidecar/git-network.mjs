@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+
 // Accept only loopback listeners. In particular no authentication or shell
 // fragments can enter the SSH command. No global or repository config writes.
 export function gitProxyConfig(url = "", ssh = false) {
@@ -9,12 +11,57 @@ export function gitProxyConfig(url = "", ssh = false) {
   return {url: protocol + "://" + match[2] + ":" + Number(match[3]), ssh: ssh === true};
 }
 
-export function gitEnv(config, base = process.env) {
-  if (!config?.url) return {};
+// Only the global dictionary applies here. Scoped VPN entries may use
+// identical keys and must not override the active network's proxy.
+export function parseSystemProxy(output) {
+  const fields = new Map();
+  let depth = 0;
+  for (const line of output.split("\n")) {
+    const text = line.trim();
+    if (text === "}") depth--;
+    else if (text.endsWith("{")) depth++;
+    else if (depth === 1) {
+      const pair = /^(HTTPS?|SOCKS)(Enable|Proxy|Port)\s*:\s*(\S+)$/.exec(text);
+      if (pair) fields.set(pair[1] + pair[2], pair[3]);
+    }
+  }
+  for (const kind of ["HTTPS", "HTTP", "SOCKS"]) {
+    if (fields.get(kind + "Enable") !== "1") continue;
+    const host = fields.get(kind + "Proxy");
+    const port = fields.get(kind + "Port");
+    if (!["127.0.0.1", "localhost"].includes(host) || !/^\d{1,5}$/.test(port) || +port < 1 || +port > 65535) continue;
+    return (kind === "SOCKS" ? "socks5h" : "http") + "://" + host + ":" + Number(port);
+  }
+  return "";
+}
+
+export function systemGitProxy() {
+  if (process.platform !== "darwin") return "";
+  try {
+    return parseSystemProxy(execFileSync("/usr/sbin/scutil", ["--proxy"], {
+      encoding: "utf8", timeout: 500, stdio: ["ignore", "pipe", "ignore"],
+    }));
+  } catch { return ""; }
+}
+
+export function gitProxySettings({url = "", ssh, mode} = {}) {
+  // Retain manual URLs saved by earlier releases, including when toggling modes.
+  const parsed = gitProxyConfig(url);
+  const choice = mode ?? (parsed.url ? "manual" : "system");
+  if (!["manual", "system", "off"].includes(choice) || (choice === "manual" && !parsed.url))
+    throw Error("Invalid Git proxy mode");
+  return {mode: choice, url: parsed.url, ssh: choice !== "off" && ssh === true};
+}
+
+export function gitEnv(config, base = process.env, detect = systemGitProxy) {
   let parsed;
-  try { parsed = gitProxyConfig(config.url, config.ssh); }
+  try { parsed = gitProxySettings(config ?? {}); }
   catch { return {}; } // Malformed on-disk settings must not crash the sidecar.
-  const {url, ssh} = parsed;
+  const {mode, ssh} = parsed;
+  const url = mode === "system" ? detect() : mode === "manual" ? parsed.url : "";
+  // System without a supported proxy leaves the user's Git settings intact.
+  // Explicit off overrides http.proxy (including curl's environment fallback).
+  if (!url && mode !== "off") return {};
   const env = {};
   let n = Number(base.GIT_CONFIG_COUNT || 0);
   const add = (key, value) => {
