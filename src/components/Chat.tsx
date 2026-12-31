@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { rawHtml, isImg, dataUrl } from "../lib/mdhtml";
-import { decodeMarkdownPath, fileReferencePath, rehypeProsePaths } from "../lib/prosepath";
+import { decodeMarkdownPath, fileReferencePath, rehypeLocalFiles, rehypeProsePaths } from "../lib/prosepath";
 import { selectionClip, clipText, clipHtml, type Clip } from "../lib/selclip";
 import { invoke } from "@tauri-apps/api/core";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -105,7 +105,7 @@ function shouldLink(raw: string, isUrl: boolean): boolean {
 // 否则 TCP/IP、输入/输出 这类斜杠词会被当成文件(切分规则见 lib/prosepath)。
 const proseOk = (raw: string) => /^~?\//.test(raw) ? shouldLink(raw, false) : FILE_EXT.has(raw.split(".").pop()!.toLowerCase());
 // 模块级常量:身份稳定,react-markdown 不会因为插件数组换了引用而整树重跑
-export const mdRehype = [...rawHtml, rehypeProsePaths(proseOk)];
+export const mdRehype = [rehypeLocalFiles, ...rawHtml, rehypeProsePaths(proseOk)];
 
 // 把对话里出现的路径解析成绝对路径,喂给内置编辑器(read_file/write_file 只认绝对路径,不展开 ~/不拼 cwd)。
 // 绝对路径原样;~ / ~/x 展开 HOME;其余相对路径拼到会话 cwd 上。
@@ -264,6 +264,7 @@ export function PathToken({ raw: reference, cwd, isUrl, prefix, label, onActivat
   </>;
   return (
     <span className="path-token" ref={token} role="button" tabIndex={0} aria-expanded={!!menu}
+      onMouseDown={e => e.stopPropagation()}
       onKeyDown={(e) => {
         if (e.key !== "Enter" && e.key !== " ") return;
         e.preventDefault(); e.stopPropagation();
@@ -694,6 +695,22 @@ export function makeMdComponents(cwd: string) {
       if (!href) return <>{children}</>;
       if (node?.properties.dataFileCitation) {
         return <PathToken raw={decodeMarkdownPath(href)} cwd={cwd} isUrl={false} label={children} />;
+      }
+      // Explicit directory links should open the folder, not select it in its parent.
+      if (!node?.properties.dataProsePath && /^\/(?!\/)/.test(href) && href.endsWith("/")) {
+        const path = decodeMarkdownPath(href);
+        if (!path.startsWith("//") && !/[\x00-\x1f\x7f\\]/.test(path)) {
+          return <span className="path-token" role="button" tabIndex={0} title={path}
+            onMouseDown={e => e.stopPropagation()}
+            onClick={e => {
+              e.stopPropagation();
+              if (window.getSelection()?.isCollapsed !== false) revealPath(path, cwd);
+            }}
+            onKeyDown={e => {
+              if (e.key !== "Enter" && e.key !== " ") return;
+              e.preventDefault(); e.stopPropagation(); revealPath(path, cwd);
+            }}><span className="path-token-label">{children}</span></span>;
+        }
       }
       const { url, rest } = splitAutoLink(href, children);
       const isUrl = /^(https?:\/\/|mailto:)/i.test(url);

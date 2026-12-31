@@ -362,6 +362,45 @@ function Sharing() {
     </>
   );
 }
+type PhoneStatus = { available: boolean; selected?: string; interfaces: string[]; running: boolean; devices: string[]; error?: string };
+function PhoneGateway() {
+  const [status, setStatus] = useState<PhoneStatus>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [confirm, setConfirm] = useState('');
+  async function update(operation = 'status', value = '') {
+    setBusy(true);
+    try {
+      setStatus(await action('phone_gateway', {operation, value}));
+      setConfirm(''); setError('');
+    } catch { setError('无法读取或更新手机网关，请检查本机权限。'); }
+    finally { setBusy(false); }
+  }
+  useEffect(() => { void update(); }, []);
+  useEffect(() => {
+    if (!status?.selected || status.running || status.error || busy || error) return;
+    const timer = setTimeout(() => void update(), 1500);
+    return () => clearTimeout(timer);
+  }, [status, busy, error]);
+  if (!status?.available) return error ? <p role="alert">{error}</p> : null;
+  return <div className="dev-card">
+    <div className="dev-line">
+      <div><b>手机网络网关</b><small>{status.selected ? `${status.selected} · ${status.running ? '监听中' : status.error ? '已停止' : '启动中'}` : '默认关闭 · 仅在可信局域网使用'}</small></div>
+      <button disabled={busy} onClick={() => update()}>刷新</button>
+      {status.selected && <button disabled={busy} onClick={() => update('disable')}>关闭并取消自启</button>}
+    </div>
+    {!status.selected && <>
+      <p>需要 Python 3.11+ 和本机已认证的 SOCKS5 端口映射。先在 macOS「钥匙串访问」中新建密码项目：名称 ChatCode VPN，账户 proxy，密码填上游代理密码。</p>
+      <div className="dev-line">{status.interfaces.length ? status.interfaces.map(ip => <button key={ip} disabled={busy} onClick={() => setConfirm(ip)}>选择 {ip}</button>) : '没有可用的私网接口'}</div>
+      {confirm && <div className="dev-confirm"><span>允许随 ChatCode 启动，在 {confirm} 监听 TCP 18443？只允许本人手机配对。不要在公共网络使用。</span>
+        <button onClick={() => setConfirm('')}>取消</button><button className="primary" disabled={busy} onClick={() => update('enable', confirm)}>确认开启</button></div>}
+    </>}
+    {status.running && <p>在 TT Center → 网络加速 · VPN 请求配对，核对两端校验码。授权后刷新此处查看设备。</p>}
+    {(error || status.error) && <p role="alert">{error || status.error}</p>}
+    {status.devices.map(id => <div key={id} className="dev-line"><div>已授权手机 · {id}</div><button disabled={busy} onClick={() => update('revoke', id)}>撤销授权</button></div>)}
+  </div>;
+}
+
 export function Devices({ edit }: { edit: Edit }) {
   const { t } = useTranslation(),
     { state } = useStore();
@@ -388,7 +427,7 @@ export function Devices({ edit }: { edit: Edit }) {
         )}
       </div>
       {sharing ? (
-        <Sharing />
+        <><Sharing /><PhoneGateway /></>
       ) : (
         <>
           {!state.sshHosts.length && <p>{t("添加 SSH 设备后，可使用远程模型处理本机项目。")}</p>}

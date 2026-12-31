@@ -72,9 +72,10 @@ function check(stage, app) {
   if (stage === "pre") {
     const config = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json"));
     if (config.build.frontendDist !== "../dist" || config.bundle.externalBin ||
-        JSON.stringify(config.bundle.resources) !== JSON.stringify(["resources/sidecar.mjs","resources/device-proxy.cjs","resources/node","resources/npm"]))
+        JSON.stringify(config.bundle.resources) !== JSON.stringify(["resources/sidecar.mjs","resources/device-proxy.cjs","resources/gateway.py","resources/node","resources/npm"]))
       throw new Error("打包资源清单变化，请先审核隐私检查范围");
     scan("sidecar/device-proxy.cjs");
+    scan("scripts/tt-vpn/gateway.py");
     scan("public");
     scan("index.html");
     scan("src-tauri/tauri.conf.json");

@@ -10,6 +10,7 @@
 //   host 发：{t:"to_app", cid, data}（回单个手机）/ {t:"broadcast", data}（回全部）
 // 本桥只用 to_app（每条 sidecar 输出按 cid 精确回程；广播场景 sidecar 已逐 client 各发一份）。
 import { WebSocket } from "ws";
+import { createLan } from "./relay-lan.mjs";
 import os from "os";
 
 export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, getActiveSessions }) {
@@ -31,36 +32,55 @@ export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, 
   let lastActivityAt = 0; // activity 上报节流
   const locals = new Map(); // cid -> { ws, queue: string[] }
 
-  function closeAllLocals() {
-    for (const { ws } of locals.values()) { try { ws.close(); } catch {} }
-    locals.clear();
+  const lan = HOST_URL.startsWith("wss://") ? createLan(relaySend, toLocal, NAME) : null;
+  function closeLocal(cid) {
+    const e = locals.get(cid);
+    if (!e) return;
+    locals.delete(cid);
+    e.closed = true;
+    clearTimeout(e.timer);
+    e.direct?.ws.terminate();
+    e.ws?.close();
   }
+  function closeAllLocals() { for (const cid of locals.keys()) closeLocal(cid); }
 
-  // 为某个手机会话开一条本地 ws；本地未 OPEN 前发来的消息先排队
-  function openLocal(cid) {
+  function openLocal(cid, wifi) {
     if (locals.has(cid)) return;
-    const entry = { ws: null, queue: [] };
+    const entry = { ws: null, queue: [], start() {
+      if (!entry.closed && !entry.ws) startLocal(cid, entry);
+    } };
     locals.set(cid, entry);
+    // 给直连一次短暂的抢先机会，让第一份 index 也走本地；旧端不等待。
+    if (wifi && lan) {
+      entry.timer = setTimeout(entry.start, 1200);
+      lan.offer(cid, entry);
+    } else entry.start();
+  }
+  function startLocal(cid, entry) {
     const lws = new WebSocket(LOCAL_URL);
     entry.ws = lws;
     lws.on("open", () => {
       for (const s of entry.queue.splice(0)) { try { lws.send(s); } catch {} }
     });
-    // sidecar → 手机：把本地 ws 的每条输出裹成 to_app 回给 relay
+    // 两条路径共用同一个本地 ws，切换时不重复订阅或重发指令。
     lws.on("message", (buf) => {
       let data; try { data = JSON.parse(buf.toString()); } catch { return; }
-      relaySend({ t: "to_app", cid, data });
+      if (entry.closed) return;
+      if (entry.direct?.ws.readyState === 1) {
+        try { entry.direct.send({ data }); } catch { entry.direct.ws.terminate(); }
+      } else relaySend({ t: "to_app", cid, data });
       // 多 host 路由:有 SDK 轮就说明本会话活跃,上报当前活跃集合(节流,侧车逐 client 各发一份,会重复)
       if (data?.type === "sdk" && data.message) {
         const now = Date.now();
         if (now - lastActivityAt > 5000) { lastActivityAt = now; relaySend({ t: "activity", sessions: (getActiveSessions?.() ?? []) }); }
       }
     });
-    lws.on("close", () => { if (locals.get(cid) === entry) locals.delete(cid); });
+    lws.on("close", () => { if (locals.get(cid) === entry) closeLocal(cid); });
     lws.on("error", (e) => log(`本地 ws 出错 cid=${cid}:`, e.message));
   }
 
   function toLocal(cid, data) {
+    if (!data || typeof data !== "object" || Array.isArray(data)) return;
     if (["cli_update","device_action","worker_settings","project_models","allow_project_session"].includes(data?.type)) return; // 全局 CLI 更新只允许在本机界面发起。
     if (data?.type === "set_model") data.fromRelay = true;
     if (data?.projectPreset !== undefined) delete data.projectPreset; // 仅桌面可在创建或切换模型时授权
@@ -91,12 +111,13 @@ export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, 
       alive = false;
       try { ws.ping(); } catch {}
     }, beatMs);
-    ws.on("open", () => { retry = 0; log(`已连上 relay（host 在线，机器名=${NAME}）`); relaySend({ t: "hello", id: ID, name: NAME, sessions: (getActiveSessions?.() ?? []) }); });
+    ws.on("open", () => { retry = 0; log(`已连上 relay（host 在线，机器名=${NAME}）`); relaySend({ t: "hello", id: ID, name: NAME, sessions: (getActiveSessions?.() ?? []) }); lan?.publish(); });
     ws.on("message", (buf) => {
       let m; try { m = JSON.parse(buf.toString()); } catch { return; }
-      if (m.t === "app_open") openLocal(m.cid);
+      if (m.t === "app_open") openLocal(m.cid, m.wifi);
+      else if (m.t === "app_msg" && m.data?.__lan) lan?.offer(m.cid, locals.get(m.cid));
       else if (m.t === "app_msg") toLocal(m.cid, m.data);
-      else if (m.t === "app_close") { const e = locals.get(m.cid); if (e) { try { e.ws.close(); } catch {} locals.delete(m.cid); } }
+      else if (m.t === "app_close") closeLocal(m.cid);
     });
     ws.on("close", () => {
       clearInterval(beat);   // 漏了就是每条死连接留一个定时器,还会 ping 已关闭的 ws
@@ -111,5 +132,5 @@ export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, 
   }
 
   connect();
-  return { stop() { stopped = true; clearTimeout(reconnectAt); try { relay?.close(); } catch {} closeAllLocals(); } };
+  return { stop() { stopped = true; lan?.stop(); clearTimeout(reconnectAt); try { relay?.close(); } catch {} closeAllLocals(); } };
 }

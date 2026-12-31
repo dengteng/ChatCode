@@ -455,6 +455,11 @@ async fn open_path(path: String, cwd: Option<String>) -> Result<(), String> {
 async fn reveal_path(path: String, cwd: Option<String>) -> Result<(), String> {
     let resolved = resolve_path(&path, cwd.as_deref());
     let p = std::path::Path::new(&resolved);
+    // Explicit directory URLs point inside the folder. Never pass an arbitrary
+    // Markdown target to the default application (in particular .app bundles).
+    if resolved.ends_with('/') && p.is_dir() && p.extension().is_none() {
+        return run_open(vec!["-a".into(), "Finder".into(), resolved]).await;
+    }
     if p.exists() {
         return run_open(vec!["-R".into(), resolved]).await;
     }

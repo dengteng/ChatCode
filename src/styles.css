@@ -1282,6 +1282,7 @@ code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12.5px; }
 .agent-message { width: 100%; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border)); color: var(--text); cursor: pointer; text-align: left; }
 .agent-message:hover { border-color: var(--accent); }
 .agent-message .md { pointer-events: none; }
+.agent-message .md .path-token { pointer-events: auto; }
 /* 对话里的文件路径和 URL 点击后打开操作菜单。 */
 .path-token { cursor: pointer; }
 .path-token > .path-token-label {

@@ -22,11 +22,15 @@ def fingerprint(root):
     return hashlib.sha256(der).hexdigest()
 
 
-def pair(root, address):
+def ensure_cert(root):
     key, cert = root / 'key.pem', root / 'cert.pem'
     if not key.exists() and not cert.exists():
-        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
-                        '-nodes', '-days', '365', '-subj', '/CN=TT VPN', '-keyout', key, '-out', cert], check=True)
+        subprocess.run(['/usr/bin/openssl' if sys.platform == 'darwin' else 'openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+                        '-pkeyopt', 'ec_param_enc:named_curve', '-sha256', '-nodes', '-days', '365', '-subj', '/CN=TT VPN', '-keyout', key, '-out', cert], check=True)
+
+
+def pair(root, address):
+    ensure_cert(root)
     token = secrets.token_hex(32)
     device = secrets.token_hex(8)
     (root / device).write_text(hashlib.sha256(token.encode()).hexdigest())
@@ -81,6 +85,7 @@ class Gateway:
     def __init__(self, root, password, socks_port=1080):
         self.root, self.password, self.socks_port = root, password, socks_port
         self.active = {}
+        self.network = None
 
     def revoke(self, device):
         for task, owner in list(self.active.items()):
@@ -89,6 +94,9 @@ class Gateway:
 
     async def handle(self, reader, writer):
         task = aio.current_task()
+        if self.network and ipaddress.ip_address(writer.get_extra_info('peername')[0]) not in self.network:
+            writer.close()
+            return
         if len(self.active) >= 96:
             writer.close()
             return
@@ -145,8 +153,44 @@ class Gateway:
                         self.revoke(device)
 
 
+async def managed(address):
+    # The parent supplies only a private interface. Never copy the upstream password into Node.
+    interface = ipaddress.IPv4Interface(address)
+    if not any(interface.network.subnet_of(ipaddress.ip_network(block)) for block in
+               ('192.168.0.0/16', '172.16.0.0/12', '10.0.0.0/8')):
+        return
+    if sys.version_info < (3, 11):
+        return
+    password = subprocess.check_output(['/usr/bin/security', 'find-generic-password', '-s',
+                                        'ChatCode VPN', '-a', 'proxy', '-w'], timeout=35).strip()
+    if not re.fullmatch(b'[0-9a-f]{48}', password):
+        return
+    root = ROOT / 'chatcode'
+    root.mkdir(mode=0o700, exist_ok=True)
+    ensure_cert(root)
+    gateway = Gateway(root, password)
+    gateway.network = interface.network
+    pipe = aio.StreamReader()
+    await aio.get_running_loop().connect_read_pipe(lambda: aio.StreamReaderProtocol(pipe), sys.stdin.buffer)
+    async with await gateway.listen(str(interface.ip)):
+        print(fingerprint(root), flush=True)
+        # EOF also stops forwarding when ChatCode crashes or is killed.
+        while True:
+            try:
+                if not await aio.wait_for(pipe.read(1), 1):
+                    return
+            except TimeoutError:
+                for device in set(gateway.active.values()):
+                    if device and not (root / device).exists():
+                        gateway.revoke(device)
+
+
 def main():
     os.umask(0o077)
+    if len(sys.argv) == 3 and sys.argv[1] == 'managed':
+        ROOT.mkdir(mode=0o700, exist_ok=True)
+        aio.run(managed(sys.argv[2]))
+        return
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['pair', 'serve', 'revoke'])
     parser.add_argument('target', help='Mac LAN IPv4 or device ID for revoke')

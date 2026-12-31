@@ -45,6 +45,7 @@
     "resources": [
       "resources/sidecar.mjs",
       "resources/device-proxy.cjs",
+      "resources/gateway.py",
       "resources/node",
       "resources/npm"
     ]

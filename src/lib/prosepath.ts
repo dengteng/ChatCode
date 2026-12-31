@@ -83,3 +83,24 @@ export const rehypeProsePaths = (ok: (raw: string) => boolean) => () => (tree: a
   };
   walk(tree);
 };
+
+// Markdown links only, before rehypeRaw + sanitize. Never allow file: as a
+// WebView protocol (including images), or turn network shares into local paths.
+export const rehypeLocalFiles = () => (tree: any) => {
+  const visit = (node: any) => {
+    if (node.tagName === "a") {
+      const href = node.properties?.href;
+      if (typeof href === "string" && /^file:\/\/(?:localhost)?\/(?!\/)/i.test(href)) {
+        try {
+          const { pathname, host } = new URL(href);
+          const path = decodeURIComponent(pathname);
+          if (!host && path.startsWith("/") && !path.startsWith("//") && !/[\x00-\x1f\x7f\\]/.test(path)) {
+            node.properties.href = pathname;
+          }
+        } catch { /* leave malformed URLs for the sanitizer to remove */ }
+      }
+    }
+    node.children?.forEach(visit);
+  };
+  visit(tree);
+};
