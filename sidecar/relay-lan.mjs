@@ -1,6 +1,7 @@
 // LAN 只承载已由 relay 授权的 cid。每个接口、每次尝试独立一次性密钥，
 // 经 WSS 下发；局域网只见随机票号和按方向、序号认证的密文，不见登录凭据。
 import { gatewayRequest } from './phone-gateway.mjs';
+import { lanFileSender } from './workfiles.mjs';
 import os from 'node:os';
 import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import { WebSocketServer } from 'ws';
@@ -13,7 +14,7 @@ function nonce(direction, n) {
   return b;
 }
 
-export function createLan(sendRelay, receive, name) {
+export function createLan(sendRelay, receive, name, workRoot) {
   const interfaces = new Map(), tickets = new Map();
   const fingerprint = randomBytes(24).toString('hex');
   const endpoints = () => [...interfaces].flatMap(([ip, server]) => {
@@ -24,15 +25,17 @@ export function createLan(sendRelay, receive, name) {
 
   function accept(ws, server) {
     let ticket, rx = 0, tx = 0;
+    const files = lanFileSender(workRoot, send);
     const timer = setTimeout(() => ws.terminate(), 4000);
     ws.on('error', () => ws.terminate());
     ws.on('close', () => {
+      files.close();
       clearTimeout(timer);
       if (ticket?.entry.direct?.ws === ws) ticket.entry.direct = null;
     });
     function send(data) {
       const cipher = createCipheriv('chacha20-poly1305', ticket.key, nonce(1, tx++), { authTagLength: 16 });
-      ws.send(Buffer.concat([cipher.update(JSON.stringify(data)), cipher.final(), cipher.getAuthTag()]).toString('base64'));
+      ws.send(Buffer.concat([cipher.update(Buffer.isBuffer(data) ? data : JSON.stringify(data)), cipher.final(), cipher.getAuthTag()]).toString('base64'));
     }
     ws.on('message', raw => {
       try {
@@ -43,7 +46,7 @@ export function createLan(sendRelay, receive, name) {
           if (!found || found.server !== server || found.until < Date.now()) return ws.terminate();
           tickets.delete(id);
           ticket = found;
-          return send({ ready: true });
+          return send({ ready: true, files: workRoot ? 1 : 0 });
         }
         const { entry, cid, key, id } = ticket;
         const bytes = Buffer.from(raw.toString(), 'base64');
@@ -59,6 +62,7 @@ export function createLan(sendRelay, receive, name) {
           entry.start();
         } else if (entry.direct?.ws === ws && !entry.closed) {
           if (m.ping) send({ pong: m.ping });
+          else if (m.file) files.pull(m.file).catch(() => ws.terminate());
           else if (m.gateway) {
             const alive = () => !entry.closed && entry.direct?.ws === ws && ws.readyState === 1;
             gatewayRequest(m.gateway, server.address().address, alive).then(result => {

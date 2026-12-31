@@ -13,7 +13,7 @@ import { WebSocket } from "ws";
 import { createLan } from "./relay-lan.mjs";
 import os from "os";
 
-export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, getActiveSessions }) {
+export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, getActiveSessions, workRoot }) {
   const HOST_URL = `${relayUrl.replace(/\/$/, "")}/host?token=${encodeURIComponent(hostToken)}`;
   // 回连本机 sidecar 也得带握手令牌(同一进程,直接读 env;没设 = 开发模式,不校验)
   const LOCAL_URL = `ws://127.0.0.1:${port}`
@@ -32,7 +32,7 @@ export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, 
   let lastActivityAt = 0; // activity 上报节流
   const locals = new Map(); // cid -> { ws, queue: string[] }
 
-  const lan = HOST_URL.startsWith("wss://") ? createLan(relaySend, toLocal, NAME) : null;
+  const lan = HOST_URL.startsWith("wss://") ? createLan(relaySend, toLocal, NAME, workRoot) : null;
   function closeLocal(cid) {
     const e = locals.get(cid);
     if (!e) return;

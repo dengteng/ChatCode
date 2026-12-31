@@ -3851,7 +3851,7 @@ if (process.env.CHAT_CODE_RELAY_URL && process.env.CHAT_CODE_HOST_TOKEN) {
   if (!st0.hostId) { st0.hostId = crypto.randomUUID(); try { saveSettings(st0); } catch {} }
   import("./relay-bridge.mjs")
     .then((m) => m.startRelayBridge({
-      port: PORT,
+      port: PORT, workRoot,
       relayUrl: process.env.CHAT_CODE_RELAY_URL,
       hostToken: process.env.CHAT_CODE_HOST_TOKEN,
       hostId: st0.hostId,
@@ -4148,7 +4148,7 @@ wss.on("connection", (ws, req) => {
         const reply = (r) => send(ws, { type: m.type, reqId: m.reqId, ...r });
         try {
           // 用会话的项目目录(不用 resolveCwd:它认终端 cd 过的位置,会话不存在还退回家目录)
-          const root = loadIndex().find((e) => e.id === m.sessionId)?.cwd || sessions.get(m.sessionId)?.agentCwd;
+          const root = workRoot(m.sessionId);
           if (!root) { reply({ ok: false, error: "会话不存在" }); break; }
           if (m.type === "fs_list") { reply({ ok: true, ...listDir(root, m.path) }); break; }
           const { CHAT_CODE_RELAY_URL: relayUrl, CHAT_CODE_HOST_TOKEN: hostToken } = process.env;
@@ -5090,3 +5090,9 @@ wss.on("connection", (ws, req) => {
     console.error(`[slow] ${new Date().toISOString()} ws ${t} 同步处理 ${ms}ms`);
   });
 });
+
+// Only the session project, never the terminal cwd or a fallback home directory.
+function workRoot(id) {
+  if (typeof id !== 'string' || !id) return;
+  return loadIndex().find(e => e.id === id)?.cwd || sessions.get(id)?.agentCwd;
+}

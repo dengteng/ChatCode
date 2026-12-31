@@ -5,7 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { listDir, resolveIn, sendFile, isSecret } from "./workfiles.mjs";
+import { listDir, resolveIn, sendFile, isSecret, lanFileSender } from "./workfiles.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wf-"));
 const root = path.join(tmp, "proj"), out = path.join(tmp, "outside");
@@ -52,5 +52,38 @@ assert.deepEqual(got[0], { url: `/stash/${r.id}`, auth: "Bearer hk", name: "a.ts
 await assert.rejects(sendFile(root, "README.md", { relayUrl, hostToken: "bad" }), /HTTP 401/);
 assert.throws(() => sendFile(root, "src", { relayUrl, hostToken: "hk" }), /不是文件/);
 relay.close();
+
+// LAN: bounded, sequential blocks; no file data for invalid sessions or paths.
+let reply;
+const sender = lanFileSender(id => id === 'session' && root, data => { reply = data; });
+const pull = (path, offset = 0, sessionId = 'session') => sender.pull({ id: 1, path, offset, sessionId });
+for (const file of ['.env', 'link-out/x.txt', '../outside/x.txt', 'src']) {
+  await pull(file);
+  assert.ok(reply.fileError);
+}
+await pull('README.md', 0, 'unknown');
+assert.match(reply.fileError, /会话不存在/);
+const binary = Buffer.alloc(300001, 0xff);
+fs.writeFileSync(path.join(root, 'a b.apk'), binary);
+let pos = 0;
+while (pos < binary.length) {
+  await pull('a b.apk', pos);
+  assert.equal(reply[0], 0);
+  assert.equal(reply.readUInt32BE(1), 1);
+  assert.equal(reply.readUInt32BE(5), pos);
+  assert.equal(reply.readUInt32BE(9), binary.length);
+  assert.ok(reply.length > 13 && reply.length <= 13 + 128 * 1024);
+  assert.deepEqual(reply.subarray(13), binary.subarray(pos, pos + reply.length - 13));
+  pos += reply.length - 13;
+}
+await pull('a b.apk');
+await pull('a b.apk', 1);
+assert.match(reply.fileError, /顺序/);
+await pull('a b.apk');
+await sender.pull({ id: 1, cancel: true });
+fs.writeFileSync(path.join(root, 'empty'), '');
+await pull('empty');
+assert.equal(reply.length, 13);
+sender.close();
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log("workfiles ok");
