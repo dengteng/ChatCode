@@ -45,21 +45,6 @@
   纯前端样式、文案改动不涉及模型调用的，可以只跑一次默认冒烟，或者跳过，但要在回复里说明。
 - 欠费、限流（429）脚本会立即判失败并打印原因，这算厂商账户问题，不算功能回归；回复里写明哪家没测成。
 
-## 产品介绍图出完就上传（重要）
-- 用 `product-intro-pic` skill 出完一期图后**自动上传**，不用等用户开口：
-  ```sh
-  node scripts/publish-pics.mjs           # 传全部期(未改动的自动跳过)
-  node scripts/publish-pics.mjs 13-功能特性横版   # 只传这一期
-  node scripts/publish-pics.mjs drop chatcode/12-   # 标删一批(前缀匹配)
-  ```
-- 「上传」= 复制进本机 Obsidian 库 `~/Obsidian Vault/Obsidian Vault/chatcode/<期目录>/<文件>`
-  （`scripts/obsidian-vault.mjs`，`OBSIDIAN_VAULT_DIR` 可覆盖），Fast Note Sync 插件同步到 NAS 和手机。
-  Mac 上 Obsidian 得开着才会同步。2026-09-14 之前是经 public-services 的 `/api/vault` 传到 tt center，
-  知识库搬到 Obsidian 后废弃，`vault.mjs` 和登录凭据都不要了。
-  **前缀只留一层 `chatcode/`**，和 tt-center-app 的 `publish-apk.mjs`（`packages/tt-center-app/`）同一套。
-- 增量靠 `out/.published.json` 记 `mtime:size`，跟着产物走、在 `.gitignore` 里。
-  图改了重跑即可，不会全量重传。
-
 ## 项目记忆跨电脑同步
 - 记忆 tab 的「跨电脑同步…」：把记忆并进 `<根目录>/<项目名>/`，再往项目
   `.claude/settings.local.json` 写 Claude Code 原生的 `autoMemoryDirectory`（`src/memory.ts` 的 `syncMemoryTo`）。
