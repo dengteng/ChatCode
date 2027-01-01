@@ -6,7 +6,7 @@ import { runCompactBacklog } from "./compact-backlog.mjs";
 import { createWorktree, finishWorktree } from "./workspace.mjs";
 import { gitProxySettings, systemGitProxy, gitEnv, gitNetworkCommand } from "./git-network.mjs";
 import { runtimeFor, createProjectRuntime } from "./agent-runtime.mjs";
-import { openProject } from "./project-runtime.mjs";
+import { openProject, projectCommitText } from "./project-runtime.mjs";
 import { projectHost } from "./providers.mjs";
 import { createWorker, workerTransport } from "./remote-worker.mjs";
 import { WebSocketServer } from "ws";
@@ -1309,7 +1309,7 @@ async function dirtyFiles(root) {
 // 范围和提交命令 `git add -A` 一致 = HEAD 到工作区 + 未跟踪文件。走用量探针的 side_question:不跑工具、不进任何会话。
 // ponytail: diff 超过 BUDGET 直接截断,模型只看到 stat + 前半截;真要覆盖巨型改动再改成分文件摘要。
 // hints = 各轮小结拼成的初稿(弹窗打开时自动去重那条路):只借它的意图和措辞,内容以 diff 为准
-async function aiCommitMessage(cwd, hints, modelValue) {
+async function aiCommitMessage(cwd, hints, modelValue, sessionId) {
   const root = await repoRoot(cwd);
   const BUDGET = 40000;
   const [stat, diff, untracked] = await Promise.all([
@@ -1332,7 +1332,7 @@ async function aiCommitMessage(cwd, hints, modelValue) {
       + "只借它理解意图和措辞:重复的合成一条,diff 里看不出的丢掉,被后来改掉的按最终代码写。\n"
       + `${String(hints).slice(0, 4000)}\n\n` : "")
     + `## 改动统计\n${stat.stdout}${newFiles.length ? `新文件:\n${newFiles.join("\n")}\n` : ""}\n## 改动内容\n${body.slice(0, BUDGET)}`;
-  const r = await askModel(modelValue, prompt);
+  const r = await askModel(modelValue, prompt, sessionId);
   // 第三方模型会夹带带命名空间的私有标记(如 grok 的 <grok:render type="render_inline_citation">…</grok:render>),整段剥掉
   const text = String(r?.response ?? "").trim().replace(/^```\w*\n?|\n?```$/g, "")
     .replace(/<([a-z]+:[\w-]+)\b[^>]*>[\s\S]*?<\/\1>/gi, "").replace(/<\/?[a-z]+:[\w-]+\b[^>]*\/?>/gi, "").trim();
@@ -1346,11 +1346,19 @@ const sessionModel = (id) => loadIndex().find((e) => e.id === id)?.model;
 // 都不带会话上下文:借会话进程的 side_question 会带上整段对话,模型会把聊过、却不在 diff 里的事也写进去。
 // claude:借用量探针(从不收 prompt,上下文是空的);ChatGPT:起一次性 codex,只读跑一轮;
 // 其余第三方:直接 POST 它的 Anthropic 兼容端点(openai 传输的几家走本地代理,同一个口)。返回 { response }。
-async function askModel(modelValue, prompt) {
+async function askModel(modelValue, prompt, sessionId) {
   if (!routeAvailable(modelValue, loadSettings())) throw new Error(tr("渠道或模型不可用，请重新选择"));
+  const hostId = projectHost(modelValue);
+  if (hostId) {
+    const host = loadSshHosts().find(h => h.id === hostId);
+    if (!host) throw Error(tr("渠道或模型不可用，请重新选择"));
+    const sess = sessions.get(sessionId);
+    const peer = (sess?.projectModel === modelValue && sess.projectPeer) || projectPolicies.get(sessionId)?.peer;
+    const response = await projectCommitText(() => workerTransport(host, safeEnv(), true), modelArg(modelValue), prompt, peer);
+    return { response };
+  }
   if (isCodex(modelValue)) {
     // shortcut: 超时只是不再等,codex 子进程跑完这一轮自己退;真卡住要杀再给 codexQuery 加 close
-    if (projectHost(modelValue)) throw Error("远程模型仅支持主会话");
     const q = codexQuery({
       prompt: (async function* () { yield { type: "user", message: { role: "user", content: [{ type: "text", text: prompt }] } }; })(),
       options: { cwd: os.tmpdir(), model: modelArg(modelValue), permissionMode: "plan", env: agentEnv() },
@@ -4193,7 +4201,7 @@ wss.on("connection", (ws, req) => {
         (async () => {
           const cwd = resolveCwd(m.sessionId);
           if (m.ai) {
-            const message = await aiCommitMessage(cwd, typeof m.hints === "string" ? m.hints : undefined, sessionModel(m.sessionId));
+            const message = await aiCommitMessage(cwd, typeof m.hints === "string" ? m.hints : undefined, sessionModel(m.sessionId), m.sessionId);
             return reply({ ok: true, message });
           }
           const result = await buildCommitMessage(cwd, m.sessionId, !!m.force, (message) => {

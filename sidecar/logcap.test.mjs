@@ -30,4 +30,9 @@ const long = "x".repeat(LOG_TEXT_CAP + 500);
   assert.equal(capToolResults({ type: "system", subtype: "init" }).subtype, "init");
 }
 
+const capped = capText(`##PROGRESS 1/2 开始\n${long}\n##PROGRESS 2/2 完成\n##PROGRESS 3/4 说明`);
+assert.ok(capped.endsWith("\n##PROGRESS 3/4"));
+assert.ok(!capped.includes("2/2") && !capped.includes("说明"));
+assert.ok(capText(`${long}\r##PROGRESS 42 项`).endsWith("\n##PROGRESS 42"));
+assert.ok(!capText(`${long}\necho ##PROGRESS 2/2`).includes("##PROGRESS"));
 console.log("logcap ok");

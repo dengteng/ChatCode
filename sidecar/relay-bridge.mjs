@@ -12,6 +12,20 @@
 import { WebSocket } from "ws";
 import { createLan } from "./relay-lan.mjs";
 import os from "os";
+import { execFileSync } from "node:child_process";
+
+// macOS 的 hostname 可能随 Wi-Fi 反查变成 bogon。沿用 Bonjour 名，匹配手机已有记录。
+function defaultHostName() {
+  if (process.platform === "darwin") {
+    try {
+      const local = execFileSync("/usr/sbin/scutil", ["--get", "LocalHostName"], {
+        encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (local) return `${local}.local`;
+    } catch { /* 未设置或 scutil 不可用，沿用系统名 */ }
+  }
+  return os.hostname();
+}
 
 export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, getActiveSessions, workRoot }) {
   const HOST_URL = `${relayUrl.replace(/\/$/, "")}/host?token=${encodeURIComponent(hostToken)}`;
@@ -19,7 +33,7 @@ export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, 
   const LOCAL_URL = `ws://127.0.0.1:${port}`
     + (process.env.CHAT_CODE_TOKEN ? `?token=${encodeURIComponent(process.env.CHAT_CODE_TOKEN)}` : "");
   // 手机端用来区分「当前连的是哪台电脑」。优先用显式配的名字，否则用机器名。
-  const NAME = hostName || process.env.CHAT_CODE_HOST_NAME || os.hostname();
+  const NAME = hostName || process.env.CHAT_CODE_HOST_NAME || defaultHostName();
   // 稳定机器 id(生成方:server.mjs 落盘 settings.json)。relay 按它去重 —— 机器名会被 macOS 网络环境改,
   // 按名字注册会把同一台记成多台;id 不变,名字只当显示用。没传就退回名字(旧 sidecar 行为)。
   const ID = hostId || NAME;

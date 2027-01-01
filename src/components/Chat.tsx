@@ -1222,7 +1222,7 @@ export function Chat({ session, onToggleInfo, onSearch, onShowTurn, onOpenSettin
           </div>}
         </div>
         <div className="topbar-right" data-tauri-drag-region>
-          {session.todos.length > 0 && (
+          {(session.status === "running" || waitingBg) && session.todos.length > 0 && (
             <span className="progress" data-tauri-drag-region title={session.todos.map((t) => `${t.status === "completed" ? "✅" : t.status === "in_progress" ? "▶" : "○"} ${t.content}`).join("\n")}>
               {t("任务 {{done}}/{{total}}", { done: doneCount, total: session.todos.length })}
               <progress value={doneCount} max={session.todos.length} />
@@ -1795,8 +1795,9 @@ const AgentTurnCard = memo(function AgentTurnCard({ items, running, showFull, si
   }, [items]);
   // 待授权请求就地放在卡片内部,不另起一张卡。AskUserQuestion 改在输入框处强制作答,不塞进卡片。
   const pendingPerms = items.filter((it): it is Extract<TimelineItem, { kind: "permission" }> => it.kind === "permission" && !it.decision && it.toolName !== "AskUserQuestion");
-  const todos = useMemo(() => latestTodos(items, t), [items, t]);
-  const progress = useMemo(() => turnProgress(items, todos), [items, todos]);
+  const active = running || !!waiting;
+  const todos = useMemo(() => active ? latestTodos(items, t) : [], [active, items, t]);
+  const progress = useMemo(() => turnProgress(items, todos, active), [items, todos, active]);
   const fallback = items.find((it): it is Extract<TimelineItem, { kind: "fallback" }> => it.kind === "fallback");
   const now = useNow(running);
   // 本轮起点=组内首个动作。但请求还没通时(API 在退避重发)组里一个 item 都没有,

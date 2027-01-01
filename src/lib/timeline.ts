@@ -373,7 +373,9 @@ export type TurnProgress = Progress & { source: "plan" | "script" | "report"; no
 const REPORTED_PROGRESS = /^\s*(?:[-*]\s+)?(?:\*\*)?(?:当前进度|实时进度|本批进度|本批(?:已)?完成|(?:current |batch )?progress)\s*[:：]?\s*(\d{1,9})\s*\/\s*(\d{1,9})(?=$|[\s。.,，；;！!）)*：:])/i;
 const PROGRESS_WAIT = /^(?:剩余[^。\n]{0,50}。\s*)?([^。\n]{0,30}(?:冷却至|等待冷却|暂时阻塞)[^。\n]{0,45})(?:。|$)/m;
 
-export function turnProgress(items: TimelineItem[], todos: TodoRow[]): TurnProgress | null {
+export function turnProgress(items: TimelineItem[], todos: TodoRow[], active: boolean): TurnProgress | null {
+  // 最后一次采样不代表最终结果。已结算的轮次只显示结算状态，不重放进度条。
+  if (!active) return null;
   let script: Progress | null = null;
   let report: Progress | null = null;
   let note: string | undefined;

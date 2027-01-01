@@ -5,7 +5,7 @@
 // "代码长什么样",改个变量名就红,真算错了反倒不吭声。搬到 lib/ 就是为了换成下面这种真调用。
 import {
   aggregateRound, failedEdits, groupTurns, latestTodos, liveBgTasks, nextSteps, pendingBgTasks, permWaitMs, recheckOf,
-  turnCopyText, usedMemories, usedSkillsMcp, workFeed,
+  turnProgress, turnCopyText, usedMemories, usedSkillsMcp, workFeed,
 } from "./timeline";
 import type { TimelineItem } from "../types";
 
@@ -21,6 +21,14 @@ const eq = (got: unknown, want: unknown, name: string) => {
 };
 // 造 timeline 条目。字段随 kind 变,这里不较真类型,只要跑起来的形状对。
 const it = (o: any): TimelineItem => ({ ts: 0, ...o }) as TimelineItem;
+{
+  const items = [it({ kind: "tool", name: "Bash", result: "##PROGRESS 1/2 已生成签名包\n…(日志已截断)" })];
+  eq(turnProgress(items, [], true)?.pct, 50, "运行中保留进度");
+  eq(turnProgress(items, [], false), null, "历史记录不重放截断的脚本进度");
+  eq(turnProgress(items, [{ content: "检查", status: "pending" }], false), null, "结束后不显示未更新的计划");
+  eq(turnProgress([it({ kind: "agent_text", text: "当前进度 1/2" })], [], false), null, "结束后不重放口头进度");
+}
+
 const t = ((k: string, p?: any) => (p ? `${k}:${JSON.stringify(p)}` : k)) as any;
 
 // ---------- groupTurns:回合切分 ----------

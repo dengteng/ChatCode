@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createWorker, workerTransport } from "./remote-worker.mjs";
-import { executeLocal, projectQuery, openProject } from "./project-runtime.mjs";
+import { executeLocal, projectQuery, projectCommitText, openProject } from "./project-runtime.mjs";
 import { modelArg, providerOf, routeAvailable } from "./providers.mjs";
 import { createProjectRuntime, runtimeFor } from "./agent-runtime.mjs";
 
@@ -23,6 +23,11 @@ const fake = {
       applyFlagSettings: async () => {},
       async *[Symbol.asyncIterator]() {
         for await (const msg of prompt) {
+          if (msg.message.content[0].text === "diff") {
+            yield { type: "assistant", message: { content: [{ type: "text", text: "修改标题" }] } };
+            yield { type: "result", is_error: false };
+            continue;
+          }
           const r = await options.projectTool(msg.message.content[0].text);
           yield { type: "result", result: r.text, is_error: !r.success };
         }
@@ -81,6 +86,9 @@ try {
   if (!real) assert(results[2].is_error);
   assert(!fs.existsSync(cwd + "/denied"));
   if (!real) {
+    assert.equal(await projectCommitText(connect, model, "diff"), "修改标题");
+    await assert.rejects(projectCommitText(connect, model, "diff", "unexpected"), /身份/);
+    await assert.rejects(projectCommitText(connect, model, "touch forbidden"), /计划模式/);
     let sent = 0;
     const blocked = projectQuery({
       prompt: [{ message: { content: [{ type: "text", text: "touch forbidden" }] } }],
