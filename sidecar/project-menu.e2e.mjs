@@ -86,6 +86,8 @@ try {
   await new Promise((r) => setTimeout(r, 1500));
   ws = new WebSocket("ws://127.0.0.1:" + port + "/?token=" + key);
   const out = (m) => ws.send(JSON.stringify(m));
+  let revision, staleRejected = false, pendingResolved = false, pendingId;
+  const toggle = on => out({ type: "set_project_auto_approve", sessionId: sid, model: "worker:test/" + route, revision, on });
   let sid,
     requests = 0, granted = false, revoked = false,
     selected = false,
@@ -112,6 +114,7 @@ try {
       if (m.type === "session_created") {
         sid = m.sessionId;
         assert.equal(m.projectApproval, preset === "all" ? "worker:test/" + route : null);
+        if (preset === "all") out({ type: "reopen_session", sessionId: sid, choice: "full" });
         out({ type: "get_models", sessionId: sid });
         if (preset === "ask") {
           // Desktop supplies the default preset when changing routes; explicit ask wins.
@@ -131,14 +134,27 @@ try {
         assert.equal(preset, "all");
         requests++;
         assert([1, 2, 4].includes(turns), "unexpected approval request");
-        if (turns === 2 || turns === 4) {
+        if (turns === 2) {
+          pendingId = m.requestId;
+          assert(revision);
+          toggle(true);
+          return;
+        }
+        if (turns === 4) {
           out({ type: "allow_project_session", sessionId: sid, model: "worker:test/" + route });
           return;
         }
         out({ type: "permission_response", sessionId: sid, requestId: m.requestId, behavior: "allow" });
       }
       if (m.type === "sdk" && m.message.subtype === "init") selected = m.message.cwd === cwd;
+      if (m.type === "project_approval_error") {
+        assert.equal(turns, 1);
+        staleRejected = true;
+      }
+      if (m.type === "permission_resolved" && pendingId && m.requestId === pendingId)
+        pendingResolved = m.behavior === "allow";
       if (m.type === "project_approval") {
+        revision = m.revision;
         if (m.model) { granted = true; revoked = false; }
         else if (granted) revoked = true;
       }
@@ -168,7 +184,11 @@ try {
           return resolve();
         }
         if (turns === 1 || turns === 4) {
-          out({ type: "set_perm_mode", sessionId: sid, mode: "default" });
+          if (turns === 1) {
+            assert(revision);
+            toggle(false);
+            toggle(true); // replay against old revision must not re-enable
+          } else out({ type: "set_perm_mode", sessionId: sid, mode: "default" });
           // A stale confirmation for another model must not grant anything.
           out({ type: "allow_project_session", sessionId: sid, model: "worker:test/gpt-test" });
         }
@@ -193,6 +213,7 @@ try {
   ws.on("open", () => out({ type: "get_models", sessionId: "__home__", remoteRequest: "menu" }));
   await done;
   assert(granted && revoked && selected && stopped && asked);
+  assert(staleRejected && pendingResolved);
   assert.equal(requests, 3);
   await new Promise((r) => setTimeout(r, 1000));
   assert(listed);

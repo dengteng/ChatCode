@@ -32,7 +32,21 @@ export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, 
   let lastActivityAt = 0; // activity 上报节流
   const locals = new Map(); // cid -> { ws, queue: string[] }
 
-  const lan = HOST_URL.startsWith("wss://") ? createLan(relaySend, toLocal, NAME, workRoot) : null;
+  const lan = HOST_URL.startsWith("wss://") ? createLan(relaySend, toLocal, NAME, workRoot, {
+    open(cid, previous) {
+      // Preserve in-flight loopback requests on a late upgrade. A relay close
+      // can only tear down its old cid, not the new independent connection.
+      const entry = locals.get(previous);
+      if (!entry) return openLocal(cid, false, true);
+      locals.delete(previous);
+      clearTimeout(entry.timer);
+      entry.independent = true;
+      entry.cid = cid;
+      locals.set(cid, entry);
+      return entry;
+    },
+    close: closeLocal,
+  }) : null;
   function closeLocal(cid) {
     const e = locals.get(cid);
     if (!e) return;
@@ -42,15 +56,16 @@ export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, 
     e.direct?.ws.terminate();
     e.ws?.close();
   }
-  function closeAllLocals() { for (const cid of locals.keys()) closeLocal(cid); }
+  function closeAllLocals(all = false) { for (const [cid, e] of locals) if (all || !e.independent) closeLocal(cid); }
 
-  function openLocal(cid, wifi) {
+  function openLocal(cid, wifi, independent = false) {
     if (locals.has(cid)) return;
-    const entry = { ws: null, queue: [], start() {
-      if (!entry.closed && !entry.ws) startLocal(cid, entry);
+    const entry = { cid, independent, ws: null, queue: [], start() {
+      if (!entry.closed && !entry.ws) startLocal(entry.cid, entry);
     } };
     locals.set(cid, entry);
     // 给直连一次短暂的抢先机会，让第一份 index 也走本地；旧端不等待。
+    if (independent) return entry;
     if (wifi && lan) {
       entry.timer = setTimeout(entry.start, 1200);
       lan.offer(cid, entry);
@@ -68,14 +83,14 @@ export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, 
       if (entry.closed) return;
       if (entry.direct?.ws.readyState === 1) {
         try { entry.direct.send({ data }); } catch { entry.direct.ws.terminate(); }
-      } else relaySend({ t: "to_app", cid, data });
+      } else if (!entry.independent) relaySend({ t: "to_app", cid, data });
       // 多 host 路由:有 SDK 轮就说明本会话活跃,上报当前活跃集合(节流,侧车逐 client 各发一份,会重复)
       if (data?.type === "sdk" && data.message) {
         const now = Date.now();
         if (now - lastActivityAt > 5000) { lastActivityAt = now; relaySend({ t: "activity", sessions: (getActiveSessions?.() ?? []) }); }
       }
     });
-    lws.on("close", () => { if (locals.get(cid) === entry) closeLocal(cid); });
+    lws.on("close", () => { if (locals.get(entry.cid) === entry) closeLocal(entry.cid); });
     lws.on("error", (e) => log(`本地 ws 出错 cid=${cid}:`, e.message));
   }
 
@@ -114,6 +129,7 @@ export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, 
     ws.on("open", () => { retry = 0; log(`已连上 relay（host 在线，机器名=${NAME}）`); relaySend({ t: "hello", id: ID, name: NAME, sessions: (getActiveSessions?.() ?? []) }); lan?.publish(); });
     ws.on("message", (buf) => {
       let m; try { m = JSON.parse(buf.toString()); } catch { return; }
+      if (typeof m.cid === "string" && m.cid.startsWith("direct:")) return;
       if (m.t === "app_open") openLocal(m.cid, m.wifi);
       else if (m.t === "app_msg" && m.data?.__lan) lan?.offer(m.cid, locals.get(m.cid));
       else if (m.t === "app_msg") toLocal(m.cid, m.data);
@@ -132,5 +148,5 @@ export function startRelayBridge({ port, relayUrl, hostToken, hostName, hostId, 
   }
 
   connect();
-  return { stop() { stopped = true; lan?.stop(); clearTimeout(reconnectAt); try { relay?.close(); } catch {} closeAllLocals(); } };
+  return { stop() { stopped = true; lan?.stop(); clearTimeout(reconnectAt); try { relay?.close(); } catch {} closeAllLocals(true); } };
 }

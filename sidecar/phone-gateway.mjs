@@ -39,21 +39,49 @@ async function network(value) {
     const profile = stdout.split('\n').filter(l => /^\s*(server_identifier|router|domain_name_server|domain_name) \(/.test(l));
     const mac = os.networkInterfaces()[value.split(' ')[0]]?.find(r => r.family === 'IPv4')?.mac;
     const visible = id && !id.includes('redacted') ? id.trim() : '';
-    if (visible || (mac && profile.length >= 2)) return digest(JSON.stringify([value, visible, mac, profile]));
+    if (!interfaces().includes(value)) return;
+    if (visible || (mac && profile.length >= 2)) return {
+      legacy: digest(JSON.stringify([value, visible, mac, profile])),
+      key: digest(JSON.stringify([value.split(' ')[0], visible, mac, profile])),
+    };
   } catch { /* unverified networks are never shared */ }
 }
 function stop() {
   clearInterval(watch); clearTimeout(retry);
   child?.stdin.end(); child = pin = stats = undefined;
 }
+let candidate;
+function waitNetwork(found) {
+  stop(); candidate = found;
+  error = found ? '网络已更换，等待确认或返回已信任的网络' : '等待原网卡恢复可识别的私网连接';
+  retry = setTimeout(launch, 4000);
+}
 async function launch() {
   const current = config;
   if (!current || child) return;
-  const identity = await network(selected);
+  clearTimeout(retry);
+  const nic = selected.split(' ')[0];
+  const choices = interfaces().filter(v => v.startsWith(nic + ' '));
+  const value = choices.includes(selected) ? selected : choices.length === 1 ? choices[0] : undefined;
+  const identity = value && await network(value);
   if (config !== current || child) return;
   const args = destination(current.hostId);
-  if (!identity || identity !== current.network || !args || digest(JSON.stringify(args)) !== current.target) {
+  candidate = undefined;
+  if (!args || digest(JSON.stringify(args)) !== current.target) {
     error = '网络或 SSH 设备已改变，请关闭并重新选择'; return;
+  }
+  if (!identity) return waitNetwork();
+  const trusted = current.trusted || [];
+  if (!trusted.includes(identity.key) && current.network !== identity.legacy)
+    return waitNetwork({ value, key:identity.key });
+  if (!trusted.includes(identity.key) || selected !== value) {
+    const updated = { ...current, selected:value, trusted:[...new Set([...trusted, identity.key])] };
+    delete updated.network;
+    try { if (current.auto) fs.writeFileSync(flag, JSON.stringify(updated), {mode:0o600}); }
+    catch { error = '无法保存可信网络，请检查网关配置文件权限'; return; }
+    Object.assign(current, updated);
+    delete current.network;
+    selected = value;
   }
   error = '';
   const bundled = path.join(import.meta.dirname, 'gateway.py');
@@ -89,8 +117,10 @@ async function launch() {
     const id = await network(selected);
     if (child !== proc) return;
     const fresh = destination(current.hostId);
-    if (id !== current.network || !fresh || digest(JSON.stringify(fresh)) !== current.target) {
-      stop(); error = '网络或 SSH 设备已改变，已停止共享';
+    if (!fresh || digest(JSON.stringify(fresh)) !== current.target) {
+      stop(); error = 'SSH 设备已改变，已停止共享';
+    } else if (id?.key !== identity.key) {
+      stop(); await launch();
     }
   }, 3000);
 }
@@ -113,11 +143,19 @@ export async function manageGateway({ operation, value, hostId, auto }) {
     if (!identity) throw Error('无法确认网络身份，请选择可信的 DHCP 局域网');
     if (selected) throw Error('网关已开启');
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-    const settings = { selected:value, hostId, auto:!!auto, network:identity, target:digest(JSON.stringify(args)) };
+    const settings = { selected:value, hostId, auto:!!auto, trusted:[identity.key], target:digest(JSON.stringify(args)) };
     fs.rmSync(path.join(root, 'interface'), {force:true}); // disable legacy auto-start, keep pairings
     if (auto) fs.writeFileSync(flag, JSON.stringify(settings), { mode: 0o600, flag: 'wx' });
     config = settings; selected = value; attempts = 0; await launch();
+  } else if (operation === 'trust' && candidate && value === candidate.key) {
+    const approved = candidate;
+    const identity = await network(approved.value);
+    if (candidate?.key !== approved.key || identity?.key !== value) throw Error('网络已变化，请刷新后重新确认');
+    const updated = {...config, selected:approved.value, trusted:[...(config.trusted || []), value]};
+    if (config.auto) fs.writeFileSync(flag, JSON.stringify(updated), {mode:0o600});
+    stop(); candidate = undefined; config = updated; selected = approved.value; await launch();
   } else if (operation === 'disable') {
+    candidate = undefined;
     stop(); fs.rmSync(flag, { force: true }); config = selected = error = undefined;
   } else if (operation === 'reconnect' && selected) {
     stop(); attempts = 0; await launch();
@@ -125,7 +163,7 @@ export async function manageGateway({ operation, value, hostId, auto }) {
     fs.rmSync(path.join(root, value), { force: true });
   }
   const devices = fs.existsSync(root) ? fs.readdirSync(root).filter(d => device.test(d)) : [];
-  return { available:true, selected, hostId:config?.hostId, auto:config?.auto, stats, interfaces:interfaces(), devices, error, running:!!pin };
+  return { available:true, candidate, selected, hostId:config?.hostId, auto:config?.auto, stats, interfaces:interfaces(), devices, error, running:!!pin };
 }
 
 // Only called after encrypted LAN bind. Phone retains the secret; we receive only its hash.

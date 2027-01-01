@@ -3,6 +3,7 @@
 import { gatewayRequest } from './phone-gateway.mjs';
 import { lanFileSender } from './workfiles.mjs';
 import os from 'node:os';
+import dgram from 'node:dgram';
 import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 
@@ -14,7 +15,7 @@ function nonce(direction, n) {
   return b;
 }
 
-export function createLan(sendRelay, receive, name, workRoot) {
+export function createLan(sendRelay, receive, name, workRoot, local) {
   const interfaces = new Map(), tickets = new Map();
   const fingerprint = randomBytes(24).toString('hex');
   const endpoints = () => [...interfaces].flatMap(([ip, server]) => {
@@ -23,15 +24,32 @@ export function createLan(sendRelay, receive, name, workRoot) {
   });
   const publish = () => sendRelay({ t: 'lan_info', fingerprint, endpoints: endpoints() });
 
+  // Only encrypted bind acknowledgements carry resume tickets. One use, memory only,
+  // fixed deadline from the original WSS authorization, never extended by resuming.
+  const resumes = new Map();
+  function issue(until) {
+    const routes = endpoints().slice(0, 6).map(ep => {
+      const id = randomBytes(16).toString('hex'), key = randomBytes(32);
+      if (resumes.size >= 256) resumes.delete(resumes.keys().next().value);
+      resumes.set(id, { id, key, until, resume: true });
+      return { ...ep, id, key: key.toString('base64') };
+    });
+    return { name, fingerprint, routes, ttl: until - Date.now() };
+  }
+
   function accept(ws, server) {
-    let ticket, rx = 0, tx = 0;
+    let ticket, expiry, rx = 0, tx = 0;
     const files = lanFileSender(workRoot, send);
     const timer = setTimeout(() => ws.terminate(), 4000);
     ws.on('error', () => ws.terminate());
     ws.on('close', () => {
       files.close();
       clearTimeout(timer);
-      if (ticket?.entry.direct?.ws === ws) ticket.entry.direct = null;
+      clearTimeout(expiry);
+      if (ticket?.entry?.direct?.ws === ws) {
+        ticket.entry.direct = null;
+        if (ticket.entry.independent) local.close(ticket.cid);
+      }
     });
     function send(data) {
       const cipher = createCipheriv('chacha20-poly1305', ticket.key, nonce(1, tx++), { authTagLength: 16 });
@@ -42,11 +60,11 @@ export function createLan(sendRelay, receive, name, workRoot) {
         if (!ticket) {
           const id = raw.toString();
           if (id === 'probe') { ws.send(fingerprint); return ws.close(); }
-          const found = tickets.get(id);
-          if (!found || found.server !== server || found.until < Date.now()) return ws.terminate();
-          tickets.delete(id);
+          const found = tickets.get(id) || resumes.get(id);
+          if (!found || (!found.resume && found.server !== server) || found.until < Date.now()) return ws.terminate();
+          tickets.delete(id); resumes.delete(id);
           ticket = found;
-          return send({ ready: true, files: workRoot ? 1 : 0 });
+          return send({ ready: true, independent: !!local, files: workRoot ? 1 : 0 });
         }
         const { entry, cid, key, id } = ticket;
         const bytes = Buffer.from(raw.toString(), 'base64');
@@ -54,7 +72,19 @@ export function createLan(sendRelay, receive, name, workRoot) {
         cipher.setAuthTag(bytes.subarray(-16));
         const m = JSON.parse(Buffer.concat([cipher.update(bytes.subarray(0, -16)), cipher.final()]).toString());
         if (rx === 1) {
-          if (!m?.bind || entry.closed || entry.direct || ticket.until < Date.now()) return ws.terminate();
+          if (!m?.bind || entry?.closed || entry?.direct || ticket.until < Date.now()) return ws.terminate();
+          if (local && m.independent === true) {
+            clearTimeout(timer);
+            const until = ticket.resume ? ticket.until : Date.now() + 30 * 60_000;
+            ticket.cid = 'direct:' + randomBytes(16).toString('hex');
+            ticket.entry = local.open(ticket.cid, cid);
+            ticket.entry.direct = { ws, send };
+            expiry = setTimeout(() => ws.terminate(), until - Date.now());
+            send({ bound: id, lease: issue(until) });
+            ticket.entry.start();
+            return;
+          }
+          if (!entry) return ws.terminate();
           clearTimeout(timer);
           entry.direct = { ws, send };
           // 中转上的最后一帧作为切换边界，手机收到后才消费直连帧。
@@ -90,8 +120,21 @@ export function createLan(sendRelay, receive, name, workRoot) {
       s.on('listening', publish);
       s.on('error', () => { interfaces.delete(ip); s.close(); publish(); });
     }
+    for (const [id, t] of resumes) if (t.until <= Date.now()) resumes.delete(id);
     for (const [id, t] of tickets) if (t.until < Date.now() || t.entry.closed) tickets.delete(id);
   }
+  // Discovery is a hint only. Never announce names, credentials or session data.
+  const discovery = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+  discovery.on('error', () => {}); // blocked or busy: cached endpoints still work
+  let lastReply = 0;
+  discovery.on('message', (msg, remote) => {
+    if (!privateIP(remote.address) || msg.length !== 16 || msg.toString() !== 'cc-lan-discover1' || Date.now() - lastReply < 150) return;
+    lastReply = Date.now();
+    for (const { port } of endpoints()) {
+      discovery.send(`cc1:${fingerprint}:${port}`, remote.port, remote.address, () => {});
+    }
+  });
+  discovery.bind(39763);
   refresh();
   const timer = setInterval(refresh, 10000);
   return {
@@ -107,7 +150,8 @@ export function createLan(sendRelay, receive, name, workRoot) {
       sendRelay({ t: 'to_app', cid, data: { type: 'lan_offer', name, routes } });
     },
     stop() {
-      clearInterval(timer); tickets.clear();
+      try { discovery.close(); } catch {}
+      clearInterval(timer); tickets.clear(); resumes.clear();
       for (const s of interfaces.values()) { for (const c of s.clients) c.terminate(); s.close(); }
       interfaces.clear();
     },

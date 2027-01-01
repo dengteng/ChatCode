@@ -363,7 +363,7 @@ function Sharing() {
   );
 }
 type PhoneStatus = {
-  available: boolean; selected?: string; interfaces: string[]; running: boolean; devices: string[]; error?: string;
+  candidate?: {value:string; key:string}; available: boolean; selected?: string; interfaces: string[]; running: boolean; devices: string[]; error?: string;
   hostId?: string; auto?: boolean; stats?: { latency?: number; up: number; down: number; online: string[] };
 };
 function PhoneGateway() {
@@ -428,6 +428,8 @@ function PhoneGateway() {
       {stats && <small>{stats.latency != null && `SSH 往返 ${stats.latency} ms · `}活跃手机 {stats.online.length} 台 · 本次连接上传 {(stats.up/1048576).toFixed(2)} MB · 下载 {(stats.down/1048576).toFixed(2)} MB</small>}
     </div></div>}
     {(error || status.error) && <p role="alert">{error || status.error}</p>}
+    {status.candidate && <div className="dev-line"><div>当前网络 {status.candidate.value} · 允许后将自动恢复共享。仅信任私人网络，关闭网关可清除信任列表。</div>
+      <button disabled={busy} onClick={() => update('trust', status.candidate!.key)}>信任当前网络并连接</button></div>}
     {status.devices.map(id => <div key={id} className="dev-line"><div>已授权手机 · {id}{stats?.online.includes(id) ? ' · 活跃' : ''}</div><button disabled={busy} onClick={() => update('revoke', id)}>撤销授权</button></div>)}
   </div>;
 }

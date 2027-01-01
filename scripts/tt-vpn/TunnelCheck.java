@@ -24,6 +24,13 @@ public class TunnelCheck {
                 throw new AssertionError("invalid pin/token accepted");
             } catch (IOException expected) { }
         }
+        try (Tunnel moved = new Tunnel(code.replace("127.0.0.1:", "127.0.0.2:"), "")) {
+            moved.verify("127.0.0.1");
+            String verified = moved.endpoint();
+            expect(verified.startsWith("127.0.0.1:"));
+            try { moved.verify("127.0.0.2"); throw new AssertionError("unknown gateway accepted"); }
+            catch (IOException expected) { expect(moved.endpoint().equals(verified)); }
+        }
         try (Tunnel t = new Tunnel(code, "cn, qq.com")) {
             expect(t.isDirect("www.qq.com") && t.isDirect("example.cn"));
             expect(!t.isDirect("fakeqq.com") && !t.isDirect("qq.com.example.org"));

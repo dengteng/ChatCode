@@ -2749,10 +2749,20 @@ function saveProjectPolicy(id, policy) {
   fs.writeFileSync(tmp, JSON.stringify([...projectPolicies]), { mode: 0o600, flag: "wx" });
   fs.renameSync(tmp, approvalFile);
 }
+// Remote approvals are independent of the local SDK autoApprove flag. A phone
+// must echo the live query revision, never apply a queued tap to a new scope.
+function projectApprovalState(id, sess) {
+  return { type: "project_approval", sessionId: id, model: sess?.projectGranted ? sess.projectModel : null,
+    projectModel: sess?.projectModel, revision: sess?.projectModel ? sess.projectRevision : undefined };
+}
+function publishProjectApproval(id, sess) {
+  sess.projectRevision = crypto.randomUUID();
+  broadcast(projectApprovalState(id, sess));
+}
 function setProjectActive(id, sess, active) {
   if (!sess || !!sess.projectGranted === active) return;
   sess.projectGranted = active;
-  broadcast({ type: "project_approval", sessionId: id, model: active ? sess.projectModel : null });
+  publishProjectApproval(id, sess);
 }
 function grantProjectDefault(ws, sess, id, model) {
   if (!sess?.q || sess.projectModel !== model || !sess.projectScope || sess.permMode === "plan" || ws?.readyState !== 1) return;
@@ -3129,6 +3139,7 @@ function spawnAgent(ws, sess, { id, resume }) {
     sess.projectModel = savedModel;
     if (sess.projectScope && projectPolicies.get(id)?.scope === sess.projectScope && sess.permMode !== "plan")
       setProjectActive(id, sess, true);
+    else publishProjectApproval(id, sess);
   }
   sess.cliRuntime = runtime.id;
   sess.binReal = isCodex(savedModel) ? null : claudeBinReal(); // 见 deliverUserMessage:CLI 自更新后据此换进程
@@ -4372,7 +4383,7 @@ wss.on("connection", (ws, req) => {
         }
         const s = sessions.get(entry.id);
         // 回显当前"自动同意"开关(内存优先,未启动则读持久化的 index),让重连端同步显示
-        send(ws, { type: "project_approval", sessionId: entry.id, model: s?.projectGranted ? s.projectModel : null });
+        send(ws, projectApprovalState(entry.id, s));
         send(ws, { type: "auto_approve", sessionId: entry.id, on: s ? !!s.autoApprove : !!entry.autoApprove });
         send(ws, { type: "msg_queue", sessionId: entry.id, items: (s?.msgQueue || timedOrphans.get(entry.id) || []).map((x) => ({ pid: x.pid, text: x.text, at: x.at })) }); // 重连要看到还压着的待发(含定时)
         // 别端(电脑前端本地队列)的镜像只补给手机:m.limit 是手机端的标记(见上面 buildMobileHistory)。
@@ -4676,6 +4687,25 @@ wss.on("connection", (ws, req) => {
       case "set_lang": {
         // 前端语言切换同步过来,持久化后所有后续消息按此语言出
         setLang(m.lang);
+        break;
+      }
+      case "set_project_auto_approve": {
+        const sess = sessions.get(m.sessionId);
+        if (!sess?.q || !sess.projectScope || !sess.projectModel || sess.projectModel !== m.model ||
+            !sess.projectRevision || sess.projectRevision !== m.revision || typeof m.on !== "boolean" ||
+            (m.on && sess.permMode === "plan")) {
+          send(ws, projectApprovalState(m.sessionId, sess));
+          send(ws, { type: "project_approval_error", sessionId: m.sessionId, text: sess?.permMode === "plan"
+            ? "计划模式禁止执行命令，请先在电脑退出计划模式" : "远程会话已变化，请重新打开会话后再试" });
+          break;
+        }
+        if (m.on) {
+          grantProjectDefault(ws, sess, m.sessionId, m.model);
+          if (sess.projectGranted) approvePending(ws, sess, m.sessionId, true);
+        } else {
+          sess.pendingProjectGrant = null;
+          revokeProjectApproval(m.sessionId, sess);
+        }
         break;
       }
       case "allow_project_session":

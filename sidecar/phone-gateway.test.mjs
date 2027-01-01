@@ -11,7 +11,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-test-'));
-const ip = '192.168.0.10', cidr = `${ip}/24`;
+let ip = '192.168.0.10', cidr = `${ip}/24`;
 const pin = randomBytes(32).toString('hex');
 const digest = createHash('sha256').update(randomBytes(32)).digest('hex');
 let processMock, network = "home", started = 0, approve = false, clock = Date.now();
@@ -76,8 +76,15 @@ try {
     network = 'away';
     await manageGateway({operation:'reconnect'});
     assert.equal(started, 2);
+    const {candidate} = await manageGateway({});
+    await manageGateway({operation:'trust', value:candidate.key});
+    assert.equal(started, 3);
+    network = 'home'; ip = '192.168.0.23'; cidr = `${ip}/24`;
+    await manageGateway({operation:'reconnect'});
+    assert.equal(started, 4);
+    assert.deepEqual(await gatewayRequest('discover', ip), {ip, pin});
     await manageGateway({operation:'disable'});
-    await startPhoneGateway(); assert.equal(started, 2);
+    await startPhoneGateway(); assert.equal(started, 4);
     assert.equal(await gatewayRequest('discover', ip), null);
     console.log('gateway: default off, interface, deny, throttle, disconnect, consent, revoke and disable OK');
   }
